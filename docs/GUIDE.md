@@ -155,7 +155,7 @@ Are you connected through the adapter you change? Then your connection ends when
 
 - If another computer already answers at the address you typed, the toolbox tells you and asks before it goes on.
 - Rename a VM before you join it to a Windows domain, not after: the domain would keep the old name. A member of a Windows domain can have a name of 15 characters at most.
-- The toolbox sets up adapters only on systems that are set up like Ubuntu Server, where a tool called netplan holds the network settings. On other systems the page still shows everything, and **A** says that it cannot change the network there. On Kali, where a program called NetworkManager runs the network, **A** names that program's own menu: `sudo nmtui`.
+- **A** works on Ubuntu Server, on Red Hat Enterprise Linux 10 and on Kali. On a system that sets up its network in another way, the page still shows everything, and **A** says that it cannot change the network there.
 
 ### Connection test
 
@@ -175,7 +175,7 @@ Answers "why does this computer not find `dc01.lab.local`, or why does it get th
 The first line names the reason and, where there is one, the repair. Below it stands who says what: what the programs on this computer really get, and what each of its DNS servers says when it is asked by itself. (A DNS server turns names into addresses.)
 
 - **N** looks for another name or address. A short name like `dc01` works too: the DNS servers are then asked for the full name.
-- **F** repairs what this page can repair. It is there when an old line in the hosts file (this computer's own list of names) or an old answer is in the way, or when Ubuntu has moved to a DNS server that does not know the name. It asks first, puts a `#` in front of an old line, starts the name service of Ubuntu again and looks the name up once more. On Kali it only changes the hosts file.
+- **F** repairs what this page can repair. It is there when an old line in the hosts file (this computer's own list of names) or an old answer is in the way, or when Ubuntu has moved to a DNS server that does not know the name. It asks first, puts a `#` in front of an old line, starts the name service of Ubuntu again and looks the name up once more. On Kali and Red Hat it only changes the hosts file.
 - **R** asks again.
 - **P** asks the public DNS server `1.1.1.1` once, after your yes. It is offered for names that can be known on the internet.
 - **D** installs the small program `dig` when it is missing. Without it the DNS servers cannot be asked one by one.
@@ -184,7 +184,7 @@ The first line names the reason and, where there is one, the repair. Below it st
 Good to know:
 
 - **Names that end in `.local`:** Ubuntu does not ask a DNS server for them unless their domain is typed as search domain. The page names the values: go to [Network](#network), press **A**, type the DNS server again, then the domain, like `lab.local`.
-- **DNS servers that disagree:** Ubuntu stays with one DNS server until that one fails, and Kali takes the first one that answers. So all DNS servers of a computer must know the same names. The page says which one to take out. It never changes DNS servers itself.
+- **DNS servers that disagree:** Ubuntu stays with one DNS server until that one fails, and Kali and Red Hat take the first one that answers. So all DNS servers of a computer must know the same names. The page says which one to take out. It never changes DNS servers itself.
 - **The name of this computer:** when no DNS server knows it, the page shows the command that makes the entry. It is run on the domain controller.
 - **F** never offers the lines for `localhost` and for this computer itself. A line that the toolbox's [Windows domain](#windows-domain) page wrote is left to [Put it back](#put-it-back).
 - While the name service starts again, no program on this computer can look up a name. That takes a moment and cannot be put back.
@@ -208,10 +208,11 @@ Good to know:
 - "Nothing on this computer stands in the way" is not a promise. Whether the network or the lab platform lets a connection through cannot be seen from inside the VM.
 - **Open for the lab network only** lets in senders of that one network, over IPv4. Somebody who comes in through the external address of the lab platform may arrive with another address. If that person cannot get in, open the port for everybody. The rule keeps the network you chose, also when the VM moves to another one.
 - **A program that listens only for this computer itself** is not blocked by the firewall. Its own settings decide that. The page shows an `ssh` line that brings a TCP port to another computer without changing anything here.
-- **Ports of Docker containers** go past this firewall. The page says so and leaves them alone.
+- **Ports of containers** (Docker, Podman) go past this firewall. The page says so and leaves them alone.
 - "Could not be judged" means just that: another firewall program is on, or the program is reached over IPv6 only. The page then does not guess.
 - Closing a port stops new connections. One that is already open runs on until it ends. If the firewall does not take the rule out, the page says so and shows the command that does it by hand.
 - The ports of SSH and VNC are opened and closed on their own pages. The page never switches the firewall on or off. If an older rule refuses or limits the port, **F** names it before it opens the port. The new rule goes above it, or takes its place when the older rule is for exactly this port, this kind (TCP or UDP) and these senders. **C** and **U** bring back a rule that had to give way.
+- Red Hat has another firewall program, firewalld. There a rule that refuses always comes first. So **F** opens nothing against such a rule: it names the rule, and you decide.
 
 ### Is the data arriving?
 
@@ -230,7 +231,7 @@ The page then shows which program listens on the port and what this computer's o
 ![Is the data arriving?](images/watch.png)
 
 - **W** watches the port for 60 seconds and counts what comes in, by UDP and TCP. Any key stops it.
-- **F** lets senders that were seen through the firewall. It appears only when the firewall program ufw is on and refuses one of them. You type the numbers of the senders, and one question names every address before anything changes. Each sender gets one rule, for this port and this kind (UDP or TCP) only.
+- **F** lets senders that were seen through the firewall. It appears only when the firewall program (ufw, on Red Hat firewalld) is on and refuses one of them. You type the numbers of the senders, and one question names every address before anything changes. Each sender gets one rule, for this port and this kind (UDP or TCP) only.
 - **P** takes another port.
 - **U** takes the firewall rules of this page for this port away again. A rule that had to give way comes back. A connection that is open already goes on until it ends.
 
@@ -241,7 +242,7 @@ Good to know:
 - It shows addresses, ports and numbers, never the content of the data.
 - It uses the program tcpdump. A security product on the VM may report that; the page says so before the first watch. If tcpdump is missing, **W** offers to install it. It stays installed afterwards.
 - The sender's address of a UDP packet can be faked. Let in only senders you know.
-- The port of a container goes past the firewall ufw, so the page does not blame the firewall there and **F** is not offered. Senders over IPv6, and firewall rules that somebody made without ufw, are named but not judged.
+- The port of a container goes past the firewall program, so the page does not blame the firewall there and **F** is not offered. Senders over IPv6, and firewall rules that somebody made in another way, are named but not judged.
 
 ## Remote access
 
@@ -267,6 +268,7 @@ The first line is the result. It is green only when the service answers, the fir
 Good to know:
 
 - If one of the firewall's rules refuses the port, **F** names that rule before it opens the port, and **U** brings the rule back.
+- On Red Hat, a rule of the firewall that refuses the port always comes first. **F** leaves it alone, and the page shows the command that takes it away.
 - While the settings file of the service has a mistake, **F** and **R** do not start or restart it. The page shows the line with the mistake.
 - The page never opens a sign-in for `root`. Use your own account and `sudo`. If the settings of this computer already let `root` in, **P** and **F** say so before they switch passwords on.
 - An account whose password is kept in a Windows domain shows as `[ ?? ]`: this computer cannot check it.
@@ -274,7 +276,7 @@ Good to know:
 
 ### Remote desktop (VNC)
 
-VNC shows a desktop with windows and a mouse pointer in a VNC program on your PC, for example TigerVNC Viewer or RealVNC Viewer. Ubuntu Server comes without a desktop and without a VNC server. **F** sets up both.
+VNC shows a desktop with windows and a mouse pointer in a VNC program on your PC, for example TigerVNC Viewer or RealVNC Viewer. Ubuntu Server comes without a desktop and without a VNC server. **F** sets up both. On Red Hat Enterprise Linux 10 the toolbox does not set up VNC yet, because Red Hat took its VNC server out of this version: there the page says so and names the ways that work.
 
 ![Remote desktop (VNC)](images/vnc.png)
 
@@ -321,7 +323,7 @@ Good to know:
 - `NAME` in the line about SSH stands for an account of the VM. The line is there only when SSH is on.
 - It is the address in the network of the VM. From outside, the lab platform may use another one.
 - A copy of the VM shows its own name and address, but your line is copied as it is.
-- On a VM with a graphical sign-in screen, like Kali, only the text screens show the address: press `Ctrl+Alt+F2`. **T** is not offered on Kali, because there is nothing to take out.
+- On a VM with a graphical sign-in screen, like Kali, only the text screens show the address: press `Ctrl+Alt+F2`. **T** is not offered on Kali and Red Hat, because there is nothing to take out.
 
 **Toolbox > Put it back** undoes each of these changes. What stands on the screen already cannot be taken back: it stays there until the screen is cleared.
 
@@ -335,7 +337,7 @@ A service is a program that runs in the background, for example a web server or 
 
 ![Services](images/services.png)
 
-Below the result stand the services that a fresh Ubuntu Server or Kali does not have. That is usually what you or a product installed. For each one you see what it does now and whether it starts with the computer.
+Below the result stand the services that a fresh Ubuntu Server, Kali or Red Hat Enterprise Linux 10 does not have. That is usually what you or a product installed. For each one you see what it does now and whether it starts with the computer.
 
 - **F** makes one service run. Choose it from the list. One question names every step: take a block away, switch it on, clear the error counter, start it. Then the page watches it for up to 15 seconds and tells you whether it stayed up, ended again (and why), or is still starting. Any key ends the look earlier.
 - **R** restarts one service that runs, or tries one with a fault again. Who is connected to the service loses the connection for a moment.
@@ -350,15 +352,16 @@ Good to know:
 - "Somebody stopped it" is a warning, not an error: the service did not end by itself.
 - A service that runs may still not do its work. The page only sees that its program runs.
 - **F** never stops or switches off another service and never opens the firewall. [Connection test](#connection-test) shows whether a port can be reached from here.
-- **F** and **R** leave SSH, VNC, the network, DNS, sign-in, the clock, the firewall, AppArmor, the system log, the disks and the parts of Linux itself alone. A fault of theirs is still shown, with the page of the toolbox that deals with it when there is one.
+- **F** and **R** leave SSH, VNC, the network, DNS, sign-in, the clock, the firewall, AppArmor and SELinux, the system log, the disks and the parts of Linux itself alone. A fault of theirs is still shown, with the page of the toolbox that deals with it when there is one.
 - The restart of a service that was running cannot be put back, and neither can what a service did while it ran.
 - Kali leaves network services off on purpose. **F** reminds you of that before it switches one on.
+- On Red Hat, SELinux (a part of the system that limits what each program may do) can keep a service away from its files or its port. The page then names the command that repairs exactly that. SELinux stays on.
 - Some old products bring only an old start script. On systems that do not use such scripts any more, the page names the product and says that it does not start by itself.
 - In a container there are usually no services to manage. The page says so and stops.
 
 ### What happened on this VM
 
-What this VM has written into its log, in plain lines, newest first: sign-ins and refused sign-ins, commands that were run as administrator, services that stopped, started, failed or start again and again, new, removed and changed accounts, programs that Linux ended because the memory ran out, and starts and stops of the computer. The page only reads. It changes nothing, and it never clears the log.
+What this VM has written into its log, in plain lines, newest first: sign-ins and refused sign-ins (at the screen, over SSH, in the web console Cockpit), commands that were run as administrator, services that stopped, started, failed or start again and again, new, removed and changed accounts, programs that Linux ended because the memory ran out, and starts and stops of the computer. The page only reads. It changes nothing, and it never clears the log.
 
 ![What happened on this VM](images/events.png)
 
@@ -377,6 +380,7 @@ Good to know:
 - **Linux does not write down who stopped a service.** The administrator command of the same moment, for example "anna used systemctl", is the hint.
 - **"The log ends here without a shutdown"** can be a power cut or a reset. A copy of a VM that was saved while it ran looks the same.
 - A copy of a VM brings the log of its template along. Old lines can belong to the template.
+- Red Hat keeps this log only until the next restart, unless somebody has changed that. The page says so. Older lines can stand in the files `/var/log/secure` and `/var/log/messages`.
 - A job that starts, does its work and ends within a minute is not listed, nor are the small helpers of the system. A service that fails is always listed.
 
 ### Send the logs to a SIEM
@@ -411,6 +415,8 @@ Before you switch it on:
 
 On Kali the program that sends the log (rsyslog) is missing at first. **F** offers to install it, which needs the internet. From then on it also writes text logs below `/var/log`. **U** ends the sending but leaves the program installed. Without the internet only **T** works there.
 
+On Red Hat, SELinux lets this program send only to certain TCP ports, 514, 601 and 6514 among them. For another port, **F** asks whether this one port may be allowed, and **U** takes that away again. SELinux stays on. With UDP every port works.
+
 ### Last check before the demo
 
 What this computer will do by itself next, what is not running, and a few short checks, on one page. Open it about half an hour before you start. Then there is still time to install updates yourself.
@@ -426,7 +432,7 @@ The first line says how many things there are to look at, and the most important
 - Ubuntu installs security updates by itself, once a day at a time that changes. The page names that time, about how many updates wait, and whether the installation is overdue or at work right now. The time can move when the clock is set, for example after a pause of the VM.
 - When an installation is at work, let it finish. The toolbox never cuts it off.
 - Services that need it are restarted during such an installation. When the computer is set to restart as a whole afterwards, the page says that too.
-- Kali has no automatic updates, unless somebody set them up.
+- Kali and Red Hat have no automatic updates, unless somebody set them up.
 - It also names a planned restart, the next update of snap programs, and timed jobs that start in the next two hours. The small ones that every fresh system has are left out.
 - Jobs that a product starts by its own clock cannot be seen from here, and neither can the jobs of `cron`.
 
@@ -454,9 +460,9 @@ A table of the accounts for people: administrator or not, password set or not, l
 
 - **A** adds a person: sign-in name, full name, password, administrator or not.
 - **P** sets a new password for somebody. The old one stops working at once.
-- **S** switches administrator rights on or off. On Ubuntu and its relatives that is membership of the group `sudo`: its members may run commands as administrator after typing their own password.
+- **S** switches administrator rights on or off. That is membership of the group `sudo`, on Red Hat of the group `wheel`: its members may run commands as administrator after typing their own password.
 - **L** locks or unlocks an account. A locked account cannot sign in. Its files stay.
-- **D** removes a person. A second question asks whether the home folder with all its files is deleted too. **N** keeps the folder, and the account is removed all the same. Deleted files cannot be brought back.
+- **D** removes a person. A second question asks whether the home folder with all its files is deleted too. **N** keeps the folder, and the account is removed all the same. A mailbox that the account has on this computer goes or stays with the folder. Deleted files cannot be brought back.
 
 A sign-in name has small letters and digits, for example `anna`. A password needs at least 8 characters, and you type it twice.
 
@@ -486,11 +492,11 @@ The time, the time zone and whether a time server keeps the clock right. This ma
 
 - **Z** sets the time zone. Type a few letters, for example `syd`, and pick.
 - **S** switches synchronising on. The key is shown only while it is off or would not start again after a restart.
-- **N** uses your own time server, for example the domain controller of the lab. To take it away again, press **N** once more and leave the field empty.
+- **N** uses your own time server, for example the domain controller of the lab. To take it away again, press **N** once more and leave the field empty; on Red Hat, use [Put it back](#put-it-back).
 
-**N** works with the time service that comes with Ubuntu. With another time service the toolbox says so and changes nothing.
+**N** works with the time service that comes with Ubuntu, and with the one of Red Hat (chrony). With another time service the toolbox says so and changes nothing.
 
-On a VMware VM the page also says whether VMware Tools sets this clock too.
+On a VMware VM the page also says whether VMware Tools sets this clock too. On Red Hat both together can keep the clock from being synchronised; the page then names the command that switches off the one of VMware Tools.
 
 ## Updates and software
 
@@ -504,6 +510,8 @@ How many updates wait, how many of them are security updates, and whether a rest
 - **R** restarts the computer. Everybody who is connected is cut off, and the VM is back in about a minute.
 
 Updates and tools come from the package servers of the system. So the VM needs a way to the internet, or to a package server in your network. [Connection test](#connection-test) shows whether the internet is reachable.
+
+A Red Hat VM gets its packages only after it was registered with a Red Hat account, or when it has a package source of its own. When there is none, the page says so. The toolbox does not register a VM: that is `sudo subscription-manager register`, with your account.
 
 If the connection drops while updates are being installed, the installation still runs to its end on the VM. Sign in again and look at this page.
 
@@ -539,6 +547,8 @@ Once the computer is a member:
 People of the domain sign in with their name and the domain, for example `anna@lab.local`. Over SSH the address of the VM comes after that: `ssh anna@lab.local@10.0.0.11`. Their home folder is made at the first sign-in. The accounts of this computer keep working as before.
 
 A join cannot be undone with Put it back. **L** is the way back.
+
+On Red Hat a join changes the sign-in settings of the whole computer. **L** brings the old ones back. Has somebody changed these settings by hand? Then **J** says so and does not join, so that nothing of it is lost.
 
 ### Windows shared folder
 
@@ -656,8 +666,9 @@ With the installed command it is shorter: `sudo cyberlab --run overview`.
 
 - **Ubuntu Server 24.04**: tested in full.
 - **Kali 2026.3**: every page was tried, also what needs a network. Done there for real: joining a Windows domain, signing in with an account of the domain and leaving it again, connecting and disconnecting a shared folder of a Windows server, a connection test to another computer, reading the list of updates and installing the usual tools, sending the log to another computer, renaming the computer, every job of Users and passwords, growing a file system on a second disk, the time zone and your own time server, SSH and VNC with **F** and back again, the `cyberlab` command, a support bundle and Put it back. Not tried: installing all waiting updates.
-- **Other systems of the Debian family** (other Ubuntu versions, Debian): the same menu, but none of it was tried there. Network settings can only be changed where the system is set up like Ubuntu Server. Read each question before you say yes.
-- **Other Linux families** (Red Hat, Rocky, SUSE and others): the pages that only show things should work. A job that cannot be done there says so and changes nothing.
+- **Red Hat Enterprise Linux 10.3**: every page was tried, on a VM without a desktop that was not registered with Red Hat and took its packages from the installation DVD. That includes joining a Windows domain, a shared folder on a Windows server, sending the log to another computer, and making the system disk larger. VNC is not offered there yet, because Red Hat took its VNC server out of this version. Not tried: updates from Red Hat itself.
+- **Relatives of these systems** (other Ubuntu versions, Debian, Rocky Linux 10, AlmaLinux 10): the same menu, but none of it was tried there. Read each question before you say yes.
+- **Other Linux systems** (Red Hat 9 and older, Fedora, SUSE and others): the pages that only show things should work. A job that cannot be done there says so and changes nothing.
 
 On every system but Ubuntu 24.04 the toolbox says so before it shows the main menu.
 
@@ -683,8 +694,8 @@ It was not seen in Windows Terminal, in PuTTY, or in the SSH window that a lab p
 - **"The CyberLAB toolbox needs administrator rights."** Started without `sudo`, the toolbox starts itself again with `sudo`, and that may ask for your password. If it cannot do that, it shows the line to type: `sudo bash cyberlab-toolbox.sh`.
 - **My connection ended after a network change.** Connect to the new address within the time shown, start the toolbox again and answer its question. If you cannot get in, wait: the old address comes back by itself.
 - **The connection dropped while updates were being installed.** The installation still runs to its end on the VM. Sign in again and look at [Updates and software](#updates-and-software).
-- **"Not on this system yet."** The toolbox makes changes of this kind on Ubuntu and Debian systems only. Nothing was changed.
-- **Updates or programs cannot be installed.** The VM needs a way to the internet, or to a package server in your network. [Connection test](#connection-test) shows whether the internet is reachable.
+- **"Not on this system yet."** The toolbox cannot make changes of this kind on this Linux system. The message names the systems where it can. Nothing was changed.
+- **Updates or programs cannot be installed.** The VM needs a way to the internet, or to a package server in your network. [Connection test](#connection-test) shows whether the internet is reachable. A Red Hat VM has to be registered with Red Hat as well: see [Updates and software](#updates-and-software).
 - **A domain join fails.** The message says why. The usual reasons: the DNS server of the VM is not a DNS server of the domain, the clocks differ by more than five minutes, or the account may not add computers.
 - **SSH or `scp` to the VM is refused, or nothing answers.** Open the console of the VM, start the toolbox there and look at [Remote sign-in (SSH)](#remote-sign-in-ssh).
 - **The toolbox says that it "stopped because of an internal error".** What it did until then is in its log, the file `/var/log/cyberlab-toolbox.log`. Start the toolbox again and look at the page you were on.
