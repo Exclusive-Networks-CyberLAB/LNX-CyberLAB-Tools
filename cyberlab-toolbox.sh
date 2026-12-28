@@ -6,7 +6,7 @@
 #  #        #   #   # #     #  #  #     #   # #   #
 #   ####    #   ####  ##### #   # ##### #   # ####
 #
-#  CyberLAB Toolbox for Linux v1.1.0 (2026-12-28)
+#  CyberLAB Toolbox for Linux v1.2.0 (2026-12-28)
 #  The everyday set-up jobs for Linux lab VMs in one tool.
 #
 #  Start it:   sudo bash cyberlab-toolbox.sh
@@ -37,7 +37,7 @@ set -u
 umask 022
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.1.0'
+CL_VERSION='1.2.0'
 CL_DATE='2026-12-28'
 
 # ======================================================================================
@@ -67,7 +67,23 @@ CL_PRETTY='Linux'
 CL_FAMILY='other'
 CL_TESTED=0
 CL_TRIED=0
-CL_TRIED_TEXT='On Kali every page was tried too (Kali 2026.3, on a machine without a network), but not what needs a network: updates, joining a Windows domain, a shared folder.'
+CL_TRIED_TEXT='On Kali every page was tried too (Kali 2026.3), also joining a Windows domain and a shared folder. Not tried there: installing all waiting updates.'
+
+cl_letters() {
+    # With a few system languages (Turkish and its relatives) the letter i does not count as one of a-z, and i and I do not belong
+    # together. The toolbox compares letters all the time, so there it runs with the plain ones. With every other language nothing changes
+    local low='abcdefghijklmnopqrstuvwxyz' up='ABCDEFGHIJKLMNOPQRSTUVWXYZ' plain='C'
+    [[ $low =~ ^[a-z]{26}$ && $up =~ ^[A-Z]{26}$ && ${low^^} == "$up" ]] && return 0
+    if [ "$(locale charmap 2>/dev/null)" = 'UTF-8' ] && [ "$(LC_ALL=C.UTF-8 locale charmap 2>/dev/null)" = 'UTF-8' ]; then plain='C.UTF-8'; fi
+    { LC_ALL=$plain; } 2>/dev/null
+    export LC_ALL
+}
+
+cl_inner_dev() {
+    # cl_inner_dev NAME - 0 for the network adapters that Docker, virtual machines and others make inside this computer: they lead to nobody outside
+    case $1 in lo | docker* | veth* | vnet* | virbr* | podman* | cni* | cali* | flannel* | lxcbr* | lxdbr*) return 0 ;; esac
+    [[ $1 =~ ^br-[0-9a-f]{12}$ ]]           # (a network of Docker; a bridge that a person made has another name)
+}
 
 cl_have() {
     # Is this command installed?
@@ -113,12 +129,37 @@ cl_read() {
     return "$CL_RC"
 }
 
+CL_STARTED=''
+cl_started() {
+    # cl_started [ROOT] - when this computer came up, by the clock (seconds since 1970) -> CL_OUT. 1: not known.
+    # "now minus uptime" (and "btime") is too late by the whole time a VM was paused. systemd wrote the moment down in which the start
+    # was done, and how long the kernel ran then: a pause does not move that. But it is too late when the clock was ahead during the
+    # start and was set back since. So the earlier one of the two counts
+    local n now up=''
+    if [ -z "$CL_STARTED" ]; then
+        if cl_read -t 3 systemctl show -p UserspaceTimestamp -p UserspaceTimestampMonotonic -p FinishTimestamp -p FinishTimestampMonotonic --timestamp=unix; then
+            for n in Finish Userspace; do
+                [[ $'\n'$CL_OUT$'\n' =~ $'\n'${n}Timestamp=@([0-9]{9,12})$'\n' ]] || continue
+                now=${BASH_REMATCH[1]}
+                [[ $'\n'$CL_OUT$'\n' =~ $'\n'${n}TimestampMonotonic=([0-9]{1,17})$'\n' ]] || continue
+                CL_STARTED=$((now - 10#${BASH_REMATCH[1]} / 1000000)); break
+            done
+        fi
+        if { read -r n _ <"${1:-}/proc/uptime"; } 2>/dev/null && [[ ${n%%.*} =~ ^[0-9]{1,10}$ ]]; then
+            printf -v now '%(%s)T' -1; up=$((now - 10#${n%%.*}))
+        fi
+        if [ -n "$up" ] && { [ -z "$CL_STARTED" ] || [ "$up" -lt "$CL_STARTED" ]; }; then CL_STARTED=$up; fi
+    fi
+    CL_OUT=$CL_STARTED
+    [ -n "$CL_OUT" ]
+}
+
 cl_run() {
     # cl_run [-t SECONDS] COMMAND ARGS... - a command that CHANGES something. The command line and the last lines it
     # printed go to the log. CL_OUT = output and errors together, CL_RC = exit code. With CL_DRYRUN=1 nothing runs.
     local limit=120
     if [ "${1:-}" = '-t' ]; then limit=$2; shift 2; fi
-    local shown
+    local shown said=''
     shown=$(cl_quote "$@")
     CL_OUT=''
     if [ "$CL_DRYRUN" = 1 ]; then cl_log DRY "$shown"; CL_RC=0; return 0; fi
@@ -127,7 +168,13 @@ cl_run() {
     CL_OUT=$(LC_ALL=C timeout "$limit" "$@" 2>&1 </dev/null)
     CL_RC=$?
     cl_int_on
-    if [ -n "$CL_OUT" ]; then cl_log OUT "$(printf '%s' "$CL_OUT" | tail -n 15 | tr '\n' '|')"; fi
+    if [ -n "$CL_OUT" ]; then
+        # what other programs print can have a password in it: it goes through the filter (15-hide.sh) before it is written down
+        said=$CL_OUT
+        cl_hide "$(printf '%s' "$said" | tail -n 15)"
+        cl_log OUT "${CL_OUT//$'\n'/|}"
+        CL_OUT=$said
+    fi
     if [ "$CL_RC" -ne 0 ]; then cl_log WARN "exit code $CL_RC from: $shown"; fi
     return "$CL_RC"
 }
@@ -263,7 +310,7 @@ cl_detect_system() {
         rocky | almalinux | ol | amzn) CL_FAMILY='rhel' ;;
     esac
     if [ "$CL_ID" = 'ubuntu' ] && [ "$CL_VER" = '24.04' ]; then CL_TESTED=1; fi
-    # Kali: every page was tried on Kali 2026.3, on a machine without a network (see CL_TRIED_TEXT)
+    # Kali: every page was tried on Kali 2026.3 (see CL_TRIED_TEXT)
     if [ "$CL_ID" = 'kali' ]; then CL_TRIED=1; fi
     return 0
 }
@@ -395,6 +442,330 @@ cl_need_family() {
     if [ "$CL_FAMILY" = "$1" ]; then return 0; fi
     CL_OUT="This job is not available on $CL_PRETTY yet. This version of the toolbox makes changes of this kind on Ubuntu and Debian systems only (it was tested on Ubuntu Server 24.04). Nothing was changed."
     return 1
+}
+
+# ======================================================================================
+# 15-hide.sh - passwords, keys, tokens and licence keys are taken out of a text before it is
+# shown, logged or written to a file.
+#
+#   cl_hide TEXT             -> CL_OUT: the text with "(hidden)" in the place of every secret
+#   cl_hide_stream [MARK]    the same as a pipe, for many lines (MARK stands for "(hidden)")
+#   cl_prog_name COMMANDLINE -> CL_OUT: only the name of the program of a command line
+#
+# The number of lines never changes: line 7 of the result is line 7 of the text. So a page with
+# many lines hands them over in ONE call and splits the result again (one process, not one for
+# each line). The lines of a private key are only known as such behind their BEGIN line: also a
+# reason to hand over the whole text.
+#
+# How far is hidden:
+# - A value in quotes goes up to its closing quote.
+# - Without quotes nobody can tell where a password ends (it may have blanks in it), so the rest
+#   of the line goes as well.
+# - Where the end is certain only the value goes: in a web address, behind "Bearer" and "Basic",
+#   and for keys that are known by their shape (AKIA..., ghp_..., eyJ...).
+# - Behind the BEGIN line of a private key everything goes, up to its END line, at most 200 lines.
+# When the filter itself fails, nothing of the text comes back: a text that was not checked is
+# never handed out as if it was.
+#
+# How it works: one sed program, made at the first use by cl_hide_rules. While it works, five
+# control characters have a meaning (they are taken out of the text first):
+#   \001  here stood a secret          \002  the word behind it is a harmless one
+#   \003  here begins a value (the last step hides from here on)
+#   \004  the same behind an option, as long as it is not clear whether the next word is an option too
+#   \005  this word is a name or a folder (passwd[812]:, PWD=/root), nothing to hide behind it
+# So "password is X" and "password is required" are told apart by a list of harmless words, and
+# there is one single place that decides where a value ends.
+# ======================================================================================
+
+CL_HIDE_MARK='(hidden)'
+CL_HIDE_SED=''
+# words that name a secret, in names like DB_PASSWORD_1 or "apiKey"
+CL_HIDE_WORD='pass(word|wd|phrase|code)|pwd|psk|secret|token|(api|private|secret|access|auth|account|shared|signing|encryption|master)[ _-]?key'
+# the same for sentences like "the password is X"
+CL_HIDE_TALK='pass(word|wd|phrase|code)|pwd|psk|secret|token|(api|secret|access|auth|account|shared|encryption|master)[ _-]?key'
+# words that may follow "password" or "password is" without being one
+CL_HIDE_TAME='for|of|from|in|on|at|by|to|and|or|nor|with|without|via|as|if|when|while|until|unless|because|since|after|before|that|than|then|will|can|cannot|could|may|might|must|should|would|has|have|had|is|was|are|were|be|been|being|not|no|never|now|yes|none|null'
+CL_HIDE_TAME+='|set|setting|settings|reset|unset|change|changes|changed|changing|update|updates|updated|expire|expires|expired|expiring|expiry|expiration|required|requested|needed|necessary|missing|invalid|valid|incorrect|correct|wrong|bad|rejected|accepted|denied|refused|failed|failure|failures|fails|error|errors|failing'
+CL_HIDE_TAME+='|check|checks|checked|checking|verified|verification|verify|validation|auth|authentication|authenticated|authorization|login|logins|logon|sign-in|prompt|prompts|policy|policies|hash|hashes|hashed|hashing|encrypted|encryption|file|files|database|field|fields|manager|management|store|storage|stored'
+CL_HIDE_TAME+='|attempt|attempts|age|aging|length|strength|quality|complexity|recovery|entry|entries|entered|input|protected|protection|too|empty|blank|disabled|enabled|locked|unlocked|unchanged|already|ok|okay|found|given|provided|supplied|specified|used|using|sent|received|saved|created|generated|removed|deleted|cleared'
+CL_HIDE_TAME+='|bucket|buckets|lockout|agent|service|server|less|only|just|also|still|again|mismatch|match|matches|does|did|do|done|successfully|unknown|unavailable|available|based|request|requests|followed|asked|typed|shown|known|hidden|kept|read|written|printed|compromised|leaked|exposed|about|between|per|which|who|what|where'
+CL_HIDE_TAME+='|the|a|an|this|these|your|my|our|their|its|it|one|same|different|identical|weak|strong|short|long|longer|shorter|simple|secure|insecure|safe|ready|active|inactive|present|plain|option|options|value|values|name|names|line|lines|type|method|methods|support|module|cache|refresh|rotation|revoked|issued|issuer|endpoint|expected|unexpected|allowed|forbidden|optional|requisite|sufficient|include|substack|dialog|backend|provider|plugin|over|under|out|up|off|left|all|any|both|each|either'
+CL_HIDE_TAME+='|offered|replaced|twice|once|gone|right|switched|works|forgotten|first|second|last|next|encoded|converted|run|passed|configured|ever|see|exists|free|needs|need|uses|use|applies|applied|passes|ends|begins|starts|comes|goes|and/or'
+
+cl_hide_rules() {
+    # -> CL_HIDE_SED: the sed program. \001 is still in the place of the mark (cl_hide_stream puts the mark in)
+    local M=$'\001' T=$'\002' V=$'\003' O=$'\004' P=$'\005'
+    local s='[[:space:]]' k200=''
+    local g="[[:space:]$T]+"                                  # a gap between two words, maybe in front of a harmless one
+    local quoted="(\"([^\"\\\\]|\\\\.)*\"|'[^']*')" ends='([],;)}&|>[:space:]]|$)'
+    local w=$CL_HIDE_WORD
+    local talk="\\<($CL_HIDE_TALK)s?[\"']?"
+    local whose="$g(for|of)($g[^[:space:]:=]+){1,4}"
+    local alone="(^|[^a-z0-9]|db|user|smtp|ssh|my|admin|root|mail|ldap|bind)(pass|pw)[0-9]?"
+    local kind='(licen[cs]e|activation|product|registration|subscription|serial|enrol?lment)[ _-]?(keys?|code)'
+    local turn='([a-z][0-9]|[0-9][a-z])'                       # a letter beside a digit: looks like a key, not like a word
+    local mixed="[a-z0-9]*$turn[a-z0-9]{6,}|[a-z0-9]{6,}$turn"
+    local before='(^|[^A-Za-z0-9_.-])' flag="[[:space:]\"']"
+    local next="([\"'],$s*|[\"']?$s+)"                         # from an option to its value, also in a list: "-p","x"
+    local option="(^|[[:space:],$O\"'=])--?([a-z0-9_.$T-]{0,40}($w)[a-z0-9_.$T-]{0,40}|pass)$next"
+    printf -v k200 '%200s' ''
+    k200=${k200// /K}
+    CL_HIDE_SED="
+y~$M$T$V$O$P~     ~
+# ---- a private key: the lines behind BEGIN (the hold space counts down)
+x
+/^K/{
+    s~K~~
+    x
+    /-----END/{
+        x
+        s~.*~~
+        x
+    }
+    s~.*~$M~
+    b end
+}
+x
+/-----BEGIN[^-]*PRIVATE KEY/{
+    /-----BEGIN.*-----END/!{
+        x
+        s~.*~$k200~
+        x
+    }
+    s~-----BEGIN.*~$M~
+}
+# one line of a key without its BEGIN: the last word has exactly the length such lines have, with capital and small
+# letters and digits (a checksum has small letters only)
+/(^|$s)([A-Za-z0-9+/]{64}|[A-Za-z0-9+/]{70}|[A-Za-z0-9+/]{76})$s*\$/{
+    h
+    s~$s*\$~~
+    s~.*$s~~
+    /[G-Z]/{
+        /[g-z]/{
+            /[0-9]/{
+                g
+                s~[A-Za-z0-9+/]+$s*\$~$M~
+                h
+            }
+        }
+    }
+    g
+    x
+    s~.*~~
+    x
+}
+# ---- where the end of the value is certain
+/:\\/\\//{
+    s~(://[^/:[:space:]]*):[^/[:space:]]+@~\\1:$M@~g
+    # a token in the place of the name: with an empty password behind it, or longer than names are
+    s~(://)([^/:@[:space:]$M]+:|[A-Za-z0-9_-]{20,})@~\\1$M@~g
+    s~(://[^/:@[:space:]]+):[0-9]*[^][/@[:space:]0-9][^/@[:space:]]*/[^@[:space:]]*@~\\1:$M@~g
+}
+s~(hooks[.]slack[.]com/[a-z]+/)[^[:space:]\"'<>]+~\\1$M~g
+/[?&]/{
+    s~($s[?&]+)~\\1$P~g
+    s~([?&][a-z0-9_.-]*(pass|pwd|secret|token|key|sig|signature|auth)[a-z0-9_.-]*=)[^&[:space:]\"'<>]+~\\1$T$M~Ig
+}
+s~(^|[^A-Za-z0-9])((AKIA|ASIA)[A-Z0-9]{8,}|gh[a-z]_[A-Za-z0-9]{6,}|github_pat_[A-Za-z0-9_]{6,}|glpat-[A-Za-z0-9_-]{6,}|hvs[.][A-Za-z0-9_-]{8,}|dckr_pat_[A-Za-z0-9_-]{8,}|[rs]k_(live|test)_[A-Za-z0-9]{8,}|xox[a-z]-[A-Za-z0-9-]{4,}|eyJ[A-Za-z0-9_.=-]{6,}|AIza[A-Za-z0-9_-]{20,}|sk-(proj-|ant-|or-)?[A-Za-z0-9_]{16,}|[\$](1|2[abxy]|5|6|7|y|gy|argon2[a-z]*)[\$][^[:space:]:\"']{8,})~\\1$M~g
+s~(^|[^A-Za-z0-9-])([A-Z0-9]{5}-){4}[A-Z0-9]{5}([^A-Za-z0-9-]|\$)~\\1$M\\3~g
+# ---- the words
+/pass|pwd|pw|psk|masterauth|cookie|credential|secret|token|key|bearer|authorization|licen[cs]e|activation|serial|enrol|(product|registration|subscription)[ _-]?code/I{
+    # programs and places with such a word in their name, and the folder in a line of sudo
+    s~(^|$s|/)(passwd|chpasswd|gpasswd|unix_chkpwd|systemd-(tty-)?ask-pass[a-z-]*)([[][0-9]{2,}[]]:)~\\1\\2$P\\4~g
+    s~(pam_[a-z0-9_]+[(][a-z]*passwd)(:)~\\1$P\\2~g
+    s~(systemd-(tty-)?ask-password[a-z.-]*)(:)~\\1$P\\3~g
+    s~(using password)(: (YES|NO)[)])~\\1$P\\2~g
+    s~(no secrets)(:)~\\1$P\\2~Ig
+    s~(NOPASSWD)(:)~\\1$P\\2~g
+    s~(/etc/passwd-?)(:$s)~\\1$P\\2~g
+    s~((^|$s)passwd)(:(amd64|arm64|i386|all)($s|\$))~\\1$P\\3~g
+    s~((^|$s)(OLD)?PWD)(=(/|unknown))~\\1$P\\4~g
+    # harmless words, and the names of licences
+    s~\\<($CL_HIDE_TAME)([].,;:!?\"')]*($s|\$))~$T\\1\\2~Ig
+    s~(licen[cs]es?[\"']?$s*[:=]$s*[\"']?[(]?)(a?gpl|lgpl|gnu|mit|bsd|apache|mpl|isc|cc|artistic|psf|python|zlib|openssl|proprietary|public|custom|dual|unlicense)~\\1$T\\2~Ig
+    # sentences: password for user bob: X, the password (for bob) has been set to X, the password is X (this order: a
+    # sign \003 that is already there would be in the way of the longer ones)
+    s~$talk($g(is|was|has|been))*($g(re)?(set|changed|updated|generated|created))?$whose$s*(:$s+|=$s*)~&$V~Ig
+    s~$talk($whose)?$g((is|was|has|have|had|been|will|be|now|being|successfully)$g)*(re)?(set|changed|updated|generated|configured|initiali[sz]ed)$g(to|as)(${g}be)?($s*[:=]$s*|$s+)~&$V~Ig
+    s~$talk($whose)?($g(is|was|has|been))*$g(re)?(generated|created)$s*[:=]$s*~&$V~Ig
+    s~($talk($whose)?($g(is|was|has|been))*$g(re)?(set|changed|updated)$s*[:=]$s*)[^[:space:]$T]+$s*\$~\\1$M~I
+    s~$talk($whose)?$g(is|was|are|will${g}be|now${g}is)(${g}now)?($s*[:=]$s*|$s+)~&$V~Ig
+    s~$talk($whose)?$s*[(][^)]*[)]$s*[:=]$s*~&$V~Ig
+    s~\\<(initial|default|temporary|temp|generated|admin|administrator|root|superuser|bootstrap|one-time|random|new)('s)?[ _-]+(pass(word|phrase|code)|pwd)$s+~&$V~Ig
+    s~(\\<pass(word|phrase|code)$s+)([^][:space:]$T$M$V([<{:=-][^[:space:]]*[0-9!@#\$%^&*+=]|[0-9!@#\$%^&*+][^[:space:]]{3,})~\\1$V\\3~Ig
+    s~(^|[^A-Za-z0-9_])PASS$s+~&$V~g
+    # settings files and commands of programs, with only a blank in between: the name and the value alone on the line,
+    # .netrc and network devices, SQL, a web server
+    s~^($s*[a-z0-9_.$T-]{0,40}($w|bindpw|rootpw|requirepass|masterauth)$s+)([^[:space:]=:][^[:space:]]*$s*)\$~\\1$V\\5~I
+    s~^($s*[a-z0-9_.$T-]{0,40}($w|bindpw|rootpw|requirepass|masterauth)$s+)$V([0-9]+([.:]|/(tcp|udp))|(de)?install|hold|purge)~\\1\\5~I
+    s~(\\<(login|user|username|enable|set)$g([^[:space:]]+$g)?(privilege$s+[0-9]+$s+)?(password|secret)$s+)([^[:space:]$T])~\\1$V\\6~Ig
+    s~(\\<pass(word|phrase)$s+)(N?[\"'])~\\1$V\\3~Ig
+    s~(\\<mysqladmin$s.*\\<password$s+)([^[:space:]$T$V])~\\1$V\\2~I
+    s~(\\<(SetEnv|fastcgi_param)$s+[a-z0-9_]*($w)[a-z0-9_]*$s+)~\\1$V~I
+    s~\\<(name|key)[\"']?$s*[:=]$s*[\"'][^\"']*($w)[^\"']*[\"'],?$s*[\"']?value[\"']?$s*[:=]$s*~&$V~Ig
+    s~\\<cookie[\"']?$s*:$s*~&$V~Ig
+    s~\\<credentials?[\"']?$s*[:=]$s*[\"']?[^[:space:]:]+:~&$V~Ig
+    # licence keys
+    s~\\<$kind[]\"'\\\\]*($s*[:=]$s*|$g(is|was)(${g}now)?($s*[:=]$s*|$s+)|$s+)~&$V~Ig
+    s~(\\<|_)licen[cs]e[]\"'\\\\]*$s*[:=]$s*~&$V~Ig
+    s~$V($T|-+$s|[(][a-z]+ )~\\1~g
+    s~(<(pass|[a-z0-9_.:-]{0,40}($w))[^<>]*>)[^<]+(</|\$)~\\1$M\\6~Ig
+    # from here on also a harmless word is a value: password=required, --password required
+    s~($w)[]\"'\\\\a-z0-9_.)}$T[-]{0,64}$s*[=:]{1,2}>?$s*~&$V~Ig
+    s~$alone[]\"'\\\\$T]*$s*[=:]{1,2}>?$s*~&$V~Ig
+    # (twice: the blank in front of the second of two such options was used up by the first)
+    s~$option~&$O~Ig
+    s~$option~&$O~Ig
+    s~($s)$O+-~\\1-~g
+    s~$O~$V~g
+    # what looks like a key behind such a word: here only the key goes
+    s~(\\<(serial|licen[cs]e)([ _-]?(number|no|nr|num|key)[.]?)?([[:space:]:=#\"']+)($T?is$s+)?)(([a-z0-9]{3,12}-){2,}[a-z0-9]{3,12}|$mixed)[^[:space:]\"',;)$V]*~\\1$M~Ig
+    s~($talk$s+)($mixed)[^[:space:]\"',;)$V]*~\\1$M~Ig
+    # a header of a web request (last: what stands behind "Bearer" can be a name that has its value still to come)
+    s~\\<(authorization[\"'\\\\]*$s*[:=]$s*[\"'\\\\]*(bearer|basic|token|api-?key|negotiate|ntlm)$s+)[^[:space:]\"'\\\\,;$V]+~\\1$M~Ig
+    s~\\<authorization[\"'\\\\]*$s*[:=]$s*[\"'\\\\]*(digest|aws4-[a-z0-9-]+|hmac[a-z0-9-]*|signature)$s+~&$V~I
+    s~\\<(authorization[\"'\\\\]*$s*[:=]$s*[\"'\\\\]*)[^[:space:]\"'\\\\:$M$T$V]+([\"'\\\\]|$s*\$)~\\1$M\\2~I
+    s~\\<(bearer$s+)[A-Za-z0-9._\~+/-]{8,}=*([[:space:]\"',;\\\\]|\$)~\\1$M\\2~Ig
+    # any other kind of sign-in (Splunk, ApiKey, ...)
+    s~\\<(authorization[\"'\\\\]*$s*[:=]$s*)([\"'\\\\]*[a-z][a-z0-9_-]*:?$s+[^[:space:]$M$T$V])~\\1$V\\2~Ig
+    # The signs in front of the harmless words have done their work. From here on they would only be in the way: in
+    # \"set password; docker login -p X\" the rule for \"docker login\" has to find these words side by side.
+    s~$T+([^$M$T]|\$)~\\1~g
+}
+# ---- a password that is handed over with echo or printf, or behind <<<
+/[|].*(chpasswd|passwd|--(password-)?stdin|sudo$s.*-[A-Za-z]*S)/s~(^|[^A-Za-z0-9_.-])((echo|printf)$s+)[^|]*[|]~\\1\\2$M |~g
+/(passwd|--(password-)?stdin|kinit|sudo).*<<</s~<<<$s*~&$V~
+# ---- options of single programs (behind the words: here a harmless word is a value too)
+/$before((mysql|mariadb|mycli|mongo|sshpass|xtrabackup)[a-z0-9_-]*|7z[ar]?|rdesktop|(docker|podman|oc|az)$s+login)[\"']?[[:space:],](.*$flag)?-v{0,5}p/{
+    s~$flag-v{0,5}p$next?~&$O~g
+    s~($s)$O-~\\1-~g
+    s~$O~$V~g
+}
+/$before(redis-cli|ldap[a-z]+|sqlcmd|bcp|tsql)[\"']?[[:space:],](.*$flag)?-[awP]/{
+    s~$flag-[awP]$next~&$O~g
+    s~($s)$O-~\\1-~g
+    s~$O~$V~g
+}
+/$before(zip|unzip|agent-auth|ssh-keygen)[\"']?[[:space:],](.*$flag)?-[PN]/s~$flag-[PN]$next~&$V~
+/$before(snmp[a-ce-z][a-z]*)[\"']?[[:space:],](.*$flag)?-[cAX]/s~$flag-[cAX]$next?~&$V~
+/$before(htpasswd)[\"']?[[:space:],](.*$flag)?-[a-zA-Z]{0,8}b/s~$flag-[a-zA-Z]{0,8}b[a-zA-Z]{0,8}$s+~&$V~
+s~$before((pro|ua|ubuntu-advantage)$s+attach|vault$s+login)$s+([^[:space:]<-])~\\1\\2 $V\\4~
+s~\\<((r[ow]community6?|snmp-server$s+community)$s+)~\\1$V~I
+/$before(xfreerdp[0-9]*|wlfreerdp[0-9]*|sdl-freerdp[0-9]*)$s/s~$flag/p:~&$V~
+/$before(curl|wget)[\"']?[[:space:],](.*$flag)?-[A-Za-z]{0,8}[uU]/{
+    s~($flag-[A-Za-z]{0,8}[uU](([\"'],?)?$s+)?)\"([^\":]*:)([^\"\\\\]|\\\\.)*\"~\\1\"\\4$T$M\"~g
+    s~($flag-[A-Za-z]{0,8}[uU](([\"'],?)?$s+)?)'([^':]*:)[^']*'~\\1'\\4$T$M'~g
+    s~$flag-[A-Za-z]{0,8}[uU](([\"'],?)?$s+)?[\"']?[^[:space:]:\"'$M]*:~&$V~g
+}
+/--(proxy-)?user/{
+    s~(--(proxy-)?user(name)?[\"',]*[=[:space:]]$s*)([0-9]+:[0-9]+($s|\$))~\\1$T\\4~g
+    s~(--(proxy-)?user(name)?[\"',]*[=[:space:]]$s*)\"([^\":]*:)([^\"\\\\]|\\\\.)*\"~\\1\"\\4$T$M\"~g
+    s~(--(proxy-)?user(name)?[\"',]*[=[:space:]]$s*)'([^':]*:)[^']*'~\\1'\\4$T$M'~g
+    s~--(proxy-)?user(name)?[\"',]*[=[:space:]]$s*[\"']?[^[:space:]:\"'$M$T]+:~&$V~g
+}
+/identified/Is~\\<identified($s+with$s+[^[:space:]]+)?$s+by$s+(password$s+)?~&$V~Ig
+/%/s~(^|,|$flag)(-U|(--)?user(name)?[=[:space:]])$s*[\"']?[^[:space:]%\"']+%~&$V~g
+# ---- the one place that decides where a value ends
+/$V/{
+    s~$V+$T$M~$M~g
+    s~$V+$quoted$ends~$M\\3~g
+    s~$V+[^[:space:]$V].*~$M~
+}
+s~[$T$V$P]~~g
+: end
+"
+}
+
+cl_hide_stream() {
+    # cl_hide_stream [MARK] - standard input to standard output, every secret replaced by MARK (CL_HIDE_MARK). One
+    # process for all lines; line 7 stays line 7. When it fails, what was not checked is left out and a line says so.
+    local mark=${1:-$CL_HIDE_MARK} rc=0
+    [ -n "$CL_HIDE_SED" ] || cl_hide_rules
+    mark=${mark//\\/\\\\}; mark=${mark//&/\\&}; mark=${mark//\~/\\\~}
+    LC_ALL=C timeout 120 sed -E -e "$CL_HIDE_SED" -e "s~"$'\001'"~$mark~g" 2>/dev/null || rc=$?
+    if [ "$rc" -ne 0 ]; then printf '%s\n' '(left out: this text could not be checked for passwords)'; fi
+    return "$rc"
+}
+
+cl_hide() {
+    # cl_hide TEXT -> CL_OUT: TEXT (one line or many) with every password, key, token and licence key replaced by
+    # "(hidden)". A text in which nothing can be a secret costs no process at all. -> 0, or 1 when the filter failed
+    # (CL_OUT then says so and holds nothing that was not checked)
+    local LC_ALL=C
+    local text=${1:-} lower tail='' re='[A-Za-z0-9+/]{64}|([A-Z0-9]{5}-){4}'
+    CL_OUT=$text
+    lower=${text,,}
+    case $lower in
+        *pass* | *pw* | *psk* | *masterauth* | *cookie*:* | *credential* | *secret* | *token* | *key* | *bearer* | *authorization* | *licen* | *serial* | *activation* | *enrol* | *product*code* | *registration*code* | *subscription*code*) ;;
+        *://* | *[?\&]*=* | *a[ks]ia* | *gh[a-z]_* | *github_pat_* | *glpat-* | *xox* | *hvs.* | *dckr_pat_* | *k_live_* | *k_test_* | *eyj* | *aiza* | *sk-* | *\$*\$*) ;;
+        *mysql* | *maria* | *mycli* | *mongo* | *xtrabackup* | *redis* | *ldap* | *sqlcmd* | *bcp* | *tsql* | *freerdp* | *curl* | *wget*) ;;
+        *7z* | *rdesktop* | *zip*-p* | *agent-auth* | *ssh-keygen* | *snmp* | *community* | *attach* | *vault* | *stdin* | *sudo*-*s* | *sudo*\<\<\<* | *kinit*) ;;
+        *-user* | *user*%* | *-u*%* | *login*-p* | *identified*) ;;
+        *) if ! [[ $text =~ $re ]]; then return 0; fi ;;
+    esac
+    # $(...) drops empty lines at the end: they are put back, so that the number of lines stays
+    while [[ $text == *$'\n' ]]; do text=${text%$'\n'}; tail+=$'\n'; done
+    CL_OUT=$(printf '%s\n' "$text" | cl_hide_stream) || { CL_OUT+=$tail; return 1; }
+    CL_OUT+=$tail
+    return 0
+}
+
+cl_prog_name() {
+    # cl_prog_name COMMANDLINE -> CL_OUT: the bare name of the program, without its folder and without anything that
+    # stands behind it. NAME=VALUE in front and helpers like sudo, env or nohup are stepped over, with their options.
+    # A thread of the kernel stays as it is: [kworker/0:1]. "a program" when there is no usable name.
+    local LC_ALL=C
+    local rest=${1:-} word name found='' helper='' n=0 skip=0 values=''
+    local one='^[[:space:]]*(("([^"\\]|\\.)*"|'"'[^']*'"'|\\.|[^][:space:]"'"'"'\\]|[][])+)(.*)$'
+    CL_OUT='a program'
+    rest=${rest:0:4000}
+    if [[ $rest =~ ^[[:space:]]*(\[[A-Za-z0-9_./:@+-]{1,64}\])([[:space:]]|$) ]]; then CL_OUT=${BASH_REMATCH[1]}; return 0; fi
+    while [ "$n" -lt 60 ] && [[ $rest =~ $one ]]; do
+        n=$((n + 1))
+        word=${BASH_REMATCH[1]}
+        rest=${BASH_REMATCH[4]}
+        if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
+        if [[ $word =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then continue; fi
+        if [ -n "$helper" ] && [[ $word == -* ]]; then
+            # an option of the helper; the letters in "values" take the next word with them
+            if [ "$word" = '--' ]; then values=''
+            elif [[ $word == --*=* ]]; then :
+            elif [[ $word == --* ]]; then case $word in --user | --group | --chdir | --unset | --signal | --kill-after | --adjustment | --class | --classdata | --host | --prompt | --role | --type) skip=1 ;;
+                --login | --non-interactive | --preserve-env | --set-home | --stdin | --background | --shell | --ignore-environment | --foreground | --preserve-status | --verbose | --wait | --fork | --ctty) ;;
+                *) break ;; esac         # (an option that is not known may have a value: then the helper is the name)
+            elif [[ -n $values && $word =~ ^-[A-Za-z]*[$values]$ ]]; then skip=1; fi
+            continue
+        fi
+        if [ "$helper" = 'timeout' ] && [[ $word =~ ^[0-9.]+[smhd]?$ ]]; then continue; fi
+        # the name alone: no quotes, no folder, no sign in front ("-bash" is a sign-in shell, "-/usr/bin/x" stands in a
+        # settings file of a service), no colon behind it ("nginx: master process")
+        name=${word//[\"\'\\]/}
+        if [[ $name =~ ^-(-|.$) ]]; then break; fi               # an option, not a name
+        while [[ $name == [-@+!:\|]* ]]; do name=${name#?}; done
+        name=${name%/}
+        name=${name##*/}
+        name=${name%%:*}
+        while [[ $name == *[\;,] ]]; do name=${name%?}; done
+        [[ $name =~ ^\(?[A-Za-z0-9_][A-Za-z0-9_.+@-]{0,63}\)?$ ]] || break
+        found=$name
+        case $name in
+            sudo) values='ugCDhprRtTU' ;;
+            doas) values='uC' ;;
+            runuser) values='ugGwlcs' ;;
+            env) values='uCS' ;;
+            nice) values='n' ;;
+            ionice) values='cn' ;;
+            timeout) values='ks' ;;
+            stdbuf) values='ioe' ;;
+            exec) values='a' ;;
+            time) values='fo' ;;
+            nohup | setsid | command) values='' ;;
+            *) break ;;
+        esac
+        helper=$name
+    done
+    if [ -n "$found" ]; then CL_OUT=$found; fi
+    return 0
 }
 
 # ======================================================================================
@@ -567,7 +938,14 @@ cl_ui_stop() {
 }
 
 cl_leave() {
-    # Ends the toolbox with the terminal put back.
+    # Ends the toolbox with the terminal put back. A closed window sends its signal more than once: the second one must
+    # not cut the tidying short.
+    # The first line looks useless and is not. A signal mostly arrives while "read -t" waits inside a function; the clock of that read
+    # goes on when the toolbox ends from there, and when it runs out during the tidying, bash (5.2 and 5.3) crashes or hangs in the
+    # next $( ). A new read with a time limit replaces the clock and takes it away.
+    local nothing
+    IFS= read -r -t 1 nothing </dev/null
+    trap '' HUP INT TERM
     CL_LEAVING=1
     cl_ui_stop
     exit "${1:-0}"
@@ -578,7 +956,10 @@ cl_at_exit() {
     # (an error of bash itself inside a job) is not silent: on the coloured screen its message would vanish
     # together with the screen, so it is collected in a file and shown here.
     local rc=$? text='' screen=0 msg=''
+    trap '' HUP INT TERM
     cl_ui_stop
+    cl_update_exit
+    if [ "${S_ASKPASS:-}" != '' ]; then rm -f -- "$S_ASKPASS" 2>/dev/null; fi
     if [ -n "$CL_ERRFILE" ]; then
         screen=1
         text=$(head -c 1500 -- "$CL_ERRFILE" 2>/dev/null) || text=''
@@ -698,6 +1079,10 @@ cl_wait_key() {
             cl_ui_size
             "$draw"
             cl_flush
+        elif cl_update_poll; then
+            # the look for a newer version has just found one: the status line says so
+            "$draw"
+            cl_flush
         fi
     done
 }
@@ -797,6 +1182,23 @@ cl_status_update() {
     CL_STATUS=$CL_OUT
 }
 
+cl_status_fit() {
+    # cl_status_fit WIDTH -> CL_OUT: the status line for a narrow place. First the system is left out, then the name
+    # of the computer is cut (its address stays readable). '' when there is no room for anything useful.
+    local width=$1 text=$CL_STATUS name addr room
+    if [ "$width" -lt 8 ]; then CL_OUT=''; return 0; fi
+    if [ "${#text}" -gt "$width" ]; then
+        name=${text%% - *}
+        addr=${text##* - }
+        text="$name - $addr"
+        room=$((width - ${#addr} - 5))
+        if [ "${#text}" -gt "$width" ]; then
+            if [ "$room" -ge 3 ]; then text="${name:0:room}.. - $addr"; else text="${name:0:width-2}"; [ "$text" = "$name" ] || text+='..'; fi
+        fi
+    fi
+    CL_OUT=$text
+}
+
 cl_foot_split() {
     # cl_foot_split FOOTER WIDTH -> CL_FOOT (array): the key line as it fits the window. A line that is too long
     # gets narrower gaps first, then goes onto two rows, split at a gap between two keys.
@@ -837,8 +1239,16 @@ cl_frame() {
     cl_fit "$CL_COLS" "$left"
     cl_put 1 1 "$A_BAR" "$CL_OUT"
     if [ $((${#left} + ${#right} + 2)) -le "$CL_COLS" ]; then cl_put 1 $((CL_COLS - ${#right} + 1)) "$A_BAR" "$right"; fi
-    cl_fit $((CL_COLS - 2)) "$CL_STATUS"
-    cl_put 2 2 "$A_DIM" "$CL_OUT"
+    if [ -n "$VN_NOTE" ]; then
+        # there is a newer version: the note stands at the end of the line, the rest makes room for it
+        right=${VN_NOTE:0:CL_COLS-2}
+        cl_status_fit $((CL_COLS - ${#right} - 4))
+        cl_put 2 2 "$A_DIM" "$CL_OUT"
+        cl_put 2 $((CL_COLS - ${#right})) "$A_HI" "$right"
+    else
+        cl_status_fit $((CL_COLS - 2))
+        cl_put 2 2 "$A_DIM" "$CL_OUT"
+    fi
     CL_FOOT=("$footer")
     [ "${2:-}" = 'two' ] && cl_foot_split "$footer" $((CL_COLS - 2))
     if [ "${#CL_FOOT[@]}" -gt 1 ]; then
@@ -959,6 +1369,8 @@ cl_menu_plain() {
     # The menu as a numbered list with a typed answer (uses the variables of cl_menu). -> 1 to go back
     local i line
     printf '\n== %s ==\n' "$title"
+    cl_update_poll
+    [ -n "$VN_NOTE" ] && printf '  (%s)\n' "$VN_NOTE"
     for i in "${idx[@]}"; do printf '  %s  %s\n' "${CL_M_KEY[i]}" "${CL_M_LABEL[i]}"; done
     if [ "$CL_TESTMODE" = 1 ]; then
         cl_answer_next || return 1
@@ -1706,6 +2118,7 @@ cl_show_run() {
 #               person also <TAB> the account: it is read and put back with the rights of that account
 #   files/<n>   the saved copies
 #   notes.tsv   name <TAB> value - other things worth remembering (an old host name)
+#   version.txt the version of the toolbox that made the record
 #   done        written last: a record without it was never finished
 #
 # A job uses:   cl_undo_begin TAG TEXT; cl_undo_save FILE...; cl_undo_note NAME VALUE; cl_undo_end
@@ -1729,6 +2142,7 @@ cl_undo_begin() {
     if ! mkdir -m 0700 -- "$CL_UNDO_DIR" "$CL_UNDO_DIR/files" 2>/dev/null; then CL_UNDO_DIR=''; return 1; fi
     printf '%s\n' "$text" >"$CL_UNDO_DIR/what.txt"
     printf '%s\n' "$tag" >"$CL_UNDO_DIR/tag.txt"
+    printf '%s\n' "$CL_VERSION" >"$CL_UNDO_DIR/version.txt"
     # the moment itself (seconds since 1970): the name of the folder holds the local time, which stops being
     # comparable when the time zone of the computer is changed afterwards
     printf '%s\n' "${EPOCHSECONDS:-$(date +%s)}" >"$CL_UNDO_DIR/when.txt"
@@ -1796,6 +2210,13 @@ cl_undo_get() {
         if [ "$name" = "$2" ]; then CL_OUT=$value; return 0; fi
     done <"$1/notes.tsv"
     return 1
+}
+
+cl_undo_newer() {
+    # cl_undo_newer RECORD_DIR - 0 when a newer version of the toolbox than this one made the record -> CL_OUT, that version. It may
+    # hold more than this version knows how to take back
+    CL_OUT=$(head -n 1 "$1/version.txt" 2>/dev/null)
+    [ -n "$CL_OUT" ] && cl_update_newer "$CL_OUT" "$CL_VERSION"
 }
 
 cl_undo_end() {
@@ -2205,26 +2626,35 @@ cl_set_password() {
 }
 
 # ======================================================================================
-# 36-firewall.sh - the firewall program ufw: does it let one TCP port in, open that port,
-# close it again. The pages Remote sign-in (SSH) and Remote desktop (VNC) both use it, so
-# they read and change the firewall in the same way.
+# 36-firewall.sh - the firewall program ufw: does it let one port in (TCP or UDP, for every
+# address, one address or one network), open that port, close it again. Every page that has
+# to do with the firewall uses it, so they all read and change it in the same way.
 #
 # How the real ufw behaves (0.36.2, measured on Ubuntu Server 24.04):
 # - The first rule in the list that fits a connection decides.
-# - It keeps only ONE rule for exactly "this port, from every address", whatever that rule
-#   does. "ufw allow 22/tcp" turns an existing "deny 22/tcp" round and leaves it on its
+# - It keeps only ONE rule for exactly "this port, this protocol, from this sender", whatever
+#   that rule does. "ufw allow 22/tcp" turns an existing "deny 22/tcp" round and leaves it on its
 #   place, and "ufw deny 22/tcp" turns it back. But "ufw prepend allow 22/tcp" then answers
 #   "Skipping inserting existing rule", changes nothing and still ends with 0.
 # - "ufw insert N" counts every port group of an application profile as a rule of its own,
 #   but takes N for a place among the IPv6 rules as soon as it is higher than the number of
 #   rules counted WITHOUT those groups.
+# - It writes a sender in its own way: 10.0.0.11/24 becomes 10.0.0.0/24, 10.0.0.9/32 becomes
+#   10.0.0.9. A rule with a sender is a rule for IPv4 only.
+# - A rule for every address is two rules, one in the list for IPv4 and one in the list for IPv6. Either of them can be
+#   taken out alone ("ufw delete NUMBER"), and "from 0.0.0.0/0" or "from ::/0" names one of the two on the command line
+#   (this last point is from ufw's source, not measured yet).
 # So: when the very rule for this port refuses it, it is turned round in its place. When
 # another rule refuses the port, a new rule goes to the top (an older one for the port is
 # taken out for that). Both come back with "Put it back".
 #
-# A job uses:   cl_ufw_read PORT "$(what 'ufw status verbose' printed)"
-#               cl_undo_begin TAG TEXT; cl_ufw_note PORT; cl_undo_end; cl_ufw_open PORT COMMENT
+# A job uses:   cl_ufw_read PORT "$(what 'ufw status verbose' printed)" PROTO FROM
+#               cl_undo_begin TAG TEXT; cl_ufw_note PORT PROTO FROM; cl_undo_end
+#               cl_ufw_open PORT COMMENT PROTO FROM
 #               and in its cl_undo_after_TAG:   cl_ufw_close RECORD_DIR
+# PROTO is tcp or udp; FROM is any, an address (10.0.0.9) or a network (10.0.0.0/24).
+# Without PROTO and FROM (as the pages for SSH and VNC call it) everything works as in
+# version 1.1: TCP from every address, and rules for single senders are not looked at.
 # ======================================================================================
 
 CL_UFW_RULES="${CL_UFW_RULES:-/etc/ufw/user.rules}"
@@ -2237,14 +2667,29 @@ CL_UFW_HOW='end'
 CL_UFW_ACT=''
 CL_UFW_POS=0
 CL_UFW_TEXT=''
+CL_UFW_SIX=0
+CL_UFW_TUP=()
+CL_UFW_DOES=()
+CL_UFW_OWN=0
+CL_UFW_FROM='any'
+CL_UFW_WHAT=()
+CL_UFW_TUPLE=''
+CL_UFW_LO=0
+CL_UFW_HI=0
+CL_UFW_M_PORT=()
+CL_UFW_M_PROTO=()
+CL_UFW_M_FROM=()
+CL_UFW_M_TEXT=()
 
 cl_port_in() {
-    # cl_port_in PORT SPEC - 0 when a firewall entry like 22, 22/tcp, 20:30/tcp, 20-30/tcp or 22,80/tcp covers the
-    # TCP port PORT
-    local port=$1 spec=$2 part lo hi
+    # cl_port_in PORT SPEC [PROTO] - 0 when a firewall entry like 22, 22/tcp, 20:30/tcp, 20-30/tcp or 22,80/tcp covers
+    # the port PORT for PROTO (tcp or udp; tcp when it is not given). An entry without a protocol covers both.
+    local port=$1 spec=$2 proto=${3:-tcp} part lo hi
     local -a parts=()
-    case $spec in */udp) return 1 ;; esac
-    spec=${spec%/tcp}
+    case $spec in
+        */"$proto") spec=${spec%/*} ;;
+        */*) return 1 ;;
+    esac
     IFS=, read -ra parts <<<"$spec"
     for part in ${parts[@]+"${parts[@]}"}; do
         lo=${part%%[:-]*}
@@ -2255,7 +2700,184 @@ cl_port_in() {
     return 1
 }
 
+cl_ufw_range() {
+    # cl_ufw_range SENDER - "any", an IPv4 address or an IPv4 network as numbers -> CL_UFW_LO, CL_UFW_HI (the first and
+    # the last address), CL_OUT = SENDER the way ufw writes it (10.0.0.11/24 is 10.0.0.0/24). 1 = none of the three
+    local text=$1 bits=32 lo
+    if [ "$text" = 'any' ]; then CL_UFW_LO=0; CL_UFW_HI=4294967295; CL_OUT='any'; return 0; fi
+    if cl_is_cidr "$text"; then bits=${text#*/}; text=${text%/*}
+    elif ! cl_is_ipv4 "$text"; then return 1; fi
+    cl_ip_number "$text"
+    lo=$((CL_OUT & (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF))
+    CL_UFW_LO=$lo
+    CL_UFW_HI=$((lo + (1 << (32 - bits)) - 1))
+    CL_OUT="$((lo >> 24)).$((lo >> 16 & 255)).$((lo >> 8 & 255)).$((lo & 255))"
+    [ "$bits" -eq 32 ] || CL_OUT+="/$bits"
+    return 0
+}
+
+cl_ufw_spec() {
+    # cl_ufw_spec PORT [PROTO [FROM]] -> CL_UFW_FROM (the sender as ufw writes it), CL_UFW_WHAT (the words that name this
+    # port and sender on ufw's command line) and CL_UFW_TUPLE (how ufw's rule file names them, as in CL_UFW_TUP).
+    # 1 = one of the three is not what it should be (nothing may run then)
+    CL_UFW_WHAT=()
+    cl_is_port "$1" || return 1
+    case ${2:-tcp} in tcp | udp) ;; *) return 1 ;; esac
+    cl_ufw_range "${3:-any}" || return 1
+    CL_UFW_FROM=$CL_OUT
+    if [ "$CL_UFW_FROM" = 'any' ]; then CL_UFW_WHAT=("$1/${2:-tcp}")
+    else CL_UFW_WHAT=(from "$CL_UFW_FROM" to any port "$1" proto "${2:-tcp}"); fi
+    CL_UFW_TUPLE="${CL_UFW_FROM/#any/0.0.0.0/0}"
+    CL_UFW_TUPLE="${2:-tcp} $1 0.0.0.0/0 any $CL_UFW_TUPLE in"
+    return 0
+}
+
+cl_ufw_side() {
+    # cl_ufw_side TEXT - one side of a row of "ufw status verbose", without adapter and remarks: "514/udp", "Anywhere",
+    # "10.0.0.11 514/udp", "10.0.0.0/24/udp" -> CL_UFW_R_ADDR ('' = every address), CL_UFW_R_PORT ('' = every port), CL_UFW_R_PROTO
+    local text=$1 ports='^[0-9]{1,5}(:[0-9]{1,5})?(,[0-9]{1,5}(:[0-9]{1,5})?)*$'
+    CL_UFW_R_ADDR=''; CL_UFW_R_PORT=''; CL_UFW_R_PROTO=''
+    if [[ $text =~ ^(.*)/([a-z][a-z0-9]*)$ ]]; then text=${BASH_REMATCH[1]}; CL_UFW_R_PROTO=${BASH_REMATCH[2]}; fi
+    if [[ $text == *' '* ]]; then CL_UFW_R_ADDR=${text%% *}; CL_UFW_R_PORT=${text##* }
+    elif [[ $text =~ $ports ]]; then CL_UFW_R_PORT=$text
+    elif [ "$text" != 'Anywhere' ]; then CL_UFW_R_ADDR=$text; fi
+}
+
+cl_ufw_list() {
+    # cl_ufw_list ITEM... -> CL_OUT "a, b, c"; a long list ends with "and 12 more"
+    local item n=0
+    CL_OUT=''
+    for item in "$@"; do
+        n=$((n + 1))
+        if [ "$n" -gt 5 ]; then CL_OUT+=" and $(($# - 5)) more"; return 0; fi
+        CL_OUT+="${CL_OUT:+, }$item"
+    done
+}
+
+cl_ufw_read_from() {
+    # cl_ufw_read_from PORT TEXT PROTO [FROM] - the reading for one protocol and one sender (see cl_ufw_read). It follows
+    # ufw's list with the addresses of FROM that no rule has decided yet: a rule for all of them, for some of them, or
+    # for others. A rule that holds for one adapter, one address of this computer or one port of the sender decides only
+    # some of the packets, whatever the sender: when it refuses, the answer is never "open". The same is true for a
+    # rule with a limit. 1 = PORT, PROTO or FROM is not usable, or TEXT is not the answer of a firewall that is on.
+    local port=$1 out=$2 proto=${3:-tcp} lo hi all line row to src act dev dst sport side a b x y one hit whole cond only soft p d c e dlo dhi
+    local default=0 refused=0 self=0
+    local -a rest=() next=() some=() slow=() not=() seen=()
+    local CL_UFW_R_ADDR='' CL_UFW_R_PORT='' CL_UFW_R_PROTO=''
+    local re='^(.*[^ ]) +(ALLOW|DENY|REJECT|LIMIT)( IN| OUT| FWD)? +([^ ].*)$' on='^(.*) on ([A-Za-z0-9_.+,=%@-]+)$'
+    CL_UFW_OPEN=0; CL_UFW_NOTE=''; CL_UFW_TOP=0; CL_UFW_RULE=''; CL_UFW_SELF=0
+    cl_ufw_spec "$port" "$proto" "${4:-any}" || return 1
+    [[ $out == *'Status: active'* ]] || return 1
+    lo=$CL_UFW_LO; hi=$CL_UFW_HI
+    all=$CL_UFW_FROM
+    [ "$all" = 'any' ] && all='every address'
+    rest=("$lo $hi")
+    while IFS= read -r line; do
+        [[ $line == 'Default: allow (incoming)'* ]] && default=1
+        # the comment goes first: it may hold any word
+        line=${line%%#*}
+        [[ $line =~ $re ]] || continue
+        to=${BASH_REMATCH[1]}; act=${BASH_REMATCH[2]}; src=${BASH_REMATCH[4]}
+        case ${BASH_REMATCH[3]} in ' OUT' | ' FWD') continue ;; esac
+        # a rule for IPv6 says so, or it has an IPv6 address
+        [[ $to$src == *'(v6)'* ]] && continue
+        cl_trim "$src"; src=${CL_OUT%'(log'*')'}
+        cl_trim "$src"; src=$CL_OUT
+        cl_clean "$to $act $src"; row=$CL_OUT
+        dev=''
+        if [[ $to =~ $on ]]; then dev=${BASH_REMATCH[2]}; cl_trim "${BASH_REMATCH[1]}"; to=$CL_OUT; fi
+        # what this computer sends to itself never comes to these rules
+        [ "$dev" = 'lo' ] && continue
+        side=${to%% (*}
+        cl_ufw_side "$side"
+        dst=$CL_UFW_R_ADDR; p=$CL_UFW_R_PROTO
+        [ -z "$CL_UFW_R_PORT" ] || cl_port_in "$port" "$CL_UFW_R_PORT" || continue
+        cl_ufw_side "${src%% (*}"
+        sport=$CL_UFW_R_PORT
+        # a rule without a port has its protocol behind an address, on either side
+        p=${p:-$CL_UFW_R_PROTO}
+        [ -z "$p" ] || [ "$p" = "$proto" ] || continue
+        [[ $dst$CL_UFW_R_ADDR == *:* ]] && continue
+        # (soft: an address with an odd mask like 10.0.0.0/255.0.255.0 - it fits some packets, nobody says which)
+        soft=0
+        if ! cl_ufw_range "${dst:-any}"; then CL_UFW_LO=0; CL_UFW_HI=4294967295; soft=1; fi
+        dlo=$CL_UFW_LO; dhi=$CL_UFW_HI
+        if ! cl_ufw_range "${CL_UFW_R_ADDR:-any}"; then CL_UFW_LO=0; CL_UFW_HI=4294967295; soft=1; fi
+        a=$CL_UFW_LO; b=$CL_UFW_HI
+        # which of the addresses that are still open does it speak about?
+        next=(); hit=0
+        for one in ${rest[@]+"${rest[@]}"}; do
+            x=${one% *}; y=${one#* }
+            if [ "$b" -lt "$x" ] || [ "$a" -gt "$y" ]; then next+=("$one"); continue; fi
+            hit=1
+            [ "$x" -lt "$a" ] && next+=("$x $((a - 1))")
+            [ "$y" -gt "$b" ] && next+=("$((b + 1)) $y")
+        done
+        [ "$hit" = 1 ] || continue
+        cond="${dev:+ through the adapter $dev}${dst:+ to the address $dst}${sport:+ from the port $sport of the sender}"
+        if [ -n "$cond" ]; then
+            # an earlier rule for the same adapter (address, port) has decided these packets already ("ens+" is every
+            # adapter whose name begins with ens)
+            x=$((a > lo ? a : lo)); y=$((b < hi ? b : hi))
+            for one in ${seen[@]+"${seen[@]}"}; do
+                IFS='|' read -r p d c e one side <<<"$one"
+                if [ "$p" -le "$x" ] && [ "$d" -ge "$y" ] && [ "$c" -le "$dlo" ] && [ "$e" -ge "$dhi" ] && [[ ${one:-$dev} == "$dev" || ($one == *+ && $dev == "${one%+}"*) ]] && [ "${side:-$sport}" = "$sport" ]; then continue 2; fi
+            done
+            [ "$soft" = 1 ] || seen+=("$x|$y|$dlo|$dhi|$dev|$sport")
+        fi
+        whole=0
+        if [ "$soft" = 0 ] && [ "$a" -le "$lo" ] && [ "$b" -ge "$hi" ]; then whole=1; fi
+        # (a list that shuts out hundreds of single addresses: they are not all kept apart, that would take too
+        # long; the answer is "a part" from the first one on)
+        if [ -z "$cond" ] && [ "$soft" = 0 ] && { [ "${#rest[@]}" -le 100 ] || [ "$whole" = 1 ] || [ "$act" = 'ALLOW' ]; }; then rest=(${next[@]+"${next[@]}"}); fi
+        case $act in
+            ALLOW | LIMIT)
+                only=${cond:+only$cond}
+                if [ "$act" = 'LIMIT' ]; then
+                    only+="${only:+, }only the first five "
+                    if [ "$proto" = 'udp' ]; then only+='messages in 30 seconds'; else only+='new connections in 30 seconds'; fi
+                fi
+                if [ "$whole" = 1 ] && [ -z "$only" ]; then some=("$all" ${slow[@]+"${slow[@]}"})
+                else
+                    one="$all"
+                    [ "$whole" = 1 ] || one=${CL_UFW_R_ADDR:-$all}
+                    some+=("$one${only:+ ($only)}")
+                    [ "$act" = 'LIMIT' ] && slow+=("$one ($only)")
+                fi
+                ;;
+            *)
+                if [ "$whole" = 0 ]; then not+=("not${CL_UFW_R_ADDR:+ $CL_UFW_R_ADDR}$cond")
+                elif [ -n "$cond" ]; then not+=("not$cond"); fi
+                ;;
+        esac
+        if [ "$act" != 'ALLOW' ]; then
+            refused=$((refused + 1))
+            [ "$refused" = 1 ] && CL_UFW_RULE=$row
+            if [ "$to" = "$port/$proto" ] && [ -z "$cond" ] && [ "$soft" = 0 ] && [ "$a" = "$lo" ] && [ "$b" = "$hi" ]; then self=1; fi
+        fi
+        [ "${#rest[@]}" -gt 0 ] || break
+    done <<<"$out"
+    if [ "$refused" = 0 ]; then
+        if [ "${#rest[@]}" = 0 ]; then CL_UFW_OPEN=1; return 0; fi
+        if [ "$default" = 1 ]; then CL_UFW_OPEN=1; CL_UFW_NOTE='it lets everything in'; return 0; fi
+    else
+        CL_UFW_TOP=1
+        # turning the very rule round is enough when nothing before it refuses anything
+        [ "$refused" = 1 ] && CL_UFW_SELF=$self
+        if [ "${#rest[@]}" -gt 0 ] && [ "$default" = 1 ]; then some=("$all" ${slow[@]+"${slow[@]}"}); fi
+    fi
+    if [ "${#some[@]}" -gt 0 ]; then
+        CL_UFW_OPEN=2
+        cl_ufw_list "${some[@]}"; CL_UFW_NOTE=$CL_OUT
+        if [ "${#not[@]}" -gt 0 ]; then cl_ufw_list "${not[@]}"; CL_UFW_NOTE+=", but $CL_OUT"; fi
+    fi
+    return 0
+}
+
 cl_ufw_read() {
+    # cl_ufw_read PORT TEXT PROTO [FROM] - does ufw let PORT in for all of FROM? -> CL_UFW_OPEN: 1 for all of it (never
+    # when a packet of FROM could be refused), 2 for a part of it (CL_UFW_NOTE names the part), 0 not at all;
+    # CL_UFW_TOP, CL_UFW_RULE, CL_UFW_SELF as below.
     # cl_ufw_read PORT TEXT - does ufw let the TCP port in? TEXT is what "ufw status verbose" printed, for a firewall
     # that is on. -> CL_UFW_OPEN: 1 for every address, 2 for some of them only (CL_UFW_NOTE says for which), 0 not
     # at all. CL_UFW_TOP=1: a rule that refuses the port comes first (CL_UFW_RULE shows it), so a new rule has to
@@ -2264,6 +2886,7 @@ cl_ufw_read() {
     local port=$1 out=$2 line to action from first some='' notif='' notrule='' decided=0
     local re='^(.*[^ ]) +(ALLOW|DENY|REJECT|LIMIT)( IN| OUT| FWD)? +([^ ].*)$'
     CL_UFW_OPEN=0; CL_UFW_NOTE=''; CL_UFW_TOP=0; CL_UFW_RULE=''; CL_UFW_SELF=0
+    if [ $# -gt 2 ]; then cl_ufw_read_from "$@"; return; fi
     while IFS= read -r line; do
         # the comment goes first: it may hold any word
         line=${line%%#*}
@@ -2317,14 +2940,42 @@ cl_ufw_read() {
     return 0
 }
 
+cl_ufw_tuples() {
+    # cl_ufw_tuples [6] - the rules for IPv4 (with 6: for IPv6) in ufw's rule file, in their order -> CL_UFW_TUP: what each
+    # one is for, without what it does and without its comment ("udp 514 0.0.0.0/0 any 10.0.0.9 in"; "every address" is
+    # written like that for IPv6 too); CL_UFW_DOES: what it does and its comment as in the file; CL_UFW_OWN: how many of
+    # them, from the first one on, the toolbox put on top. 1 = the file cannot be read
+    local line route top=1 all='0.0.0.0/0' file=$CL_UFW_RULES
+    CL_UFW_TUP=(); CL_UFW_DOES=(); CL_UFW_OWN=0
+    [ -n "${1:-}" ] && file=${file%.rules}6.rules
+    [ -r "$file" ] || return 1
+    # ### tuple ### deny tcp 22 0.0.0.0/0 any 0.0.0.0/0 in comment=...
+    while IFS= read -r line; do
+        [[ $line == '### tuple ### '* ]] || continue
+        line=${line#'### tuple ### '}
+        # ufw keeps the comment as numbers: these are "CyberLAB toolbox"
+        if [[ $top = 1 && $line == 'allow '*' comment='*43796265724c414220746f6f6c626f78* ]]; then CL_UFW_OWN=$((CL_UFW_OWN + 1)); else top=0; fi
+        CL_UFW_DOES+=("${line%% *}${line#"${line%% comment=*}"}")
+        line=${line%% comment=*}
+        line=${line// ::\/0/ $all}
+        route=''
+        [[ $line == route:* ]] && route='route '       # a rule for what passes through, not for what comes in
+        cl_trim "${line#* }"
+        CL_UFW_TUP+=("$route$CL_OUT")
+    done <"$file"
+    return 0
+}
+
 cl_ufw_exact() {
-    # cl_ufw_exact PORT - the one rule ufw keeps for exactly this TCP port and every address, if there is one.
+    # cl_ufw_exact PORT [PROTO [FROM]] - the one rule ufw keeps for exactly this port and sender, if there is one.
     # -> CL_UFW_ACT: allow, deny, reject or limit, with " log" or " log-all" behind it ('' = no such rule);
-    # CL_UFW_TEXT: its comment; CL_UFW_POS: its place, counted as "ufw insert" counts. 1 = ufw gave no answer.
-    local port=$1 line n=0
-    local -a word=()
-    local re="^ufw (allow|deny|reject|limit)( log-all| log)? $port/tcp( comment '([^']*)')?\$"
-    CL_UFW_ACT=''; CL_UFW_TEXT=''; CL_UFW_POS=0
+    # CL_UFW_TEXT: its comment; CL_UFW_POS: its place, counted as "ufw insert" counts; CL_UFW_SIX=1: it is there for
+    # IPv6 only. 1 = ufw gave no answer.
+    local line n=0 re i
+    CL_UFW_ACT=''; CL_UFW_TEXT=''; CL_UFW_POS=0; CL_UFW_SIX=0
+    cl_ufw_spec "$@" || return 1
+    re="${CL_UFW_WHAT[*]}"
+    re="^ufw (allow|deny|reject|limit)( log-all| log)? ${re//./\\.}( comment '([^']*)')?\$"
     cl_read ufw show added || return 1
     while IFS= read -r line; do
         [[ $line == 'ufw '* ]] || continue
@@ -2335,100 +2986,271 @@ cl_ufw_exact() {
         CL_UFW_POS=$n
         break
     done <<<"$CL_OUT"
-    [ -n "$CL_UFW_ACT" ] && [ -r "$CL_UFW_RULES" ] || return 0
-    # ### tuple ### deny tcp 22 0.0.0.0/0 any 0.0.0.0/0 in comment=...
-    n=0
-    while IFS= read -r line; do
-        [[ $line == '### tuple ### '* ]] || continue
-        n=$((n + 1))
-        read -ra word <<<"$line"
-        [[ ${word[3]:-} == route:* ]] && continue      # a rule for what passes through, not for what comes in
-        if [ "${word[*]:4:6}" = "tcp $port 0.0.0.0/0 any 0.0.0.0/0 in" ]; then CL_UFW_POS=$n; break; fi
-    done <"$CL_UFW_RULES"
+    [ -n "$CL_UFW_ACT" ] && cl_ufw_tuples || return 0
+    CL_UFW_SIX=1
+    for i in "${!CL_UFW_TUP[@]}"; do
+        if [ "${CL_UFW_TUP[i]}" = "$CL_UFW_TUPLE" ]; then CL_UFW_POS=$((i + 1)); CL_UFW_SIX=0; break; fi
+    done
     return 0
 }
 
 cl_ufw_places() {
-    # -> CL_OUT: how many places "ufw insert" accepts: the rules, with the port groups of a profile counted once
-    CL_OUT=$(awk '/^### tuple ### / { if ($12 != "") { k = $7 " " $9 " " $10 " " $11 " " $12; if (k in seen) next; seen[k] = 1 } n++ } END { print n + 0 }' "$CL_UFW_RULES" 2>/dev/null)
+    # cl_ufw_places [6] -> CL_OUT: how many places "ufw insert" accepts: the rules, with the port groups of a profile
+    # counted once
+    local file=$CL_UFW_RULES
+    [ -n "${1:-}" ] && file=${file%.rules}6.rules
+    CL_OUT=$(awk '/^### tuple ### / { if ($12 != "") { k = $7 " " $9 " " $10 " " $11 " " $12; if (k in seen) next; seen[k] = 1 } n++ } END { print n + 0 }' "$file" 2>/dev/null)
     [[ $CL_OUT =~ ^[0-9]{1,5}$ ]] || CL_OUT=0
 }
 
+cl_ufw_twin() {
+    # cl_ufw_twin PORT PROTO TEXT, after cl_ufw_exact found a rule for every address: its half for IPv6. TEXT is what "ufw status
+    # verbose" printed (the rule file alone does not say whether ufw uses IPv6 at all). -> CL_UFW_POS: its place in the
+    # list for IPv6, 0 = there is no such half. 1 = the two halves do not do the same, or it cannot be read
+    local i does=${CL_UFW_DOES[CL_UFW_POS - 1]:-} re="(^|"$'\n'")$1/$2 \\(v6\\) +(ALLOW|DENY|REJECT|LIMIT) IN +Anywhere \\(v6\\) *(\\(log(-all)?\\) *)?(# |"$'\n'"|\$)"
+    CL_UFW_POS=0
+    [[ $3 =~ $re ]] || return 0
+    cl_ufw_tuples 6 || return 1
+    for i in "${!CL_UFW_TUP[@]}"; do
+        [ "${CL_UFW_TUP[i]}" = "$CL_UFW_TUPLE" ] || continue
+        CL_UFW_POS=$((i + 1))
+        [ "${CL_UFW_DOES[i]}" = "$does" ]
+        return
+    done
+    return 1
+}
+
+cl_ufw_stood() {
+    # cl_ufw_stood RULE OTHER [6] - RULE is on top now because the toolbox put it there: did it stand before OTHER until then?
+    # The record of that change knows it. 1 = no, or it was not there at all
+    local dir port proto from was rc=1 CL_UFW_FROM='' CL_UFW_TUPLE=''
+    local -a CL_UFW_WHAT=()
+    for dir in "$CL_STATE_DIR"/undo/*/; do
+        [ -f "$dir/done" ] && [ ! -f "$dir/put-back" ] || continue
+        cl_undo_get "$dir" ufw && read -r port proto from <<<"$CL_OUT"
+        [ -n "$CL_OUT" ] && cl_ufw_spec "$port" "$proto" "$from" && [ "$CL_UFW_TUPLE" = "$1" ] || continue
+        cl_undo_get "$dir" ufwwas; was=$CL_OUT
+        rc=1
+        [[ $was == 'move '* ]] && cl_undo_get "$dir" "ufwbefore${3:-}" && [[ ";$CL_OUT;" != *";$2;"* ]] && rc=0
+    done
+    return "$rc"
+}
+
+cl_ufw_before() {
+    # cl_ufw_before [6], after cl_ufw_exact (with 6: after cl_ufw_twin) -> CL_OUT: the rules that belong before the one it found, with ; between them. The rules that the
+    # toolbox put on top do not count there, but at the place they had before.
+    local i text='' this=$CL_UFW_TUPLE
+    for i in "${!CL_UFW_TUP[@]}"; do
+        [ "$i" -lt "$((CL_UFW_POS - 1))" ] || break
+        if [ "$i" -lt "$CL_UFW_OWN" ] && ! cl_ufw_stood "${CL_UFW_TUP[i]}" "$this" "${1:-}"; then continue; fi
+        text+="${text:+;}${CL_UFW_TUP[i]}"
+    done
+    CL_OUT=$text
+}
+
+cl_ufw_place() {
+    # cl_ufw_place RULES NUMBER -> CL_OUT: the place for a rule that comes back: right behind the last one of the RULES
+    # that stood before it (from cl_ufw_before). So it also stands right when other rules came or went since then.
+    # When none of them is there any more: NUMBER, its old place. (After cl_ufw_tuples or cl_ufw_tuples 6)
+    local i at=$2
+    for i in "${!CL_UFW_TUP[@]}"; do
+        [[ ";$1;" == *";${CL_UFW_TUP[i]};"* ]] && at=$((i + 2))
+    done
+    CL_OUT=$at
+}
+
 cl_ufw_note() {
-    # cl_ufw_note PORT - inside a record (after cl_undo_begin): reads the rules once more, decides how the port gets
-    # opened (CL_UFW_HOW) and notes what cl_ufw_close needs to bring the old state back.
-    # 1 = not read or not noted: then do not change the firewall.
+    # cl_ufw_note PORT [PROTO [FROM]] - inside a record (after cl_undo_begin): reads the rules once more, decides how the
+    # port gets opened (CL_UFW_HOW) and notes what cl_ufw_close needs to bring the old state back.
+    # 0 = go on with cl_ufw_open. 1 = not read or not noted: then do not change the firewall. 2 (only when PROTO was
+    # given) = nothing to open: the rules that are there let all of FROM in already. Then throw the record away; should
+    # it stay, cl_ufw_open and cl_ufw_close do nothing.
+    local record=$1 text=''
     CL_UFW_HOW='end'
+    cl_ufw_spec "$@" || return 1
+    [ $# -gt 1 ] && record="$1 ${2:-tcp} $CL_UFW_FROM"
     cl_read ufw status verbose || return 1
     [[ $CL_OUT == *'Status: active'* ]] || return 1
-    cl_ufw_read "$1" "$CL_OUT"
-    cl_ufw_exact "$1" || return 1
+    text=$CL_OUT
+    if [ $# -gt 1 ]; then cl_ufw_read "$1" "$CL_OUT" "${2:-tcp}" "$CL_UFW_FROM" || return 1
+    else cl_ufw_read "$1" "$CL_OUT"; fi
+    if [ $# -gt 1 ] && [ "$CL_UFW_OPEN" = 1 ]; then
+        CL_UFW_HOW='none'
+        cl_undo_note ufw "$record" && cl_undo_note ufwwas none || return 1
+        return 2
+    fi
+    cl_ufw_exact "$@" || return 1
+    # the very rule is there for IPv6 only (somebody took its IPv4 half out): it could not be brought back like that
+    if [ $# -gt 1 ] && [ "$CL_UFW_SIX" = 1 ]; then return 1; fi
     if [ "$CL_UFW_TOP" = 1 ]; then
         if [ -z "$CL_UFW_ACT" ]; then CL_UFW_HOW='top'
         elif [ "$CL_UFW_SELF" = 1 ]; then CL_UFW_HOW='same'
         else CL_UFW_HOW='move'; fi
     fi
-    cl_undo_note ufw "$1" || return 1
+    cl_undo_note ufw "$record" || return 1
     case $CL_UFW_HOW in
         same | move)
             cl_undo_note ufwwas "$CL_UFW_HOW $CL_UFW_POS $CL_UFW_ACT" || return 1
             if [ -n "$CL_UFW_TEXT" ]; then cl_undo_note ufwtext "$CL_UFW_TEXT" || return 1; fi
+            # (without PROTO a rule for IPv6 only, or two halves that differ, stay a record as in 1.1: the port is opened all the same)
+            [ $# -gt 1 ] || [ "$CL_UFW_SIX" = 0 ] || return 0
+            cl_ufw_before; cl_undo_note ufwbefore "$CL_OUT" || return 1
+            [ "$CL_UFW_FROM" = 'any' ] || return 0
+            # the half for IPv6 comes back on its own place, or not at all when it was not there
+            if ! cl_ufw_twin "$1" "${2:-tcp}" "$text"; then [ $# -eq 1 ]; return; fi
+            cl_undo_note ufwsix "$CL_UFW_POS" || return 1
+            if [ "$CL_UFW_POS" -gt 0 ]; then cl_ufw_before 6; cl_undo_note ufwbefore6 "$CL_OUT" || return 1; fi
+            # the records of the SSH and VNC pages name only the port: this says that they know the places too
+            [ $# -gt 1 ] || cl_undo_note ufwplaces 1 || return 1
             ;;
     esac
     return 0
 }
 
 cl_ufw_open() {
-    # cl_ufw_open PORT COMMENT - lets the TCP port in for every address, the way cl_ufw_note just decided.
-    # 0 = ufw took the rule; CL_OUT = what ufw said.
-    local port=$1 text=$2
+    # cl_ufw_open PORT COMMENT [PROTO [FROM]] - lets the port in, the way cl_ufw_note just decided (call it with the same
+    # PORT, PROTO and FROM). COMMENT ends with "(CyberLAB toolbox)": that is how the toolbox knows its own rules again.
+    # 0 = ufw took the rule; 1 = not, CL_OUT = what ufw said; 2 = there was nothing to open, nothing was changed.
+    local text=${2//\'/}
     local -a act=()
+    [[ $text == *'CyberLAB toolbox'* ]] || text+=' (CyberLAB toolbox)'
+    cl_ufw_spec "$1" "${3:-tcp}" "${4:-any}" || { CL_OUT=''; return 1; }
+    CL_OUT=''
     case $CL_UFW_HOW in
-        top) cl_run ufw prepend allow "$port/tcp" comment "$text" || return 1 ;;
+        none) return 2 ;;
+        top) cl_run ufw prepend allow "${CL_UFW_WHAT[@]}" comment "$text" || return 1 ;;
         move)
             read -ra act <<<"$CL_UFW_ACT"
-            cl_run ufw delete "${act[@]}" "$port/tcp" || return 1
-            cl_run ufw prepend allow "$port/tcp" comment "$text" || return 1
+            cl_run ufw delete "${act[@]}" "${CL_UFW_WHAT[@]}" || return 1
+            cl_run ufw prepend allow "${CL_UFW_WHAT[@]}" comment "$text" || return 1
             ;;
-        *) cl_run ufw allow "$port/tcp" comment "$text" || return 1 ;;
+        *) cl_run ufw allow "${CL_UFW_WHAT[@]}" comment "$text" || return 1 ;;
     esac
     # ufw also ends with 0 when it did nothing
     case $CL_OUT in *Skipping*) return 1 ;; esac
     return 0
 }
 
+cl_ufw_record() {
+    # cl_ufw_record RECORD_DIR - port, protocol and sender of a record -> CL_UFW_R_PORT, CL_UFW_R_PROTO, CL_UFW_R_FROM (variables of the
+    # caller), CL_UFW_R_NEW=1 when the record names all three, or only a TCP port (SSH and VNC pages) and the places of the older
+    # rule. Records of versions 1.0 and 1.1 hold only the port. 1 = the record names no port
+    local more=''
+    CL_UFW_R_PORT=''; CL_UFW_R_PROTO='tcp'; CL_UFW_R_FROM='any'; CL_UFW_R_NEW=0
+    if cl_undo_get "$1" ufwplaces && [ "$CL_OUT" = 1 ]; then CL_UFW_R_NEW=1; fi
+    cl_undo_get "$1" ufw
+    if [[ $CL_OUT =~ ^([0-9]+)\ (tcp|udp)\ ([0-9./]+|any)$ ]]; then
+        CL_UFW_R_NEW=1; more=${BASH_REMATCH[3]}
+        CL_OUT=${BASH_REMATCH[1]}; CL_UFW_R_PROTO=${BASH_REMATCH[2]}; CL_UFW_R_FROM=$more
+    fi
+    cl_is_port "$CL_OUT" || return 1
+    CL_UFW_R_PORT=$CL_OUT
+    cl_ufw_spec "$CL_UFW_R_PORT" "$CL_UFW_R_PROTO" "$CL_UFW_R_FROM"
+}
+
+cl_ufw_bring() {
+    # cl_ufw_bring DIR 4|6 NUMBER TEXT ACTION... - makes the older rule of a record with PROTO again, in the list for IPv4 or
+    # in the one for IPv6: on the spot when our rule still stands there, else behind the rules that stood before it
+    # (NUMBER: its old place), with its comment TEXT. 1 = ufw did not take it; 2 = it is back, but at the end of the list;
+    # 3 = somebody made a rule of their own out of this half: it stays
+    local dir=$1 six=${2#4} at=$3 text=$4 first=0 rc=0 i
+    local -a place=() note=() half=()
+    shift 4
+    [ -n "$text" ] && note=(comment "$text")
+    half=("${CL_UFW_WHAT[@]}")
+    if [ "$CL_UFW_R_FROM" = 'any' ]; then half=(from 0.0.0.0/0 to any port "$CL_UFW_R_PORT" proto "$CL_UFW_R_PROTO"); fi
+    if [ -n "$six" ]; then half[1]='::/0'; cl_ufw_places; first=$CL_OUT; fi
+    cl_ufw_tuples "$six"
+    for i in "${!CL_UFW_TUP[@]}"; do
+        [ "${CL_UFW_TUP[i]}" = "$CL_UFW_TUPLE" ] || continue
+        [[ ${CL_UFW_DOES[i]} == 'allow comment='*43796265724c414220746f6f6c626f78* ]] || return 3
+        at=0
+    done
+    if [ "$at" -gt 0 ]; then
+        cl_undo_get "$dir" "ufwbefore$six"; cl_ufw_place "$CL_OUT" "$at"; at=$CL_OUT
+        cl_ufw_places "$six"
+        # (the places of the IPv6 list are counted on behind those of the IPv4 list)
+        if [ "$at" -le "$CL_OUT" ]; then place=(insert "$((first + at))")
+        elif [ "$at" -le "${#CL_UFW_TUP[@]}" ]; then rc=2; fi
+    fi
+    cl_run ufw ${place[@]+"${place[@]}"} "$@" "${half[@]}" ${note[@]+"${note[@]}"} || return 1
+    return "$rc"
+}
+
 cl_ufw_close() {
     # cl_ufw_close RECORD_DIR - takes exactly the rule out again that cl_ufw_open added, and brings the rule back that
     # was there before. Every other rule stays as it is now (one that was made later must not be lost, so the rule
     # files are never copied back). 0 = done; 1 = not, CL_OUT says what.
-    local dir=$1 port how='' at=0 text=''
+    local dir=$1 how='' at=0 text='' gone=0 what name six=0 rc=0
+    local CL_UFW_R_PORT='' CL_UFW_R_PROTO='' CL_UFW_R_FROM='' CL_UFW_R_NEW=0
     local re='^(same|move) ([0-9]{1,4}) (allow|deny|reject|limit)( log| log-all)?$'
     local -a act=() place=() note=()
-    cl_undo_get "$dir" ufw
-    port=$CL_OUT
-    cl_is_port "$port" || { CL_OUT='the record names no port'; return 1; }
+    cl_ufw_record "$dir" || { CL_OUT='the record names no port'; return 1; }
+    what="port $CL_UFW_R_PORT"; name="$CL_UFW_R_PORT/$CL_UFW_R_PROTO"
+    if [ "$CL_UFW_R_NEW" = 1 ]; then what="port $name"; fi
+    if [ "$CL_UFW_R_FROM" != 'any' ]; then what+=" for $CL_UFW_R_FROM"; name+=" from $CL_UFW_R_FROM"; fi
     if cl_undo_get "$dir" ufwtext; then text=$CL_OUT; fi
+    if cl_undo_get "$dir" ufwsix && [[ $CL_OUT =~ ^[0-9]{1,4}$ ]]; then six=$CL_OUT; fi
     cl_undo_get "$dir" ufwwas
+    # the port was open already, by a rule that is not ours
+    if [ "$CL_OUT" = 'none' ]; then CL_OUT=''; return 0; fi
     if [[ $CL_OUT =~ $re ]]; then
         how=${BASH_REMATCH[1]}; at=$((10#${BASH_REMATCH[2]}))
         read -ra act <<<"${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
         [ -n "$text" ] && note=(comment "$text")
     fi
-    if ! cl_have ufw; then CL_OUT="port $port could not be closed again: the firewall program (ufw) is not there any more"; return 1; fi
-    if [ "$how" != 'same' ] && ! cl_run ufw delete allow "$port/tcp"; then
+    if ! cl_have ufw; then CL_OUT="$what could not be closed again: the firewall program (ufw) is not there any more"; return 1; fi
+    # is the rule still ours? Somebody may have made one of their own for the same port and sender since then
+    if [ "$CL_UFW_R_NEW" = 1 ] && [ "$CL_DRYRUN" != 1 ]; then
+        if ! cl_ufw_exact "$CL_UFW_R_PORT" "$CL_UFW_R_PROTO" "$CL_UFW_R_FROM"; then CL_OUT="$what could not be closed again: the rules of the firewall (ufw) could not be read"; return 1; fi
+        if [ -z "$CL_UFW_ACT" ]; then
+            gone=1
+            # the older rule was one of the toolbox too, and its own record was put back before this one: nothing comes back
+            if [ "${act[*]:-}" = 'allow' ] && [[ $text == *'CyberLAB toolbox'* ]]; then CL_OUT=''; return 0; fi
+        elif [ "$CL_UFW_ACT" != 'allow' ] || [[ $CL_UFW_TEXT != *'CyberLAB toolbox'* ]]; then
+            if [ "$CL_UFW_ACT" = "${act[*]:-}" ]; then CL_OUT=''; return 0; fi
+            CL_OUT="the firewall rule for $what was changed by somebody since then ($CL_UFW_ACT), so it stays as it is"
+            return 1
+        fi
+    fi
+    if [ "$how" != 'same' ] && [ "$gone" = 0 ] && ! cl_run ufw delete allow "${CL_UFW_WHAT[@]}"; then
         case $CL_OUT in
             *[Nn]'on-existent'*) ;;      # somebody took the rule out already
-            *) CL_OUT="port $port could not be closed again in the firewall (ufw)"; return 1 ;;
+            *) CL_OUT="$what could not be closed again in the firewall (ufw)"; return 1 ;;
         esac
     fi
+    if [ "$CL_UFW_R_NEW" = 1 ] && [ -n "$how" ]; then
+        # there was no half for IPv6 before: ours goes (after "move" it is gone already; ufw without IPv6 has none)
+        if [ "$how" = 'same' ] && [ "$gone" = 0 ] && [ "$CL_UFW_R_FROM" = 'any' ] && [ "$six" = 0 ] &&
+            ! cl_run ufw delete allow from ::/0 to any port "$CL_UFW_R_PORT" proto "$CL_UFW_R_PROTO"; then
+            case $CL_OUT in
+                *'IPv6 support not enabled'* | *[Nn]'on-existent'*) ;;
+                *) CL_OUT="$what could not be closed again for IPv6 in the firewall (ufw)"; return 1 ;;
+            esac
+        fi
+        cl_ufw_bring "$dir" 4 "$at" "$text" "${act[@]}"; rc=$?
+        if [ "$rc" != 1 ] && [ "$six" -gt 0 ]; then
+            cl_ufw_bring "$dir" 6 "$six" "$text" "${act[@]}" || { rc=$?; name+=' for IPv6'; }
+        fi
+        # ufw cannot put a rule behind an application profile with several port groups at every place
+        case $rc in
+            0) CL_OUT='' ;;
+            1) CL_OUT="the older firewall rule (${act[*]} $name) could not be made again" ;;
+            2) CL_OUT="the older firewall rule (${act[*]} $name) is back, but at the end of the list: ufw did not take its old place" ;;
+            *) CL_OUT="the firewall rule for $what was changed by somebody since then, so it stays as it is" ;;
+        esac
+        [ "$rc" = 0 ]
+        return
+    fi
     if [ -n "$how" ]; then
-        # "same": the rule is turned back on its place. "move": back to its old place, if ufw takes that number
+        # a record without the places (SSH and VNC pages of 1.0 and 1.1). "same": the rule is turned back on its place. "move": back
+        # to its old place, if ufw takes that number
         if [ "$how" = 'move' ]; then
             cl_ufw_places
             if [ "$at" -ge 1 ] && [ "$at" -le "$CL_OUT" ]; then place=(insert "$at"); fi
         fi
-        if ! cl_run ufw ${place[@]+"${place[@]}"} "${act[@]}" "$port/tcp" ${note[@]+"${note[@]}"}; then
-            CL_OUT="the older firewall rule (${act[*]} $port/tcp) could not be made again"
+        if ! cl_run ufw ${place[@]+"${place[@]}"} "${act[@]}" "${CL_UFW_WHAT[@]}" ${note[@]+"${note[@]}"}; then
+            CL_OUT="the older firewall rule (${act[*]} $name) could not be made again"
             return 1
         fi
     fi
@@ -2439,11 +3261,34 @@ cl_ufw_close() {
 cl_ufw_back_text() {
     # cl_ufw_back_text RECORD_DIR -> CL_OUT: a sentence for the warning before "Put it back" when an older rule comes
     # back with it, else ''
-    local port was
-    cl_undo_get "$1" ufw; port=$CL_OUT
+    local was
+    local CL_UFW_R_PORT='' CL_UFW_R_PROTO='' CL_UFW_R_FROM='' CL_UFW_R_NEW=0
+    cl_ufw_record "$1"
     cl_undo_get "$1" ufwwas; was=${CL_OUT#* }; was=${was#* }
+    [ "$was" = 'none' ] && was=''
     CL_OUT=''
-    if [ -n "$was" ] && [ -n "$port" ]; then CL_OUT="The rule that was there before ($was $port/tcp) comes back. "; fi
+    if [ -n "$was" ] && [ -n "$CL_UFW_R_PORT" ]; then
+        [ "$CL_UFW_R_FROM" = 'any' ] && CL_UFW_R_FROM=''
+        CL_OUT="The rule that was there before ($was $CL_UFW_R_PORT/$CL_UFW_R_PROTO${CL_UFW_R_FROM:+ from $CL_UFW_R_FROM}) comes back. "
+    fi
+    return 0
+}
+
+cl_ufw_mine() {
+    # The rules in ufw's list that let something in and whose comment says that this toolbox made them -> CL_UFW_M_PORT,
+    # CL_UFW_M_PROTO, CL_UFW_M_FROM ("any", an address or a network) and CL_UFW_M_TEXT (the comment), same order.
+    # To find the record of such a rule: cl_undo_get DIR ufw gives "PORT PROTO FROM", or only the port (then it is TCP, any:
+    # the pages for SSH and VNC). 1 = the list could not be read
+    local line re="^ufw allow (([0-9]+)/(tcp|udp)|from ([0-9./]+) to any port ([0-9]+) proto (tcp|udp)) comment '([^']*CyberLAB toolbox[^']*)'\$"
+    CL_UFW_M_PORT=(); CL_UFW_M_PROTO=(); CL_UFW_M_FROM=(); CL_UFW_M_TEXT=()
+    cl_read ufw show added || return 1
+    while IFS= read -r line; do
+        [[ $line =~ $re ]] || continue
+        CL_UFW_M_PORT+=("${BASH_REMATCH[2]}${BASH_REMATCH[5]}")
+        CL_UFW_M_PROTO+=("${BASH_REMATCH[3]}${BASH_REMATCH[6]}")
+        CL_UFW_M_FROM+=("${BASH_REMATCH[4]:-any}")
+        CL_UFW_M_TEXT+=("${BASH_REMATCH[7]}")
+    done <<<"$CL_OUT"
     return 0
 }
 
@@ -2517,6 +3362,381 @@ cl_rules_read() {
 }
 
 # ======================================================================================
+# 37-listen.sh - who waits for connections on this computer? It only reads.
+#
+#   cl_listen_read             -> 0, or 1 when it could not be read (then nothing is known: not "nobody listens")
+#   cl_listen_who I            -> CL_OUT, a plain phrase for entry I: "the service nginx", "the container web",
+#                                 "the program python3 (started by anna)"
+#   cl_listen_find PROTO PORT  -> CL_L_HITS, the numbers of the entries for that port (empty: nothing listens there)
+#
+# One entry is one program and one port. The program often has several sockets for it (0.0.0.0 and [::], or some
+# addresses): that is still one entry, and CL_L_ADDR holds the addresses with a blank between them.
+#   CL_L_PROTO  tcp | udp
+#   CL_L_PORT   the port
+#   CL_L_ADDR   the addresses as ss shows them, without the adapter part (0.0.0.0, [::], *, 127.0.0.53, [::1])
+#   CL_L_FOR    the widest of them: all (every address of this computer), one (certain addresses, or one adapter), self
+#               (only this computer itself)
+#   CL_L_V6     1: other computers reach it over IPv6 only (with CL_L_FOR=self: only [::1] answers)
+#   CL_L_ASKS   1: a UDP program that only asks others (the DHCP client, a time service, a browser) and offers nothing.
+#               0 also when that is not certain
+#   CL_L_PID    its process, '' when it is not known; 1 when systemd holds the port for a service
+#   CL_L_PROG   the name of the program (at most 15 characters, Linux keeps no more), '' when it is not known
+#   CL_L_UNIT   the service, like nginx.service, or ''. Always '' for a container
+#   CL_L_BOX    the container, or ''. '?' when it is a container whose name could not be found
+#   CL_L_BY     the person in whose session a program runs, or ''
+#   CL_L_BOXES  (one value) none: no container program was seen at work here; read: its list was read; unread: it could
+#               not be read (also: Kubernetes, which this toolbox cannot ask), so a port that a container publishes may
+#               be missing from the entries
+#
+# Where it comes from (measured, docs/facts-1.2/listen.txt): "ss -e" prints the control group of every socket, which
+# names the service, the session or the container. A port that a container publishes is held by docker-proxy (Podman:
+# conmon) and gets its container from the list of the container program. Set up without that helper such a port is not in
+# ss at all, so all published ports are taken from that list too.
+# With 150 sockets: one ss, and at most one call each of systemctl, getent, pgrep, docker and podman.
+# ======================================================================================
+
+CL_L_PROTO=(); CL_L_PORT=(); CL_L_ADDR=(); CL_L_FOR=(); CL_L_V6=(); CL_L_ASKS=()
+CL_L_PID=(); CL_L_PROG=(); CL_L_UNIT=(); CL_L_BOX=(); CL_L_BY=(); CL_L_HITS=()
+CL_L_BOXES='none'
+CL_L_ANY4=(); CL_L_OUT4=()                          # any address / an address for others that speaks IPv4
+CL_L_C_ID=(); CL_L_C_NAME=()                        # the containers
+CL_L_C_PROTO=(); CL_L_C_ADDR=(); CL_L_C_LO=(); CL_L_C_HI=(); CL_L_C_WHO=()    # the ports they publish (LO to HI)
+CL_L_G_UNIT=''; CL_L_G_APP=''; CL_L_G_BOX=''; CL_L_G_UID=''
+CL_L_PROC="${CL_L_PROC:-/proc}"                     # (the tests point these two at folders of their own)
+CL_L_PODMAN_DIR="${CL_L_PODMAN_DIR:-/var/lib/containers/storage}"
+
+cl_listen_group() {
+    # cl_listen_group PATH - what a control group says (pure): CL_L_G_BOX the ID of a container, CL_L_G_UID the user
+    # number of a session, CL_L_G_UNIT the service or the socket unit of the system, CL_L_G_APP the same inside a session
+    local path=$1 part found=''
+    local -a parts=()
+    CL_L_G_UNIT=''; CL_L_G_APP=''; CL_L_G_BOX=''; CL_L_G_UID=''
+    if [[ $path =~ ^/user\.slice/user-([0-9]{1,10})\.slice(/|$) ]]; then CL_L_G_UID=${BASH_REMATCH[1]}; fi
+    if [[ $path =~ (docker|libpod|cri-containerd|crio)(-conmon|-payload)?[-/]([0-9a-f]{12,64})(\.scope)?(/|$) ]]; then CL_L_G_BOX=${BASH_REMATCH[3]}; return 0; fi
+    if [[ $path =~ /kubepods[^/]*/.*/([0-9a-f]{64})(/|$) ]]; then CL_L_G_BOX=${BASH_REMATCH[1]}; return 0; fi
+    IFS=/ read -ra parts <<<"$path"
+    for part in ${parts[@]+"${parts[@]}"}; do
+        case $part in
+            user@*.service) ;;
+            *.service | *.socket) found=$part; break ;;
+        esac
+    done
+    if [ -n "$CL_L_G_UID" ]; then CL_L_G_APP=$found; else CL_L_G_UNIT=$found; fi
+    return 0
+}
+
+cl_listen_proc_group() {
+    # cl_listen_proc_group PID -> CL_OUT: the control group of a process, for an ss that does not print it
+    local line path=''
+    CL_OUT=''
+    [ -r "$CL_L_PROC/$1/cgroup" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            0::/?*) path=${line#0::}; break ;;
+            *:name=systemd:/?*) path=${line#*:name=systemd:} ;;
+        esac
+    done 2>/dev/null <"$CL_L_PROC/$1/cgroup"
+    CL_OUT=$path
+    [ -n "$path" ]
+}
+
+cl_listen_boxes_from() {
+    # cl_listen_boxes_from TEXT - the containers out of the lines "ID|NAMES|PORTS" of docker ps or podman ps (pure).
+    # PORTS is like "0.0.0.0:8080->80/tcp, [::]:8080->80/tcp, 443/tcp" or "0.0.0.0:8000-8010->8000-8010/tcp"; one
+    # without an arrow is not published. An older Docker writes ":::8080->80/tcp".
+    local id names ports item addr lo hi re='^(.*:)?([0-9]{1,5})(-([0-9]{1,5}))?->[0-9]+(-[0-9]+)?/(tcp|udp)$'
+    local -a items=()
+    while IFS='|' read -r id names ports; do
+        [[ $id =~ ^[0-9a-f]{12,64}$ ]] && [ -n "$names" ] || continue
+        cl_clean "${names%%,*}"; names=$CL_OUT
+        CL_L_C_ID+=("$id"); CL_L_C_NAME+=("$names")
+        IFS=, read -ra items <<<"$ports"
+        for item in ${items[@]+"${items[@]}"}; do
+            item=${item//[[:space:]]/}
+            [[ $item =~ $re ]] || continue
+            addr=${BASH_REMATCH[1]%:}; lo=$((10#${BASH_REMATCH[2]})); hi=${BASH_REMATCH[4]:-$lo}; hi=$((10#$hi))
+            [ "$lo" -ge 1 ] && [ "$hi" -ge "$lo" ] && [ "$hi" -le 65535 ] || continue
+            case $addr in
+                '') addr='0.0.0.0' ;;
+                '['*) ;;
+                *:*) addr="[$addr]" ;;
+            esac
+            CL_L_C_PROTO+=("${BASH_REMATCH[6]}"); CL_L_C_ADDR+=("$addr"); CL_L_C_LO+=("$lo"); CL_L_C_HI+=("$hi"); CL_L_C_WHO+=("$names")
+        done
+    done <<<"$1"
+    return 0
+}
+
+cl_listen_boxes() {
+    # cl_listen_boxes DOCKER PODMAN - the lists of the container programs. DOCKER, PODMAN = 1: a socket shows that it is
+    # at work. "docker ps" can start a Docker that is switched off (systemd starts it on the first call), and this only
+    # reads: so it is asked only when it runs. -> CL_L_BOXES
+    local docker=$1 podman=$2 form='{{.ID}}|{{.Names}}|{{.Ports}}'
+    CL_L_C_ID=(); CL_L_C_NAME=(); CL_L_C_PROTO=(); CL_L_C_ADDR=(); CL_L_C_LO=(); CL_L_C_HI=(); CL_L_C_WHO=()
+    CL_L_BOXES='none'
+    if [ "$docker" = 1 ] || [ "$podman" = 1 ]; then CL_L_BOXES='unread'; fi
+    if cl_have docker; then
+        if [ "$docker" = 0 ]; then
+            cl_read -t 3 pgrep -x -u 0 dockerd
+            # 1: it does not run. Anything else but 0 (no pgrep here): not known, so ask Docker
+            [ "$CL_RC" -eq 1 ] || docker=1
+        fi
+        if [ "$docker" = 1 ]; then
+            if cl_read -t 5 docker ps --no-trunc --format "$form"; then CL_L_BOXES='read'; cl_listen_boxes_from "$CL_OUT"
+            else CL_L_BOXES='unread'; fi
+        fi
+    fi
+    if cl_have podman && { [ "$podman" = 1 ] || [ -d "$CL_L_PODMAN_DIR" ]; }; then
+        if cl_read -t 5 podman ps --no-trunc --format "$form"; then
+            [ "$docker$CL_L_BOXES" = '1unread' ] || CL_L_BOXES='read'
+            cl_listen_boxes_from "$CL_OUT"
+        else CL_L_BOXES='unread'; fi
+    fi
+    return 0
+}
+
+cl_listen_box_of_id() {
+    # cl_listen_box_of_id ID -> CL_OUT: the name of that container, '?' when it is not in the list
+    local i
+    CL_OUT='?'
+    for i in ${CL_L_C_ID[@]+"${!CL_L_C_ID[@]}"}; do
+        if [[ ${CL_L_C_ID[i]} == "$1"* || $1 == "${CL_L_C_ID[i]}"* ]]; then CL_OUT=${CL_L_C_NAME[i]}; return 0; fi
+    done
+    return 1
+}
+
+cl_listen_box_of_port() {
+    # cl_listen_box_of_port PROTO ADDR PORT -> CL_OUT: the container that publishes the port; two containers may publish
+    # the same port on two addresses, so the one with this very address comes first. 1 when there is none
+    local i some=''
+    for i in ${CL_L_C_WHO[@]+"${!CL_L_C_WHO[@]}"}; do
+        if [ "${CL_L_C_PROTO[i]}" != "$1" ] || [ "$3" -lt "${CL_L_C_LO[i]}" ] || [ "$3" -gt "${CL_L_C_HI[i]}" ]; then continue; fi
+        if [ "${CL_L_C_ADDR[i]}" = "$2" ]; then CL_OUT=${CL_L_C_WHO[i]}; return 0; fi
+        [ -n "$some" ] || some=${CL_L_C_WHO[i]}
+    done
+    CL_OUT=$some
+    [ -n "$some" ]
+}
+
+cl_listen_asks() {
+    # cl_listen_asks PROTO PORT PROGRAM LOW HIGH - 0 when this only asks others. Only for programs that are known to
+    # do nothing else on such a port: the DHCP client on its own port, and programs that ask from a port the system
+    # picked for them (LOW to HIGH). A high port alone proves nothing: many programs offer something there.
+    [ "$1" = 'udp' ] || return 1
+    case $2 in
+        68 | 546)
+            case $3 in systemd-network | NetworkManager | dhclient | dhcpcd | udhcpc | dhcp6c | connmand | wickedd-dhcp*) return 0 ;; esac
+            return 1
+            ;;
+    esac
+    [ "$2" -ge "$4" ] && [ "$2" -le "$5" ] || return 1
+    case $3 in
+        systemd-timesyn | chronyd | ntpdate | sntp | systemd-resolve | systemd-network | NetworkManager | dhclient | dhcpcd | avahi-daemon) return 0 ;;
+        firefox | firefox-* | 'Socket Process' | chrome | chromium* | msedge | brave | opera | thunderbird*) return 0 ;;
+        dig | host | nslookup | curl | wget | ping | traceroute | mtr-packet) return 0 ;;
+    esac
+    return 1
+}
+
+cl_listen_read() {
+    # Fills the arrays above. -> 0, or 1 when ss is missing, fails or prints something that cannot be read
+    local re='^(tcp|udp)[[:space:]]+[A-Z0-9-]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+([^[:space:]]+):([0-9]{1,5})[[:space:]](.*)$'
+    local noport='^(tcp|udp)[[:space:]]+[A-Z0-9-]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+:\*[[:space:]]'
+    local reuser='\("([^"]*)",pid=([0-9]+),fd=[0-9]+\)(.*)$'
+    local text line proto addr port rest via low=32768 high=60999 i j k key pid prog name held wide v4 docker=0 podman=0 kube=0 box unit by a rank
+    local -a sp=() sa=() so=() sf=() s4=() si=() sn=() sh=() sg=() socks=() uids=()
+    local -A at=() unitof=() personof=()
+    CL_L_PROTO=(); CL_L_PORT=(); CL_L_ADDR=(); CL_L_FOR=(); CL_L_V6=(); CL_L_ASKS=()
+    CL_L_PID=(); CL_L_PROG=(); CL_L_UNIT=(); CL_L_BOX=(); CL_L_BY=(); CL_L_HITS=(); CL_L_ANY4=(); CL_L_OUT4=()
+    CL_L_BOXES='none'
+    cl_read ss -H -tulnpe || return 1
+    text=$CL_OUT
+
+    # 1. the sockets, one for each line of ss
+    while IFS= read -r line; do
+        if ! [[ $line =~ $re ]]; then
+            # a socket that cannot be read: its port would look free, so nothing is known then (a socket without a
+            # port, shown as *, takes none)
+            if [[ $line =~ ^(tcp|udp)[[:space:]] && ! $line =~ $noport ]]; then return 1; fi
+            continue
+        fi
+        proto=${BASH_REMATCH[1]}; addr=${BASH_REMATCH[2]}; port=$((10#${BASH_REMATCH[3]})); rest=${BASH_REMATCH[4]}
+        via=''
+        if [[ $addr == *%* ]]; then via=${addr##*%}; addr=${addr%\%*}; fi
+        # (Java and others write an IPv4 address as [::ffff:10.0.0.5]: it is read as what it is)
+        if [[ $addr =~ ^\[::ffff:([0-9.]+)\]$ ]]; then addr=${BASH_REMATCH[1]}; fi
+        # the program: not systemd when it only holds the port for somebody, and of several the oldest process
+        pid=''; prog=''; held=0; line=$rest
+        while [[ $line =~ $reuser ]]; do
+            line=${BASH_REMATCH[3]}; name=${BASH_REMATCH[1]}; i=${BASH_REMATCH[2]}
+            if [ "$name" = 'systemd' ]; then held=$i; continue; fi
+            if [ -z "$pid" ] || [ "$i" -lt "$pid" ]; then pid=$i; prog=$name; fi
+        done
+        if [ -z "$pid" ] && [ "$held" != 0 ]; then pid=$held; prog='systemd'; else held=0; fi
+        # for whom, and does it speak IPv4 ("*" is a socket for both, "[::]" only for IPv6, unless ss says otherwise)
+        wide=1; v4=1
+        case $addr in
+            0.0.0.0) wide=2 ;;
+            '*') wide=2; [[ $rest == *'v6only:1'* ]] && v4=0 ;;
+            '[::]' | ::) wide=2; [[ $rest == *'v6only:0'* ]] || v4=0 ;;
+            127.*) wide=0 ;;
+            '[::1]' | ::1) wide=0; v4=0 ;;
+            *:*) v4=0 ;;
+        esac
+        if [ -n "$via" ]; then if [ "$via" = 'lo' ]; then wide=0; elif [ "$wide" = 2 ]; then wide=1; fi; fi
+        a=''
+        if [[ $rest =~ .*[[:space:]]cgroup:(/[^[:space:]]+) ]]; then a=${BASH_REMATCH[1]}; fi
+        if [ -z "$a" ] && [ -n "$pid" ] && [ "$held" = 0 ] && cl_listen_proc_group "$pid"; then a=$CL_OUT; fi
+        case $prog in docker-proxy | dockerd) docker=1 ;; conmon | rootlessport) podman=1 ;; kubelet | kubelite | k3s* | rke2* | k0s*) kube=1 ;; esac
+        case $a in *docker-[0-9a-f]* | */docker/[0-9a-f]*) docker=1 ;; *libpod-*) podman=1 ;; */kubepods*) kube=1 ;; esac
+        cl_clean "$prog"
+        sp+=("$proto"); sa+=("$addr"); so+=("$port"); sf+=("$wide"); s4+=("$v4"); si+=("$pid"); sn+=("$CL_OUT"); sh+=("$held"); sg+=("$a")
+        cl_listen_group "$a"
+        if [[ $CL_L_G_UNIT == *.socket && -z ${unitof[$CL_L_G_UNIT]+x} ]]; then unitof[$CL_L_G_UNIT]="${CL_L_G_UNIT%.socket}.service"; socks+=("$CL_L_G_UNIT"); fi
+        if [[ -n $CL_L_G_UID && -z ${personof[$CL_L_G_UID]+x} ]]; then personof[$CL_L_G_UID]=''; uids+=("$CL_L_G_UID"); fi
+    done <<<"$text"
+    # something was printed, but no line of it could be read: that is not "nothing listens"
+    if [ "${#sp[@]}" -eq 0 ] && [[ $text == *[![:space:]]* ]]; then return 1; fi
+
+    # 2. the names: containers, the services behind socket units, persons
+    cl_listen_boxes "$docker" "$podman"
+    if [ "$kube" = 1 ]; then CL_L_BOXES='unread'; fi
+    if [ "${#socks[@]}" -gt 0 ] && cl_read -t 5 systemctl show -p Id -p Triggers -- "${socks[@]}"; then
+        # one block of lines for each unit, an empty line between them
+        key=''; a=''
+        while IFS= read -r line; do
+            case $line in
+                Id=*) key=${line#Id=} ;;
+                Triggers=*) for name in ${line#Triggers=}; do if [[ $name == *.service ]]; then a=$name; break; fi; done ;;
+                '')
+                    if [ -n "$key" ] && [ -n "$a" ]; then unitof[$key]=$a; fi
+                    key=''; a=''
+                    ;;
+            esac
+        done <<<"$CL_OUT"$'\n'
+    fi
+    if [ "${#uids[@]}" -gt 0 ]; then
+        cl_read -t 5 getent passwd "${uids[@]}"      # (ends with 2 when one of them is not known: the others count)
+        while IFS=: read -r name a i rest; do
+            if [[ $i =~ ^[0-9]+$ && -n ${personof[$i]+x} ]]; then cl_clean "$name"; personof[$i]=$CL_OUT; fi
+        done <<<"$CL_OUT"
+        for i in "${uids[@]}"; do [ -n "${personof[$i]}" ] || personof[$i]="user number $i"; done
+    fi
+    if { read -r i j <"$CL_L_PROC/sys/net/ipv4/ip_local_port_range"; } 2>/dev/null && [[ $i =~ ^[0-9]{1,5}$ && $j =~ ^[0-9]{1,5}$ ]]; then low=$((10#$i)); high=$((10#$j)); fi
+
+    # 3. the published ports of the containers as sockets of their own, then all of it put together: one entry for each
+    # port and program
+    for i in ${sp[@]+"${!sp[@]}"}; do
+        cl_listen_group "${sg[i]}"
+        prog=${sn[i]}; pid=${si[i]}; unit=$CL_L_G_UNIT; box=''; by=''
+        if [ -n "$CL_L_G_UID" ]; then by=${personof[$CL_L_G_UID]}; fi
+        case $prog in
+            docker-proxy | dockerd | conmon | rootlessport | rootlesskit | slirp4netns | pasta*)
+                # the helper of a container program: whose port is it? (dockerd also has ports of its own)
+                if cl_listen_box_of_port "${sp[i]}" "${sa[i]}" "${so[i]}"; then box=$CL_OUT
+                elif [ -n "$CL_L_G_BOX" ]; then cl_listen_box_of_id "$CL_L_G_BOX"; box=$CL_OUT
+                elif [ "$prog" != 'dockerd' ]; then
+                    # (the Docker or Podman of a person: nobody asked it for its list)
+                    box='?'
+                    if [ "$CL_L_BOXES" = 'none' ]; then CL_L_BOXES='unread'; fi
+                fi
+                ;;
+            *) if [ -n "$CL_L_G_BOX" ]; then cl_listen_box_of_id "$CL_L_G_BOX"; box=$CL_OUT; fi ;;
+        esac
+        [[ $unit == *.socket ]] && unit=${unitof[$unit]}
+        if [ "${sh[i]}" != 0 ]; then
+            # systemd holds the port until the first connection: the entry names the one it is for
+            if [ -n "$unit" ]; then prog=${unit%.service}
+            elif [ -n "$CL_L_G_APP" ]; then prog=${CL_L_G_APP%.*}; fi
+        fi
+        if [ -n "$box" ]; then unit=''; by=''; fi
+        cl_listen_put "${sp[i]}" "${so[i]}" "${sa[i]}" "${sf[i]}" "${s4[i]}" "$pid" "$prog" "$unit" "$box" "$by"
+    done
+    for i in ${CL_L_C_WHO[@]+"${!CL_L_C_WHO[@]}"}; do
+        addr=${CL_L_C_ADDR[i]}; wide=1; v4=1
+        case $addr in 0.0.0.0) wide=2 ;; '[::]') wide=2; v4=0 ;; 127.*) wide=0 ;; '[::1]') wide=0; v4=0 ;; *:*) v4=0 ;; esac
+        for ((k = CL_L_C_LO[i]; k <= CL_L_C_HI[i]; k++)); do
+            # (the containers of one Podman pod all show the ports of the pod: the first one has them)
+            cl_listen_box_of_port "${CL_L_C_PROTO[i]}" "$addr" "$k"
+            [ "$CL_OUT" = "${CL_L_C_WHO[i]}" ] || continue
+            cl_listen_put "${CL_L_C_PROTO[i]}" "$k" "$addr" "$wide" "$v4" '' '' '' "${CL_L_C_WHO[i]}" ''
+        done
+    done
+    for i in ${CL_L_PORT[@]+"${!CL_L_PORT[@]}"}; do
+        rank=${CL_L_FOR[i]}; CL_L_V6[i]=0
+        if [ "$rank" = 0 ]; then [ "${CL_L_ANY4[i]}" = 1 ] || CL_L_V6[i]=1; else [ "${CL_L_OUT4[i]}" = 1 ] || CL_L_V6[i]=1; fi
+        case $rank in 2) CL_L_FOR[i]='all' ;; 1) CL_L_FOR[i]='one' ;; *) CL_L_FOR[i]='self' ;; esac
+        CL_L_ASKS[i]=0
+        if [ -z "${CL_L_BOX[i]}" ] && cl_listen_asks "${CL_L_PROTO[i]}" "${CL_L_PORT[i]}" "${CL_L_PROG[i]}" "$low" "$high"; then CL_L_ASKS[i]=1; fi
+    done
+    return 0
+}
+
+cl_listen_put() {
+    # cl_listen_put PROTO PORT ADDR WIDE V4 PID PROG UNIT BOX BY - one socket: a new entry, or one more address of the
+    # entry of the same program and port. (Helper of cl_listen_read, uses its "at". The process does not count for "the
+    # same": docker-proxy has one for each address, others start several. Only for a program that belongs to no service
+    # and no container it does.)
+    local key="$1 $2 " n
+    if [ -n "$9" ]; then key+="box $9"; elif [ -n "$8" ]; then key+="unit $8 $7"; else key+="program $7 $6"; fi
+    if [ -z "${at[$key]+x}" ]; then
+        n=${#CL_L_PORT[@]}
+        at[$key]=$n
+        CL_L_PROTO+=("$1"); CL_L_PORT+=("$2"); CL_L_ADDR+=("$3"); CL_L_FOR+=("$4"); CL_L_ANY4+=(0); CL_L_OUT4+=(0)
+        CL_L_PID+=("$6"); CL_L_PROG+=("$7"); CL_L_UNIT+=("$8"); CL_L_BOX+=("$9"); CL_L_BY+=("${10}")
+    else
+        n=${at[$key]}
+        [[ " ${CL_L_ADDR[n]} " == *" $3 "* ]] || CL_L_ADDR[n]+=" $3"
+        [ "$4" -gt "${CL_L_FOR[n]}" ] && CL_L_FOR[n]=$4
+        if [ -n "$6" ] && { [ -z "${CL_L_PID[n]}" ] || [ "$6" -lt "${CL_L_PID[n]}" ]; }; then CL_L_PID[n]=$6; CL_L_PROG[n]=$7; fi
+    fi
+    if [ "$5" = 1 ]; then CL_L_ANY4[n]=1; [ "$4" -gt 0 ] && CL_L_OUT4[n]=1; fi
+    return 0
+}
+
+cl_listen_who() {
+    # cl_listen_who I -> CL_OUT: who that is, in words. 1 when there is no entry I
+    local i=${1:-} name
+    CL_OUT='a program'
+    [[ $i =~ ^[0-9]{1,6}$ ]] || return 1
+    i=$((10#$i))
+    [ -n "${CL_L_PORT[i]+x}" ] || return 1
+    case ${CL_L_BOX[i]} in
+        '') ;;
+        '?') CL_OUT='a container'; return 0 ;;
+        *) CL_OUT="the container ${CL_L_BOX[i]}"; return 0 ;;
+    esac
+    if [ -n "${CL_L_UNIT[i]}" ]; then
+        name=${CL_L_UNIT[i]%.service}
+        name=${name//\\x2d/-}
+        case $name in
+            cron | crond | atd | rc-local | *vnc*)
+                # these start programs of all kinds, which then run on as a part of them: jobs, or everything that a
+                # person starts on a VNC desktop
+                if [ -n "${CL_L_PROG[i]}" ] && [ "${CL_L_PROG[i]}" != "$name" ] && [[ ${CL_L_PROG[i],,} != *vnc* ]]; then CL_OUT="the program ${CL_L_PROG[i]} (started by the service $name)"; return 0; fi
+                ;;
+        esac
+        CL_OUT="the service $name"
+        return 0
+    fi
+    if [ -n "${CL_L_PROG[i]}" ]; then CL_OUT="the program ${CL_L_PROG[i]}"; else CL_OUT='a program whose name could not be read'; fi
+    if [ -n "${CL_L_BY[i]}" ]; then CL_OUT+=" (started by ${CL_L_BY[i]})"; fi
+    return 0
+}
+
+cl_listen_find() {
+    # cl_listen_find PROTO PORT -> CL_L_HITS: the numbers of the entries for that port, () when nothing listens there
+    local i port=${2:-}
+    CL_L_HITS=()
+    [[ $port =~ ^[0-9]{1,5}$ ]] || return 0
+    port=$((10#$port))
+    for i in ${CL_L_PORT[@]+"${!CL_L_PORT[@]}"}; do
+        if [ "${CL_L_PORT[i]}" = "$port" ] && [ "${CL_L_PROTO[i]}" = "$1" ]; then CL_L_HITS+=("$i"); fi
+    done
+    return 0
+}
+
+# ======================================================================================
 # 40-overview.sh - System overview: this computer on one page. First what needs attention,
 # then system, disk, network, time, remote sign-in, people and updates.
 #
@@ -2534,6 +3754,7 @@ O_HOST=''
 O_KERNEL=''
 O_MACHINE=''
 O_UP=''
+O_CAME=''
 O_CPUS=0
 O_CPU_MODEL=''
 O_MEM_TOTAL=0
@@ -2577,6 +3798,8 @@ O_PEOPLE=''
 O_PEOPLE_NAMES=''
 O_FAILED=''
 O_FAILED_NAMES=''
+O_FAILED_ELSE=''
+O_SVC_FD=''
 O_RESTART=0
 O_RESTART_WHY=''
 O_UPD='none'
@@ -2692,7 +3915,7 @@ cl_overview_updates_end() {
 cl_overview_read_system() {
     # Name, kernel, kind of machine, running since, processors, memory, swap.
     local line key value virt='' product='' kind='' re='^processor[[:space:]]*:'
-    O_HOST=''; O_KERNEL=''; O_MACHINE=''; O_UP=''; O_CPUS=0; O_CPU_MODEL=''
+    O_HOST=''; O_KERNEL=''; O_MACHINE=''; O_UP=''; O_CAME=''; O_CPUS=0; O_CPU_MODEL=''
     O_MEM_TOTAL=0; O_MEM_AVAIL=''; O_SWAP_TOTAL=''; O_SWAP_FREE=''
 
     if cl_overview_first "$O_ROOT/proc/sys/kernel/hostname"; then O_HOST=$CL_OUT
@@ -2732,6 +3955,7 @@ cl_overview_read_system() {
         value=${value%%.*}
         if [[ $value =~ ^[0-9]{1,12}$ ]]; then O_UP=$((10#$value)); fi
     fi
+    if [ -z "$O_ROOT" ] && cl_started; then O_CAME=$CL_OUT; fi
 
     # (here and in every loop that reads a file: "|| [ -n ... ]" keeps a last line that has no line end)
     if [ -r "$O_ROOT/proc/cpuinfo" ]; then
@@ -2889,7 +4113,7 @@ cl_overview_read_net() {
             cl_overview_adapter "$dev"
             i=$CL_OUT
             O_IF_ADDR[i]+="${O_IF_ADDR[i]:+|}$addr, $how"
-            O_NET_ADDRS=$((O_NET_ADDRS + 1))
+            cl_inner_dev "$dev" || O_NET_ADDRS=$((O_NET_ADDRS + 1))
         done <<<"$CL_OUT"
     fi
 
@@ -3047,9 +4271,10 @@ cl_overview_read_ssh() {
 
 cl_overview_read_people() {
     # Who is signed in now, and how many accounts are for people (not for the system's own programs).
-    local name tty rest host when text key value uid min=1000 n=0 names='' list=''
+    local name tty rest host when text key value uid min=1000 n=0 names='' list='' maker
+    local re='^(.*[0-9])[[:space:]]+([.?]|old|[0-9]+:[0-9]+)[[:space:]]+([0-9]+)([[:space:]].*)?$'
     O_WHO_READ=0; O_WHO=(); O_PEOPLE=''; O_PEOPLE_NAMES=''
-    if cl_read -t 2 who; then
+    if cl_read -t 2 who -u; then
         O_WHO_READ=1
         while read -r name tty rest; do
             [ -n "$name" ] && [ -n "$tty" ] || continue
@@ -3061,6 +4286,13 @@ cl_overview_read_people() {
             fi
             # newer systems name the service in front of the terminal ("sshd pts/0"): the terminal is the next word
             if [[ $rest == pts/[0-9]*' '* || $rest == tty[0-9]*' '* ]]; then tty=${rest%% *}; rest=${rest#* }; fi
+            # behind the time: how long nobody typed there, and the number of the program that wrote the entry. sudo writes one of its own
+            # for the terminal it works in: that is the same sign-in a second time
+            if [[ $rest =~ $re ]]; then
+                rest="${BASH_REMATCH[1]}${BASH_REMATCH[4]}"; maker=''
+                { IFS= read -r maker <"$O_ROOT/proc/${BASH_REMATCH[3]}/comm"; } 2>/dev/null
+                if [[ $maker == sudo* ]]; then continue; fi
+            fi
             host=''
             if [[ $rest == *'('*')' ]]; then
                 # what stands in the brackets at the end, from the first "(" on: a terminal program leaves a note
@@ -3102,18 +4334,46 @@ cl_overview_read_people() {
     return 0
 }
 
-cl_overview_read_services() {
-    # The services that did not start or ended with an error. O_FAILED stays '' when the system cannot say.
-    local unit rest n=0 names='' re='^[A-Za-z0-9:_.@\\-]{1,200}[.][a-z]{3,12}$'
-    O_FAILED=''; O_FAILED_NAMES=''
+cl_overview_services_begin() {
+    # The look at the services takes half a second or more: it runs beside the other steps. cl_overview_read_services collects it.
+    if [ -n "$O_SVC_FD" ]; then exec {O_SVC_FD}<&-; fi 2>/dev/null
+    O_SVC_FD=''
+    { exec {O_SVC_FD}< <(cl_overview_services_find 2>/dev/null </dev/null); } 2>/dev/null || O_SVC_FD=''
+    return 0
+}
+
+cl_overview_services_find() {
+    # Prints the word "read", then one name in a line: the services that the page Services would name, and what else systemd has as
+    # failed (a disk that could not be connected, for example). Nothing at all when the system cannot say.
+    local unit rest
+    cl_services_faults || return 0
+    printf 'read\n'
+    [ "${#SV_BAD_UNIT[@]}" -eq 0 ] || printf '%s\n' "${SV_BAD_UNIT[@]}"
     cl_read -t 2 systemctl --failed --no-legend --plain || return 0
     while read -r unit rest; do
         # some versions put a mark in front of the name
         if [[ $unit != *.* ]]; then unit=${rest%% *}; fi
-        [[ $unit =~ $re ]] || continue
-        n=$((n + 1))
-        if [ "$n" -le 5 ]; then names+="${names:+, }$unit"; fi
+        case $unit in '' | *.service) ;; *) printf '%s\n' "$unit" ;; esac
     done <<<"$CL_OUT"
+    return 0
+}
+
+cl_overview_read_services() {
+    # The services that do not run as they should, the same ones as on the page Services -> O_FAILED ('' when the system cannot say),
+    # O_FAILED_NAMES; O_FAILED_ELSE: other parts of the system that failed
+    local unit out='' n=0 names='' re='^[A-Za-z0-9:_.@\\-]{1,200}[.][a-z]{3,12}$'
+    O_FAILED=''; O_FAILED_NAMES=''; O_FAILED_ELSE=''
+    [ -n "$O_SVC_FD" ] || return 0
+    IFS= read -r -d '' -t 6 -u "$O_SVC_FD" out
+    exec {O_SVC_FD}<&-
+    O_SVC_FD=''
+    [[ $out == read$'\n'* ]] || return 0
+    while IFS= read -r unit; do
+        [[ $unit =~ $re ]] || continue
+        if [[ $unit != *.service ]]; then O_FAILED_ELSE+="${O_FAILED_ELSE:+, }$unit"; continue; fi
+        n=$((n + 1))
+        if [ "$n" -le 5 ]; then names+="${names:+, }${unit%.service}"; fi
+    done <<<"${out#*$'\n'}"
     if [ "$n" -gt 5 ]; then names+=" and $((n - 5)) more"; fi
     O_FAILED=$n
     O_FAILED_NAMES=$names
@@ -3159,7 +4419,7 @@ cl_overview_attention() {
         cl_overview_attn WARN "Memory is almost used up: only $text of $CL_OUT is still available ($((O_MEM_AVAIL * 100 / O_MEM_TOTAL)) %). The computer gets slow, and the system may stop programs to free memory."
     fi
     if [ "$O_NET_READ" = 1 ] && [ "$O_NET_ADDRS" -eq 0 ]; then
-        cl_overview_attn WARN 'This computer has no network address, so it cannot reach other computers and they cannot reach it. See Network.'
+        cl_overview_attn WARN 'This computer has no network address, so it cannot reach other computers and they cannot reach it. See Network and firewall > Network.'
     elif [ "$O_GW_READ" = 1 ] && [ "$O_GW_SET" = 0 ]; then
         cl_overview_attn INFO 'No default gateway is set: this computer reaches only the computers in its own network, nothing outside it (no internet).'
     fi
@@ -3173,12 +4433,20 @@ cl_overview_attention() {
         cl_overview_attn WARN 'This computer waits for a restart: an update was installed that only takes effect after one.'
     fi
     if [ -n "$O_FAILED" ] && [ "$O_FAILED" -gt 0 ]; then
-        if [ "$O_FAILED" -eq 1 ]; then text="1 service failed (it did not start or ended with an error): $O_FAILED_NAMES."
-        else text="$O_FAILED services failed (they did not start or ended with an error): $O_FAILED_NAMES."; fi
-        # the one that fails most often on a lab VM gets its explanation; for any other: how to ask the system why
+        if [ "$O_FAILED" -eq 1 ]; then text="1 service does not run as it should: $O_FAILED_NAMES."
+        else text="$O_FAILED services do not run as they should: $O_FAILED_NAMES."; fi
+        # the one that fails most often on a lab VM gets its explanation here already
+        if [ "$O_FAILED_NAMES" = 'systemd-networkd-wait-online' ]; then text+=' This one waits at start-up until the network is ready; it fails when an adapter gets no address.'
+        else text+=' Services and logs > Services says why.'; fi
+        cl_overview_attn WARN "$text"
+    elif [ -z "$O_FAILED" ] && cl_services_alive; then
+        cl_overview_attn INFO 'Whether all services run could not be read in time. Services and logs > Services looks again.'
+    fi
+    if [ -n "$O_FAILED_ELSE" ]; then
+        text="These parts of the system failed: $O_FAILED_ELSE."
+        [[ $O_FAILED_ELSE == *,* ]] || text="This part of the system failed: $O_FAILED_ELSE."
         # (not for a name with a backslash in it, which cannot be typed the way it is shown)
-        if [ "$O_FAILED_NAMES" = 'systemd-networkd-wait-online.service' ]; then text+=' This one waits at start-up until the network is ready; it fails when an adapter gets no address.'
-        elif [[ ${O_FAILED_NAMES%%,*} != *'\'* ]]; then text+=" To see why, type: sudo systemctl --no-pager status ${O_FAILED_NAMES%%,*}"; fi
+        if [[ ${O_FAILED_ELSE%%,*} != *'\'* ]]; then text+=" To see why, type: sudo systemctl --no-pager status ${O_FAILED_ELSE%%,*}"; fi
         cl_overview_attn WARN "$text"
     fi
     if [ "$O_UPD" = 'count' ] && [ "$O_UPD_ALL" -gt 0 ]; then
@@ -3189,7 +4457,9 @@ cl_overview_attention() {
         cl_overview_attn WARN 'The SSH settings let root (the administrator account of Linux) sign in with a password. Fine in a closed lab; not on a computer the internet can reach. Details: Remote sign-in (SSH).'
     fi
     if [ "$CL_TESTED" != 1 ] && [ "$CL_TRIED" != 1 ]; then
-        cl_overview_attn INFO "The toolbox is not tested on this system ($CL_PRETTY); it was tested on Ubuntu Server 24.04 only. The pages that only read should work here too. A job that cannot be done here says so and changes nothing."
+        text='The pages that only read should work here too. A job that cannot be done here says so and changes nothing.'
+        [ "$CL_FAMILY" != 'debian' ] || text='Everything is offered here as well, but none of it was tested on this system: read each question before you say yes.'
+        cl_overview_attn INFO "The toolbox is not tested on this system ($CL_PRETTY); it was tested on Ubuntu Server 24.04 and tried on Kali 2026.3. $text"
     fi
     return 0
 }
@@ -3197,6 +4467,7 @@ cl_overview_attention() {
 cl_overview_read() {
     # Reads everything the page shows. Changes nothing.
     cl_overview_updates_begin
+    cl_overview_services_begin
     cl_overview_read_system
     cl_overview_read_disk
     cl_overview_read_net
@@ -3221,9 +4492,11 @@ cl_overview_page_system() {
     [ -n "$O_MACHINE" ] && cl_kv 'Kind of machine' "$O_MACHINE"
     if [ -n "$O_UP" ]; then
         printf -v now '%(%s)T' -1
-        cl_overview_clock '%Y-%m-%d %H:%M' "$((now - O_UP))"
+        # O_CAME is right after a pause of the VM, too; "now minus uptime" is not
+        cl_overview_clock '%Y-%m-%d %H:%M' "${O_CAME:-$((now - O_UP))}"
         text=$CL_OUT
         cl_overview_words "$O_UP"
+        if [ -n "$O_CAME" ] && [ "$((now - O_CAME - O_UP))" -gt 300 ]; then CL_OUT+=', not counting pauses of the VM'; fi
         cl_kv 'Running since' "$text ($CL_OUT)"
     fi
     if [ "$O_CPUS" -gt 0 ] && [ -n "$O_CPU_MODEL" ]; then cl_kv 'Processors' "$O_CPUS ($O_CPU_MODEL)"
@@ -3244,15 +4517,15 @@ cl_overview_page_system() {
     fi
     if [ -n "$O_SWAP_TOTAL" ]; then
         if [ "$O_SWAP_TOTAL" -eq 0 ]; then
-            cl_kv 'Swap (page file)' 'none'
+            cl_kv 'Swap (on the disk)' 'none'
         else
             cl_human "$O_SWAP_TOTAL"
             text=$CL_OUT
             used=0
             if [ -n "$O_SWAP_FREE" ] && [ "$O_SWAP_FREE" -le "$O_SWAP_TOTAL" ]; then used=$((O_SWAP_TOTAL - O_SWAP_FREE)); fi
-            if [ -z "$O_SWAP_FREE" ]; then cl_kv 'Swap (page file)' "$text"
-            elif [ "$used" -eq 0 ]; then cl_kv 'Swap (page file)' "$text, not in use"
-            else cl_human "$used"; cl_kv 'Swap (page file)' "$text, $CL_OUT in use ($((used * 100 / O_SWAP_TOTAL)) %)"; fi
+            if [ -z "$O_SWAP_FREE" ]; then cl_kv 'Swap (on the disk)' "$text"
+            elif [ "$used" -eq 0 ]; then cl_kv 'Swap (on the disk)' "$text, not in use"
+            else cl_human "$used"; cl_kv 'Swap (on the disk)' "$text, $CL_OUT in use ($((used * 100 / O_SWAP_TOTAL)) %)"; fi
         fi
     fi
     return 0
@@ -3278,7 +4551,7 @@ cl_overview_page_disk() {
         printf -v row '%-20s %9s %9s %9s  %s %3s %%' "$mount" "$size" "$used" "$free" "$CL_OUT" "${O_DISK_PCT[i]}"
         cl_row "$row"
     done
-    cl_line '' 'Linux has no drive letters: every file system shows up as a folder ("mounted on"). The one on / is the main one, what C: is on Windows.'
+    cl_line '' 'Every file system shows up as a folder ("mounted on"). The one on / is the main one.'
     if [ "$O_DISK_LOCAL" = 1 ]; then
         cl_line INFO 'One file system gave no answer within two seconds (often a network share whose server is switched off), so only the ones on the disks of this computer are listed.'
     fi
@@ -3410,7 +4683,9 @@ cl_overview_page_rest() {
             text='No updates are waiting.'
             if [ "$O_UPD_ALL" -gt 0 ]; then cl_overview_updates_text; text="$CL_OUT."; fi
             if [ -n "$O_UPD_AGE" ]; then text+=" Counted from the list of updates this computer fetched $O_UPD_AGE ago."; fi
-            if [ "$O_UPD_ALL" -gt 0 ]; then cl_line INFO "$text"; else cl_line OK "$text"; fi
+            cl_updates_newest "$O_ROOT/var/lib/apt/lists"
+            if [ $? -eq 1 ]; then cl_line INFO 'Whether updates wait is not known: this computer has no list of updates yet. C on the page Updates and software reads it.'
+            elif [ "$O_UPD_ALL" -gt 0 ]; then cl_line INFO "$text"; else cl_line OK "$text"; fi
             ;;
         unknown) cl_line '??' 'The waiting updates could not be counted this time (the counter gave no usable answer within two seconds).' ;;
         *) cl_line INFO 'Waiting updates are not counted here: the quick counter that Ubuntu brings along (apt-check) is not on this computer.' ;;
@@ -3666,6 +4941,14 @@ cl_nettest_lookup() {
     done <<<"$CL_OUT"
     if [ "${#T_LOOK_ADDRS[@]}" -gt 0 ]; then T_LOOK_STATE='found'; else T_LOOK_STATE='notfound'; fi
     return 0
+}
+
+cl_nettest_not_asked() {
+    # cl_nettest_not_asked NAME - 0 when no DNS server was asked for NAME at all: the name service of Ubuntu leaves names that end
+    # in .local alone unless their domain is a search domain, and says so in words of its own (on the error output)
+    [[ ${1,,} == *.local ]] && [ "${#T_DNS[@]}" -gt 0 ] && cl_have resolvectl || return 1
+    cl_read -t 3 sh -c 'exec "$@" 2>&1' _ resolvectl query "$1"
+    [[ $CL_OUT == *'No appropriate name servers or networks for name found'* ]]
 }
 
 cl_nettest_dns_udp() {
@@ -4217,7 +5500,7 @@ cl_nettest_page_adapters() {
         return 0
     elif [ "${#T_IF_OK[@]}" -eq 0 ]; then
         none=1
-        cl_line FAIL 'Adapter: no adapter is connected and has an address, so this computer cannot reach any other. See Network in the main menu.'
+        cl_line FAIL 'Adapter: no adapter is connected and has an address, so this computer cannot reach any other. See Network and firewall > Network.'
     fi
     for item in ${T_IF_OK[@]+"${T_IF_OK[@]}"}; do
         n=$((n + 1))
@@ -4229,11 +5512,11 @@ cl_nettest_page_adapters() {
         [ "$n" -gt 6 ] && continue
         dev=${item%% *}
         if [ "$item" != "$dev" ]; then
-            cl_line INFO "Adapter: $dev is connected, but only has an address it gave itself (${item#* }). It asked for an address and no DHCP server answered. See Network."
+            cl_line INFO "Adapter: $dev is connected, but only has an address it gave itself (${item#* }). It asked for an address and no DHCP server answered. See Network and firewall > Network."
         elif [ "$none" = 1 ]; then
             cl_line INFO "Adapter: $dev is connected but has no address. Either none is set up for it, or it asked for one and no DHCP server answered."
         else
-            cl_line INFO "Adapter: $dev is connected but has no address. That is fine when it is not in use; if it should have one, see Network."
+            cl_line INFO "Adapter: $dev is connected but has no address. That is fine when it is not in use; if it should have one, see Network and firewall > Network."
         fi
     done
     for item in ${T_IF_OFF[@]+"${T_IF_OFF[@]}"}; do
@@ -4249,9 +5532,9 @@ cl_nettest_page_adapters() {
     for item in ${T_IF_DOWN[@]+"${T_IF_DOWN[@]}"}; do
         n=$((n + 1))
         [ "$n" -gt 6 ] && continue
-        cl_line INFO "Adapter: ${item%% *} is switched off on this computer (Linux calls that \"down\"). That is fine when it is not in use; if it should work, see Network."
+        cl_line INFO "Adapter: ${item%% *} is switched off on this computer (Linux calls that \"down\"). That is fine when it is not in use; if it should work, see Network and firewall > Network."
     done
-    if [ "$n" -gt 6 ]; then cl_line INFO "Adapter: $((n - 6)) more adapters are not listed here. Network shows them all."; fi
+    if [ "$n" -gt 6 ]; then cl_line INFO "Adapter: $((n - 6)) more adapters are not listed here. Network and firewall > Network shows them all."; fi
     return 0
 }
 
@@ -4266,12 +5549,12 @@ cl_nettest_page_gateway() {
             if [ "$T_GW_USED" = 1 ]; then
                 cl_line OK "Gateway: $T_GW, the way out of this network, does not answer a ping, but connections get out through it, so it works. Some gateways never answer pings."
             elif [ "$T_GW_STATE" = 'gone' ]; then
-                cl_line WARN "Gateway: nothing answers at $T_GW, the address that is set as the way out of this network. Either the address is wrong or the gateway is switched off. See Network."
+                cl_line WARN "Gateway: nothing answers at $T_GW, the address that is set as the way out of this network. Either the address is wrong or the gateway is switched off. See Network and firewall > Network."
             elif [ "$T_BEYOND" = 1 ]; then
                 # something outside was reached, but not in a way that is known to lead through this gateway
                 text='does not answer a ping'
                 [ "$T_GW_STATE" = 'there' ] && text='is switched on but does not answer a ping'
-                cl_line WARN "Gateway: $T_GW, the way out of this network, $text. Some gateways never do, so that alone proves nothing. If computers in other networks cannot be reached, look here first: is $T_GW the right gateway address? See Network."
+                cl_line WARN "Gateway: $T_GW, the way out of this network, $text. Some gateways never do, so that alone proves nothing. If computers in other networks cannot be reached, look here first: is $T_GW the right gateway address? See Network and firewall > Network."
             elif [ "$T_GW_STATE" = 'there' ]; then
                 cl_line WARN "Gateway: $T_GW, the way out of this network, is switched on but does not answer a ping. Some gateways never do, so that alone proves nothing; but nothing outside this network was reached either."
             else
@@ -4307,23 +5590,23 @@ cl_nettest_page_dns() {
         if [ "$T_DNS_LOCAL" = 1 ]; then
             cl_line INFO 'DNS: this computer asks a DNS program of its own, and the toolbox cannot see which DNS servers that one uses. The next line shows whether names are found.'
         else
-            cl_line WARN 'DNS: no DNS server is set. A DNS server turns names into addresses; without one only addresses work. See Network to set one.'
+            cl_line WARN 'DNS: no DNS server is set. A DNS server turns names into addresses; without one only addresses work. See Network and firewall > Network to set one.'
         fi
     elif [ "$T_DNS_UP" -eq "$n" ]; then
         if [ "$n" -eq 1 ]; then cl_line OK "DNS: the DNS server $all answers. (A DNS server turns names into addresses.)"
         else cl_line OK "DNS: all $n DNS servers answer: $all. (A DNS server turns names into addresses.)"; fi
     elif [ "$T_DNS_UP" -gt 0 ]; then
-        if [ "${#dead[@]}" -eq 1 ]; then cl_line WARN "DNS: no answer from the DNS server $down; $up answers. Names are still found, but looking them up can be slow. If $down is wrong or gone, take it out under Network."
-        else cl_line WARN "DNS: no answer from the DNS servers $down; $up answers. Names are still found, but looking them up can be slow. If those servers are wrong or gone, take them out under Network."; fi
+        if [ "${#dead[@]}" -eq 1 ]; then cl_line WARN "DNS: no answer from the DNS server $down; $up answers. Names are still found, but looking them up can be slow. If $down is wrong or gone, take it out under Network and firewall > Network."
+        else cl_line WARN "DNS: no answer from the DNS servers $down; $up answers. Names are still found, but looking them up can be slow. If those servers are wrong or gone, take them out under Network and firewall > Network."; fi
     elif [ "$T_DNS_PROOF" = 'works' ]; then
         cl_line INFO "DNS: the DNS $word $all did not answer the toolbox's own test on port 53, but look-ups get an answer, so DNS works."
     elif [ "$T_DNS_REFUSED" = 1 ] && [ "$T_DNS_NEAR" = 1 ]; then
-        if [ "$n" -eq 1 ]; then cl_line FAIL "DNS: $all is set as the DNS server. A computer with that address is switched on, but it refuses DNS questions: no DNS service runs there. Is that the right address for the DNS server? See Network."
-        else cl_line FAIL "DNS: $all are set as the DNS servers. Computers with those addresses are switched on, but they refuse DNS questions: no DNS service runs there. Are those the right addresses? See Network."; fi
+        if [ "$n" -eq 1 ]; then cl_line FAIL "DNS: $all is set as the DNS server. A computer with that address is switched on, but it refuses DNS questions: no DNS service runs there. Is that the right address for the DNS server? See Network and firewall > Network."
+        else cl_line FAIL "DNS: $all are set as the DNS servers. Computers with those addresses are switched on, but they refuse DNS questions: no DNS service runs there. Are those the right addresses? See Network and firewall > Network."; fi
     elif [ "$T_DNS_REFUSED" = 1 ]; then
         # from another network the "no" can also come from a firewall or a gateway on the way
-        if [ "$n" -eq 1 ]; then cl_line FAIL "DNS: $all is set as the DNS server, but DNS questions to that address are refused at once: no DNS service runs there, or a firewall on the way says no. Is that the right address for the DNS server? See Network."
-        else cl_line FAIL "DNS: $all are set as the DNS servers, but DNS questions to those addresses are refused at once: no DNS service runs there, or a firewall on the way says no. Are those the right addresses? See Network."; fi
+        if [ "$n" -eq 1 ]; then cl_line FAIL "DNS: $all is set as the DNS server, but DNS questions to that address are refused at once: no DNS service runs there, or a firewall on the way says no. Is that the right address for the DNS server? See Network and firewall > Network."
+        else cl_line FAIL "DNS: $all are set as the DNS servers, but DNS questions to those addresses are refused at once: no DNS service runs there, or a firewall on the way says no. Are those the right addresses? See Network and firewall > Network."; fi
     elif [ "$T_DNS_NOWAY" = 1 ]; then
         cl_line FAIL "DNS: this computer has no way to its DNS $word ($all): not in its own network, and no gateway leads there. A DNS server turns names into addresses; without one only addresses work."
     elif [ "$T_DNS_FAR" = 1 ] && [ "$T_CAUSE" = 'gateway' ]; then
@@ -4331,7 +5614,7 @@ cl_nettest_page_dns() {
         [ "$n" -gt 1 ] && text='They are'
         cl_line FAIL "DNS: no answer from the DNS $word $all (tried on port 53). $text in another network, behind the gateway, so this is most likely the same problem as the line above. Without a DNS server only addresses work, not names."
     else
-        cl_line FAIL "DNS: no answer from the DNS $word $all (tried on port 53). A DNS server turns names into addresses; without one only addresses work. Look at: is that the right address for the DNS server (Network), and is the server switched on?"
+        cl_line FAIL "DNS: no answer from the DNS $word $all (tried on port 53). A DNS server turns names into addresses; without one only addresses work. Look at: is that the right address for the DNS server (Network and firewall > Network), and is the server switched on?"
     fi
     return 0
 }
@@ -4354,7 +5637,7 @@ cl_nettest_page_names() {
             elif [ "${#T_DNS[@]}" -gt 0 ] && [ "$T_DNS_UP" -eq 0 ] && [ "$T_DNS_PROOF" != 'works' ]; then
                 cl_line FAIL "Names: $lead, because no DNS server answers (the line above)."
             elif [ "$T_NET_ADDR" = 1 ]; then
-                cl_line WARN "Names: $dns$lead, although the internet is reachable by address. The DNS server probably only knows local names and does not ask further. See Network: DNS servers."
+                cl_line WARN "Names: $dns$lead, although the internet is reachable by address. The DNS server probably only knows local names and does not ask further. See Network and firewall > Network."
             else
                 cl_line INFO "Names: $dns$lead. That is normal in a closed lab network: its DNS server only knows the names of the lab."
             fi
@@ -4441,25 +5724,25 @@ cl_nettest_page() {
 
     cl_head 'What this means'
     case $T_CAUSE in
-        address) cl_line '' 'Most likely cause: no adapter that is connected and has an address. Nothing else can work without one, so start there: Network in the main menu shows the adapters and how each one is set up. On a VM, also look whether the adapter is connected in the settings of the VM.' ;;
+        address) cl_line '' 'Most likely cause: no adapter that is connected and has an address. Nothing else can work without one, so start there: Network and firewall > Network shows the adapters and how each one is set up. On a VM, also look whether the adapter is connected in the settings of the VM.' ;;
         gateway)
             if [ "$T_GW_STATE" = 'there' ]; then cl_line '' "Most likely cause: the gateway. Everything outside this computer's own network goes through $T_GW. It is switched on, but nothing came back from behind it: it does not pass this computer on, or there is nothing behind it (in a closed lab network that is normal). Computers in the same network can still be reached: T tests one."
-            else cl_line '' "Most likely cause: the gateway. Everything outside this computer's own network goes through $T_GW, and nothing came back from there. Look at: is that the right gateway address (Network), is this VM connected to the right network, and is the gateway itself running? Computers in the same network can still be reached: T tests one."; fi
+            else cl_line '' "Most likely cause: the gateway. Everything outside this computer's own network goes through $T_GW, and nothing came back from there. Look at: is that the right gateway address (Network and firewall > Network), is this VM connected to the right network, and is the gateway itself running? Computers in the same network can still be reached: T tests one."; fi
             ;;
         nogateway)
             text='No gateway is set, so this computer only reaches computers in its own network. In a closed lab network that is how it should be.'
             if [ "$T_DNS_NOWAY" = 1 ]; then text+=" Its DNS server ($all) is in another network, so names are not found either."; fi
-            cl_line '' "$text If this computer should reach other networks or the internet, set the gateway under Network. T tests one computer in the same network."
+            cl_line '' "$text If this computer should reach other networks or the internet, set the gateway under Network and firewall > Network. T tests one computer in the same network."
             ;;
         dns)
             if [ "$T_DNS_REFUSED" = 1 ]; then
                 text='Either that address is wrong, or the DNS service on that computer is stopped.'
                 [ "$T_DNS_NEAR" = 1 ] || text='Either that address is wrong, or the DNS service on that computer is stopped, or a firewall on the way refuses DNS questions.'
-                cl_line '' "Most likely cause: DNS. The address that is set as the DNS server ($all) does not answer DNS questions, so names are not found, while addresses still work. $text Network shows and changes the DNS server; in a Windows domain it is normally a domain controller."
-            else cl_line '' "Most likely cause: DNS. Nothing answers at the DNS server address ($all), so names are not found, while addresses still work. Look at: is that the right address (Network), is the DNS server switched on, and does a firewall let port 53 through? In a Windows domain the DNS server is normally a domain controller."; fi
+                cl_line '' "Most likely cause: DNS. The address that is set as the DNS server ($all) does not answer DNS questions, so names are not found, while addresses still work. $text Network and firewall > Network shows and changes the DNS server; in a Windows domain it is normally a domain controller."
+            else cl_line '' "Most likely cause: DNS. Nothing answers at the DNS server address ($all), so names are not found, while addresses still work. Look at: is that the right address (Network and firewall > Network), is the DNS server switched on, and does a firewall let port 53 through? In a Windows domain the DNS server is normally a domain controller."; fi
             ;;
-        nodns) cl_line '' 'Most likely cause: DNS. No DNS server is set, so names are not found, while addresses still work. Set one under Network. In a Windows domain use the address of a domain controller.' ;;
-        dnsname) cl_line '' "Most likely cause: DNS. The internet is there, but public names are not found${all:+ (DNS server in use: $all)}, so everything that goes by name fails: updates, installing packages. Either the DNS server only knows local names and may not ask other servers, or the wrong DNS server is set: see Network." ;;
+        nodns) cl_line '' 'Most likely cause: DNS. No DNS server is set, so names are not found, while addresses still work. Set one under Network and firewall > Network. In a Windows domain use the address of a domain controller.' ;;
+        dnsname) cl_line '' "Most likely cause: DNS. The internet is there, but public names are not found${all:+ (DNS server in use: $all)}, so everything that goes by name fails: updates, installing packages. Either the DNS server only knows local names and may not ask other servers, or the wrong DNS server is set: see Network and firewall > Network." ;;
         internet)
             if [ "$T_IF_KNOWN" = 1 ]; then text='This computer and its network are in order; there is just no internet from here.'
             else text='There is no internet from here; the lines marked [ ?? ] could not be checked on this system.'; fi
@@ -4467,7 +5750,7 @@ cl_nettest_page() {
             ;;
         portal) cl_line '' 'Most likely cause: something between this computer and the internet answers in place of the real pages. Often that is a sign-in page of the network or a proxy that every program has to be told about. Updates and installing packages may fail until that is done.' ;;
         web) cl_line '' 'Most likely cause: a firewall, a proxy or a web filter that only lets some connections out of this network. Updates and installing packages go the same way as that test page, so they may fail too. Whoever runs the network knows whether a proxy has to be set.' ;;
-        dnspart) cl_line '' 'Nothing serious: names are found. But each look-up may first wait for the DNS server that does not answer. If that server is gone for good, take it out under Network.' ;;
+        dnspart) cl_line '' 'Nothing serious: names are found. But each look-up may first wait for the DNS server that does not answer. If that server is gone for good, take it out under Network and firewall > Network.' ;;
         *) cl_line '' 'Nothing on this computer explains a connection problem. If one computer still cannot be reached, press T and test that one: its name, a ping and one port.' ;;
     esac
     return 0
@@ -4479,6 +5762,7 @@ cl_nettest_one() {
     # "Test one computer": asks for a name or an address and for a port, tests them and shows the result on a page of
     # its own. The five checks of the main page are not run again.
     local host port='' pname='' addr='' who='' full='' route='' via='' dev='' src='' pstate='' why='' text asked
+    local sys='This computer' unasked=0
     local lstate='' alive=0 sent=0 failed=0 unsure=0 near='' on=0 traced=0 item pg_state='missing' pg_sent=0 pg_got=0 pg_ms=''
     local -a addrs=()
     text='Name or address of the computer to test, like dc01 or 10.0.0.10'
@@ -4514,7 +5798,9 @@ cl_nettest_one() {
         case $lstate in
             found) addr=${addrs[0]} ;;
             unknown) addr=$host ;;
+            notfound) if cl_nettest_not_asked "$host"; then unasked=1; fi ;;
         esac
+        if [ "$CL_ID" = 'ubuntu' ]; then sys='Ubuntu'; fi
     fi
     # ping, the port, and the way there when the ping or the port failed
     if [ -n "$addr" ]; then
@@ -4652,7 +5938,8 @@ cl_nettest_one() {
                 if [ "$lstate" = 'slow' ]; then cl_line FAIL "Looking up the name $host got no answer within 4 seconds."
                 else cl_line FAIL "The name $host is not found."; fi
                 text="Asked: this computer's own list of names (the file /etc/hosts) and $asked."
-                if [ "${#T_DNS[@]}" -gt 0 ] && [ "$T_DNS_UP" -eq 0 ] && [ "$T_DNS_PROOF" != 'works' ]; then text+=' No DNS server answered when the main page was checked: that is the reason.'; fi
+                if [ "$unasked" = 1 ]; then text="Asked: only this computer's own list of names (the file /etc/hosts). $sys did not ask $asked, because the name ends in .local."
+                elif [ "${#T_DNS[@]}" -gt 0 ] && [ "$T_DNS_UP" -eq 0 ] && [ "$T_DNS_PROOF" != 'works' ]; then text+=' No DNS server answered when the main page was checked: that is the reason.'; fi
                 cl_line INFO "$text"
                 ;;
         esac
@@ -4742,12 +6029,14 @@ cl_nettest_one() {
 
     cl_head 'What this means'
     if [ -z "$addr" ]; then
-        if [[ $host != *.* ]]; then
+        if [ "$unasked" = 1 ]; then
+            cl_line '' "$sys does not ask DNS servers for names that end in .local, unless their domain is typed as search domain. So this says nothing about the DNS server. The page Network and firewall > A name is not found asks the DNS server itself and names the values to type."
+        elif [[ $host != *.* ]]; then
             text="A short name like $host only works when this computer adds the right domain to it"
             if [ -n "$T_DOMAIN" ]; then text+=" (it adds: $T_DOMAIN)."; else text+=' (it adds none).'; fi
             cl_line '' "$text Try the full name, like $host.corp.lab, or the address. If the full name is not found either, the DNS server that was asked does not know that computer."
         else
-            cl_line '' 'Check the spelling, or try the address. If the name is right, the DNS server that was asked does not know that computer: in a Windows domain the DNS server of this computer should be a domain controller (Network shows and changes it).'
+            cl_line '' 'Check the spelling, or try the address. If the name is right, the DNS server that was asked does not know that computer: in a Windows domain the DNS server of this computer should be a domain controller (Network and firewall > Network shows and changes it).'
         fi
     elif [ "$pstate" = 'open' ]; then
         cl_line '' 'The connection works. If a program still cannot connect, the cause is in that program or in the sign-in (name, password, rights), not in the network.'
@@ -4756,7 +6045,7 @@ cl_nettest_one() {
         if [ "$unsure" = 0 ]; then cl_line '' "The network is in order: the computer is switched on and can be reached. But no program there takes connections on port $port. $CL_OUT"
         else cl_line '' "Something said no at once, but no ping came back, so it is not sure who said it. If it was the computer itself: the network is in order, and no program there takes connections on port $port. $CL_OUT If it was a firewall or a gateway on the way: the connection has to be allowed there."; fi
     elif [ "$route" = 'none' ] || [ "$pstate" = 'noway' ]; then
-        cl_line '' "This computer only reaches its own network, and $addr is not in it. Either the address is wrong, or this computer needs a gateway (Network). The main page shows its adapters and its gateway."
+        cl_line '' "This computer only reaches its own network, and $addr is not in it. Either the address is wrong, or this computer needs a gateway (Network and firewall > Network). The main page shows its adapters and its gateway."
     elif [ "$near" = 'gone' ]; then
         text="Either that computer is switched off, or it is connected to another network than this computer, or $addr is not its address."
         [ "$addr" != "$host" ] && text+=" (The address came from looking up the name $host; an old entry for that name gives a wrong address.)"
@@ -4819,6 +6108,3114 @@ cl_job_nettest() {
 }
 
 # ======================================================================================
+# 46-watch.sh - Is the data arriving? One port, watched for a minute: who sends to it, does
+# this computer's own firewall let it in, and does a program listen for it.
+#   W watch   F let a sender that was seen through the firewall (ufw)   P another port
+#   U take the rules of this page for this port away again
+#
+# tcpdump gets its copy of a packet before the firewall decides, so what the firewall
+# refuses is counted too. Only sender, target, port, kind and time are taken from a line;
+# the content of a packet is never asked for, shown or logged.
+#
+# Every sender and kind (UDP, TCP) is judged for itself: is there a way back, does the
+# firewall let it in, does a program listen. The page sees that a program LISTENS; what the
+# program does with the data it cannot see, and it never says so.
+#
+# Stand-ins for the tests: CL_WATCH_SECS (how long a watch takes), WT_CONF (a folder like
+# /proc/sys/net/ipv4/conf), WT_FLOWS (a file like /proc/net/nf_conntrack).
+# ======================================================================================
+
+WT_CONF="${WT_CONF:-/proc/sys/net/ipv4/conf}"
+WT_FLOWS="${WT_FLOWS:-/proc/net/nf_conntrack}"
+WT_PORT=''
+WT_TOLD=0                                 # the word about security products was said in this run
+WT_CANNOT=0                               # tcpdump is missing and could not be installed
+WT_NEWS=''                                # what became of the last watch when its numbers do not count any more
+# what is known without watching
+WT_L_READ=0
+declare -A WT_HITS=()                      # the listening programs on this port: their numbers, for udp and tcp
+WT_FW='unread'                            # ufw | none | other (see WT_FW_SAY) | unread
+WT_FW_TEXT=''
+WT_FW_SAY=''
+WT_GW='unread'                            # yes | no | unread: is a gateway set (IPv4)
+WT_OWN_READ=0
+declare -A WT_OWN=() WT_BCAST=() WT_HASADDR=()
+WT_U_DIR=()
+WT_U_WHAT=()
+WT_U_HERE=()
+# the watch itself
+WT_ON=0
+WT_FD=''
+WT_PID=''
+WT_BEFORE=''
+WT_DONE=0                                 # there is a finished watch for this port
+WT_SECS=0
+WT_SINCE=0
+WT_BEGUN=0
+WT_ENDED=0                                # tcpdump stopped before its time
+WT_SAID=''                                # its last message
+WT_LEAST=0                                # more came in than could be counted
+WT_KEYS=()                                # "udp 10.0.0.5", in the order they were seen first
+WT_MORE=0
+WT_ODD=0
+WT_SELF=0
+WT_PASS=''
+declare -A WT_N=() WT_MAX=() WT_DEV=() WT_LAST=() WT_DST=() WT_GROUP=()
+# the judgement, one entry for each of WT_KEYS; WT_ORDER = the most important first
+WT_S_RANK=(); WT_S_TAG=(); WT_S_LONG=(); WT_S_MORE=(); WT_S_SHORT=(); WT_S_RULE=(); WT_S_LET=()
+WT_ORDER=()
+WT_PICKS=0                                # how many senders the question of F shows
+WT_E=''; WT_E_WHO=''; WT_E_BOX=''; WT_E_ON=''
+WT_F=''; WT_F_SAY=''; WT_F_RULE=''
+WT_B=''; WT_B_DEV=''
+WT_CONN=''
+WT_ASKED=''
+
+# ---- small helpers ----------------------------------------------------------------------
+
+cl_watch_line() {
+    # cl_watch_line TAG TEXT - a line of the page. Names of programs and rules of the firewall are in it
+    cl_hide "$2"
+    cl_line "$1" "$CL_OUT"
+}
+
+cl_watch_count() {
+    # cl_watch_count N -> CL_OUT "1 packet", "38 packets", "at least 38 packets"
+    CL_OUT="$1 packets"
+    [ "$1" = 1 ] && CL_OUT='1 packet'
+    [ "$WT_LEAST" = 1 ] && CL_OUT="at least $CL_OUT"
+    return 0
+}
+
+cl_watch_time() {
+    # cl_watch_time SECONDS -> CL_OUT "1 second", "60 seconds"
+    CL_OUT="$1 seconds"
+    [ "$1" = 1 ] && CL_OUT='1 second'
+    return 0
+}
+
+cl_watch_is_v6() {
+    # 0 when TEXT is written like an IPv6 address: hex digits, colons, perhaps an IPv4 address at the end
+    [[ ${1:-} =~ ^[0-9A-Fa-f:]{2,39}(\.[0-9]{1,3}){0,3}$ && $1 == *:*:* ]]
+}
+
+cl_watch_lettable() {
+    # 0 when a firewall rule for this one sender makes sense: an ordinary IPv4 address of another computer
+    cl_is_ipv4 "$1" || return 1
+    case $1 in 0.* | 127.* | 22[4-9].* | 23[0-9].* | 24[0-9].* | 25[0-9].*) return 1 ;; esac
+    return 0
+}
+
+cl_watch_forget() {
+    # The numbers of the last watch do not count any more. WT_NEWS = why (or nothing)
+    WT_DONE=0; WT_NEWS=${1:-}
+    WT_KEYS=(); WT_MORE=0; WT_ODD=0; WT_SELF=0; WT_PASS=''; WT_LEAST=0; WT_ENDED=0; WT_SAID=''; WT_BEGUN=0; WT_ORDER=()
+    WT_N=(); WT_MAX=(); WT_DEV=(); WT_LAST=(); WT_DST=(); WT_GROUP=()
+}
+
+# ---- reading: what is known without watching ----------------------------------------------
+
+cl_watch_read_own() {
+    # The addresses of this computer -> WT_OWN, WT_BCAST ("to everybody in this network"), WT_HASADDR (adapters with an address)
+    local line i
+    local -a w=()
+    WT_OWN=(); WT_BCAST=([255.255.255.255]=1); WT_HASADDR=(); WT_OWN_READ=0
+    cl_read ip -o addr show || return 1
+    while IFS= read -r line; do
+        read -ra w <<<"${line%%\\*}"
+        [ "${#w[@]}" -ge 4 ] || continue
+        case ${w[2]} in inet | inet6) ;; *) continue ;; esac
+        WT_OWN[${w[3]%/*}]=1
+        WT_HASADDR[${w[1]%@*}]=1
+        WT_OWN_READ=1
+        for ((i = 4; i < ${#w[@]} - 1; i++)); do [ "${w[i]}" = 'brd' ] && WT_BCAST[${w[i + 1]}]=1; done
+    done <<<"$CL_OUT"
+    return 0
+}
+
+cl_watch_read_ufw() {
+    # Is ufw on? -> WT_FW ufw with WT_FW_TEXT, or unread. 1 = it is not here, or it is off (WT_FW_SAY says which)
+    WT_FW_SAY='the firewall program ufw is not installed'
+    cl_have ufw || return 1
+    cl_read ufw status verbose
+    case $CL_OUT in
+        *'Status: active'*) WT_FW='ufw'; WT_FW_TEXT=$CL_OUT; WT_FW_SAY='' ;;
+        *'Status: inactive'*) WT_FW_SAY='the firewall ufw is switched off'; return 1 ;;
+        *) WT_FW='unread'; WT_FW_SAY='the firewall program ufw gave no answer (it needs administrator rights)' ;;
+    esac
+    return 0
+}
+
+cl_watch_read_firewall() {
+    # What does this computer have as a firewall? -> WT_FW, WT_FW_SAY (a part of a sentence: the reason why it cannot be
+    # judged, or what was looked at)
+    local say
+    WT_FW='none'; WT_FW_TEXT=''; WT_FW_SAY=''
+    cl_watch_read_ufw && return 0
+    say=$WT_FW_SAY
+    if cl_have firewall-cmd; then
+        cl_read firewall-cmd --state
+        case "$CL_RC $CL_OUT" in
+            '0 running') WT_FW='other'; WT_FW_SAY='the firewall firewalld is on, and this page does not read its rules'; return 0 ;;
+            252* | *' not running') say+=', firewalld is not running' ;;
+            *) WT_FW='unread'; WT_FW_SAY='the firewall program firewalld gave no answer'; return 0 ;;
+        esac
+    fi
+    cl_rules_read
+    case $CL_OUT in
+        none) WT_FW_SAY="$say, and no other rules that refuse something are loaded" ;;
+        rules) WT_FW='other'; WT_FW_SAY="it has rules that neither ufw nor firewalld made ($CL_RULES_NOTE), and this page cannot judge such rules" ;;
+        *) WT_FW='unread'; WT_FW_SAY="$say, but whether other rules are loaded could not be read" ;;
+    esac
+    return 0
+}
+
+cl_watch_read_records() {
+    # The firewall rules this page made for this port -> WT_U_DIR, WT_U_WHAT, WT_U_HERE, newest first. HERE 1: the rule is there.
+    # 0: it is gone, but an older rule that gave way to it is not back yet (somebody took ours out, or F was only half done)
+    local i j port proto from mine='' here
+    WT_U_DIR=(); WT_U_WHAT=(); WT_U_HERE=()
+    cl_undo_list
+    for i in ${CL_U_DIR[@]+"${!CL_U_DIR[@]}"}; do
+        [ "${CL_U_TAG[i]}" = 'watch' ] || continue
+        cl_undo_get "${CL_U_DIR[i]}" ufw || continue
+        read -r port proto from <<<"$CL_OUT"
+        [ "$port" = "$WT_PORT" ] || continue
+        # (a list that cannot be read proves nothing: then the rule counts as there)
+        if [ -z "$mine" ]; then
+            mine='unread'
+            if cl_ufw_mine; then mine=';'; for j in ${CL_UFW_M_PORT[@]+"${!CL_UFW_M_PORT[@]}"}; do mine+="${CL_UFW_M_PORT[j]} ${CL_UFW_M_PROTO[j]} ${CL_UFW_M_FROM[j]};"; done; fi
+        fi
+        here=1
+        if [ "$mine" != 'unread' ] && [[ $mine != *";$port $proto $from;"* ]]; then
+            here=0
+            cl_undo_get "${CL_U_DIR[i]}" ufwwas
+            [[ $CL_OUT == same* || $CL_OUT == move* ]] && cl_ufw_exact "$port" "$proto" "$from" && [ -z "$CL_UFW_ACT" ] || continue
+        fi
+        cl_clean "$from, ${proto^^}"
+        WT_U_DIR+=("${CL_U_DIR[i]}"); WT_U_WHAT+=("$CL_OUT"); WT_U_HERE+=("$here")
+    done
+    return 0
+}
+
+cl_watch_read() {
+    # Everything the page shows apart from the watch. Changes nothing.
+    WT_L_READ=0
+    if cl_listen_read; then WT_L_READ=1; fi
+    # (there can be thousands of entries, and every sender asks for them: so they are looked up once)
+    cl_listen_find udp "$WT_PORT"; WT_HITS[udp]=${CL_L_HITS[*]:-}
+    cl_listen_find tcp "$WT_PORT"; WT_HITS[tcp]=${CL_L_HITS[*]:-}
+    cl_watch_read_firewall
+    cl_watch_read_own
+    WT_GW='unread'
+    if cl_read ip -4 route show default; then if [ -n "$CL_OUT" ]; then WT_GW='yes'; else WT_GW='no'; fi; fi
+    cl_watch_read_records
+    return 0
+}
+
+# ---- judging ------------------------------------------------------------------------------
+
+cl_watch_hears() {
+    # cl_watch_hears I FAMILY TARGETS - does entry I of the listening programs get what comes in over FAMILY (4 or 6) for
+    # these addresses of this computer? -> CL_OUT yes | adapter (only on certain adapters, not known which) | addr (only on
+    # other addresses) | family (only over the other kind of IP) | self (only for this computer itself)
+    local i=$1 fam=$2 one addr dst hit any=0 v4=0
+    local -a addrs=() dsts=()
+    if [ "${CL_L_FOR[i]}" = 'self' ]; then CL_OUT='self'; return 0; fi
+    if [ "$fam" = 4 ] && [ "${CL_L_V6[i]}" = 1 ]; then CL_OUT='family'; return 0; fi
+    read -ra addrs <<<"${CL_L_ADDR[i]}"
+    read -ra dsts <<<"$3"
+    for one in ${addrs[@]+"${addrs[@]}"}; do
+        case $one in '[::ffff:'* | *.*.*.*) v4=1 ;; esac
+    done
+    CL_OUT='family'
+    for dst in ${dsts[@]+"${dsts[@]}"}; do
+        hit=0
+        for one in ${addrs[@]+"${addrs[@]}"}; do
+            addr=${one#[}; addr=${addr%]}; addr=${addr#::ffff:}
+            case $addr in
+                '*') any=1; hit=1 ;;
+                0.0.0.0) if [ "$fam" = 4 ]; then any=1; hit=1; fi ;;
+                # ([::] alone also takes IPv4 when CL_L_V6 says that others reach it that way)
+                ::) if [ "$fam" = 6 ] || [ "$v4" = 0 ]; then any=1; hit=1; fi ;;
+                *:*) if [ "$fam" = 6 ]; then any=1; [ "$addr" = "$dst" ] && hit=1; fi ;;
+                *) if [ "$fam" = 4 ]; then any=1; [ "$addr" = "$dst" ] && hit=1; fi ;;
+            esac
+        done
+        # (every target has to be one of the addresses: else a part of the packets goes past the program)
+        if [ "$hit" = 0 ]; then [ "$any" = 1 ] && CL_OUT='addr'; return 0; fi
+    done
+    CL_OUT='yes'
+    if [ "${CL_L_FOR[i]}" = 'one' ]; then
+        for one in "${addrs[@]}"; do case $one in 0.0.0.0 | '*' | '[::]') CL_OUT='adapter' ;; esac; done
+    fi
+    return 0
+}
+
+cl_watch_ears() {
+    # cl_watch_ears PROTO FAMILY TARGETS - who listens for this? -> WT_E: yes, adapter, addr, family, self (see above),
+    # other (nobody for this kind, but somebody for the other one), nobody, boxes (nobody was seen, but the containers could
+    # not be read), unread. WT_E_WHO = that program in words, WT_E_ON = its addresses, WT_E_BOX = '' | past (a container
+    # publishes the port: it goes past ufw) | box (a container has it in another way, or on another address)
+    local i best=0 r how box any=''
+    WT_E='unread'; WT_E_WHO=''; WT_E_BOX=''; WT_E_ON=''
+    [ "$WT_L_READ" = 1 ] || return 0
+    for i in ${WT_HITS[$1]:-}; do
+        cl_watch_hears "$i" "$2" "$3"; how=$CL_OUT; box=''
+        case $how in yes) r=5 ;; adapter) r=4 ;; addr) r=3 ;; family) r=2 ;; *) r=1 ;; esac
+        if [ -n "${CL_L_BOX[i]}" ]; then case ${CL_L_PROG[i]} in '' | docker-proxy | conmon) box='past' ;; *) box='box' ;; esac; any='box'; fi
+        [ "$r" != "$best" ] || WT_E_BOX=${WT_E_BOX:-$box}
+        [ "$r" -gt "$best" ] || continue
+        best=$r; WT_E=$how; WT_E_BOX=$box; WT_E_ON=${CL_L_ADDR[i]}
+        cl_listen_who "$i"; WT_E_WHO=$CL_OUT
+    done
+    WT_E_BOX=${WT_E_BOX:-$any}
+    [ "$best" = 0 ] || return 0
+    if [ "$CL_L_BOXES" = 'unread' ]; then WT_E='boxes'; return 0; fi
+    WT_E='nobody'
+    how='udp'; [ "$1" = 'tcp' ] || how='tcp'
+    for i in ${WT_HITS[$how]:-}; do
+        [ "${CL_L_FOR[i]}" != 'self' ] || continue
+        WT_E='other'; cl_listen_who "$i"; WT_E_WHO=$CL_OUT
+        break
+    done
+    return 0
+}
+
+cl_watch_wall() {
+    # cl_watch_wall PROTO FROM - what does the firewall do with this? FROM is any or an address. -> WT_F: free (there is no
+    # firewall), open, part, closed, unread; WT_F_SAY = the part it lets in, or why it could not be judged; WT_F_RULE = the
+    # rule that refuses it
+    WT_F='unread'; WT_F_SAY=''; WT_F_RULE=''
+    if cl_watch_is_v6 "$2"; then WT_F_SAY='this sender comes over IPv6, and this page judges the firewall only for IPv4'; return 0; fi
+    case $WT_FW in
+        none) WT_F='free'; return 0 ;;
+        ufw) ;;
+        *) WT_F_SAY=$WT_FW_SAY; return 0 ;;
+    esac
+    # (ufw's basic settings let some things in that its list does not show: the answers of a DHCP server, and the calls to
+    # everybody with which devices look for each other; what one sender sends to this computer alone is judged)
+    case "$1 $WT_PORT $2" in 'udp 68 '* | 'udp 5353 any' | 'udp 1900 any') WT_F_SAY='for this port ufw has a basic rule of its own that its list does not show'; return 0 ;; esac
+    if [ "$1" = 'udp' ] && [[ $WT_ASKED == *" $2 "* ]]; then WT_F_SAY='this computer itself has sent something to that address from this port, and ufw lets the answers in without a rule'; return 0; fi
+    if ! cl_ufw_read "$WT_PORT" "$WT_FW_TEXT" "$1" "$2"; then WT_F_SAY='the rules of the firewall ufw could not be read'; return 0; fi
+    case $CL_UFW_OPEN in
+        1) WT_F='open' ;;
+        2) WT_F='part'; WT_F_SAY=$CL_UFW_NOTE ;;
+        *) WT_F='closed' ;;
+    esac
+    if [ "$CL_UFW_TOP" = 1 ]; then WT_F_RULE=$CL_UFW_RULE; fi
+    return 0
+}
+
+cl_watch_way() {
+    # cl_watch_way PROTO SENDER ADAPTER - does this computer know a way back to the sender? -> WT_B: yes | no (Linux drops the
+    # packet) | may (perhaps: the setting could not be read) | answer (it goes on to the program, but no answer can go out) |
+    # other (WT_B_DEV: the way back leads through that adapter, and this computer drops such packets) | unread
+    local fam=-4 rp='' one value dev=$3
+    WT_B='yes'; WT_B_DEV=''
+    if cl_watch_is_v6 "$2"; then
+        fam=-6
+        # a neighbour on the same cable: there is always a way
+        case $2 in [fF][eE][89abAB]*) return 0 ;; esac
+    elif ! cl_is_ipv4 "$2"; then WT_B='unread'; return 0
+    else
+        # "Is the way back checked?" The larger one of two settings counts: 0 no, 1 strictly, 2 loosely
+        rp=0
+        for one in all "$dev"; do
+            value=''
+            if [[ $one =~ ^[A-Za-z0-9_.:@=+,-]{1,15}$ && $one != . && $one != .. ]]; then { IFS= read -r value <"$WT_CONF/$one/rp_filter"; } 2>/dev/null || value=''; fi
+            if ! [[ $value =~ ^[0-2]$ ]]; then rp=''; break; fi
+            [ "$value" -gt "$rp" ] && rp=$value
+        done
+    fi
+    cl_read ip "$fam" route get "$2"
+    case $CL_RC in
+        0)
+            if [ "$rp" = 1 ] && [ -n "${WT_HASADDR[$dev]:-}" ] && [[ " $CL_OUT " =~ \ dev\ ([^ ]+)\  ]] && [ "${BASH_REMATCH[1]}" != "$dev" ]; then WT_B='other'; WT_B_DEV=${BASH_REMATCH[1]}; fi
+            ;;
+        2)
+            case $rp in
+                1 | 2) WT_B='no' ;;
+                0) WT_B='answer' ;;
+                *) if [ "$fam" = -6 ]; then WT_B='answer'; else WT_B='may'; fi ;;
+            esac
+            ;;
+        *) WT_B='unread' ;;
+    esac
+    return 0
+}
+
+cl_watch_read_conns() {
+    # The TCP connections that stand on this port -> WT_CONN: the other sides, with a blank around each. And, while ufw is on:
+    # to whom has this computer itself sent something by UDP from this port (a time service does)? -> WT_ASKED, the same way.
+    # Not every Linux shows that; then it is not known
+    local line peer re='^ipv4 .* udp +[0-9]+ [0-9]+ src=([0-9.]+) dst=([0-9.]+) sport='
+    local -a w=()
+    WT_ASKED=' '
+    if [ "$WT_FW" = 'ufw' ] && cl_read grep -m 1000 -E "^ipv4 .* udp +[0-9]+ [0-9]+ src=[0-9.]+ dst=[0-9.]+ sport=$WT_PORT " "$WT_FLOWS"; then
+        while IFS= read -r line; do [[ $line =~ $re ]] && [ -n "${WT_OWN[${BASH_REMATCH[1]}]:-}" ] && WT_ASKED+="${BASH_REMATCH[2]} "; done <<<"$CL_OUT"
+    fi
+    WT_CONN=' '
+    cl_read ss -H -tn state established "sport = :$WT_PORT" || return 0
+    while IFS= read -r line; do
+        read -ra w <<<"$line"
+        [ "${#w[@]}" -ge 4 ] || continue
+        peer=${w[3]%:*}; peer=${peer#[}; peer=${peer%]}; peer=${peer%\%*}; peer=${peer#::ffff:}
+        WT_CONN+="$peer "
+    done <<<"$CL_OUT"
+    return 0
+}
+
+cl_watch_blocks() {
+    # The senders whose packets the firewall wrote down as refused in the time of the watch -> CL_OUT: "udp 10.0.0.5" with a ;
+    # around each. The absence of a line means nothing: ufw writes only a few a minute
+    local line out=';'
+    if cl_read journalctl -k -q --no-pager -o cat --since "@$WT_SINCE"; then
+        while IFS= read -r line; do
+            [[ $line == *'[UFW '*'BLOCK]'*" DPT=$WT_PORT "* && "$line " =~ \ SRC=([0-9.]+)\ .*\ PROTO=(UDP|TCP)\  ]] || continue
+            out+="${BASH_REMATCH[2],,} ${BASH_REMATCH[1]};"
+        done <<<"$CL_OUT"
+    fi
+    CL_OUT=$out
+}
+
+cl_watch_put() {
+    # cl_watch_put RANK TAG SHORT LONG [MORE] - the judgement of one sender. RANK: 1 no way back, 2 the firewall, 3 nobody listens,
+    # 4 only a part, 5 could not be judged, 6 fine
+    WT_S_RANK+=("$1"); WT_S_TAG+=("$2"); WT_S_SHORT+=("$3"); WT_S_LONG+=("$4"); WT_S_MORE+=("${5:-}")
+}
+
+cl_watch_judge_one() {
+    # cl_watch_judge_one KEY BLOCKS - what becomes of the packets of one sender (see cl_watch_put)
+    local key=$1 proto=${1%% *} addr=${1#* } fam=4 kind head who also='' why how='' to
+    kind=${proto^^}
+    cl_watch_is_v6 "$addr" && fam=6
+    cl_watch_time "$WT_SECS"; to=$CL_OUT
+    cl_watch_count "${WT_MAX[$key]}"
+    head="$addr sends to $kind port $WT_PORT and it arrives here ($CL_OUT in $to)"
+    cl_watch_ears "$proto" "$fam" "${WT_DST[$key]}"
+    who=$WT_E_WHO
+    cl_watch_way "$proto" "$addr" "${WT_DEV[$key]}"
+    # (the port of a container goes past ufw. Rules by hand or firewalld can stand in its way all the same)
+    if [ "$WT_E_BOX" = 'past' ] && [[ $WT_FW == ufw || $WT_FW == none ]]; then WT_F='free'; WT_F_SAY=''; WT_F_RULE=''
+    else
+        cl_watch_wall "$proto" "$addr"
+        if [ "$WT_F" != 'free' ]; then
+            if [ -n "${WT_GROUP[$key]:-}" ]; then WT_F='unread'; WT_F_SAY='this goes to a group address, which many computers share, and this page does not judge the firewall for those'
+            elif [ "$WT_E_BOX" = 'box' ]; then WT_F='unread'; WT_F_SAY='a container has this port, and this page does not judge the firewall for containers'
+            elif [ "$WT_E" = 'boxes' ]; then WT_F='unread'; WT_F_SAY='a container may have this port, and such a port can go past the firewall'; fi
+        fi
+    fi
+    WT_S_RULE+=("$WT_F_RULE")
+    if [ "$WT_F" = 'closed' ] && cl_watch_lettable "$addr"; then WT_S_LET+=(1); else WT_S_LET+=(0); fi
+
+    # 1. no way back
+    if [ "$fam" = 4 ] && [ "$WT_GW" = 'no' ]; then why='no gateway is set, so this computer knows no way back to that network'; else why='this computer knows no way back to that address'; fi
+    also='Network and firewall > Network shows the gateway of this computer (the way out of its own network) and sets it.'
+    case $WT_B in
+        no) cl_watch_put 1 FAIL 'Linux drops it: there is no way back to this sender. See Network and firewall > Network.' "$head, but Linux drops it: $why." "$also"; return 0 ;;
+        may) cl_watch_put 1 FAIL 'Linux may drop it: there is no way back to this sender. See Network and firewall > Network.' "$head, but Linux may drop it: $why." "$also"; return 0 ;;
+        answer)
+            if [ "$proto" = 'tcp' ]; then
+                cl_watch_put 1 FAIL 'No connection can come about: there is no way back to this sender. See Network and firewall > Network.' "$head, but no connection can come about: $why." "$also"
+                return 0
+            fi
+            ;;
+    esac
+
+    # 2. the firewall
+    also=''
+    case $WT_E in
+        yes) also="Behind it, $who listens for it." ;;
+        nobody) also="After that a program has to listen for it: nobody does so far." ;;
+        other) also="After that a program has to listen for $kind: so far $who listens only for the other kind." ;;
+        self) also="After that there is one more thing in the way: $who listens only for this computer itself." ;;
+        addr) also="After that there is one more thing in the way: $who listens only on ${WT_E_ON// /, }." ;;
+        family) also="After that there is one more thing in the way: $who does not listen for IPv$fam." ;;
+    esac
+    [[ $2 == *";$key;"* ]] && how=' The log of the firewall shows it, too.'
+    if [ "$WT_F" = 'closed' ]; then
+        if [ "$proto" = 'tcp' ] && [[ $WT_CONN == *" $addr "* ]]; then
+            cl_watch_put 4 WARN 'Its open connection goes on, but the firewall blocks new ones. F lets them in.' "$head over a connection that is open already. This computer's own firewall blocks new ones from there. F lets them in."
+            return 0
+        fi
+        cl_watch_put 2 FAIL 'The firewall of this computer blocks it. F lets it in.' "$head, but this computer's own firewall blocks it. F lets it in." "${WT_F_RULE:+The rule that refuses it: $WT_F_RULE. }$also$how"
+        return 0
+    fi
+
+    # 3. does somebody listen?
+    also='If a program should do that: Services and logs > Services shows whether it runs, and can start most services.'
+    case $WT_E in
+        nobody) cl_watch_put 3 FAIL "No program listens for $kind on this port. See Services and logs > Services." "$head, but no program on this computer listens for it." "$also"; return 0 ;;
+        other)
+            if [ "$proto" = 'udp' ]; then why='TCP'; else why='UDP'; fi
+            cl_watch_put 3 FAIL "No program listens for $kind here, only for $why. Set the sender to $why, or the program to $kind." "$head, but no program listens for $kind on this port: $who listens only for $why." "Set the sender to $why, or the program to $kind."
+            return 0
+            ;;
+        self) cl_watch_put 3 FAIL "$who listens only for this computer itself." "$head, but $who listens only for this computer itself, not for others." "That is a setting of that program (often called listen or bind address). The address 0.0.0.0 there stands for everybody."; return 0 ;;
+        addr) cl_watch_put 3 FAIL "$who listens only on ${WT_E_ON// /, }." "$head, but $who listens only on the address ${WT_E_ON// /, }, and this goes to ${WT_DST[$key]// /, }." 'Give the sender the other address, or change the listen address in the settings of the program.'; return 0 ;;
+        family) cl_watch_put 3 FAIL "$who does not listen for IPv$fam." "$head, but $who does not listen for IPv$fam, and this sender uses IPv$fam." 'Give the sender the other address of this computer, or change the listen address in the settings of the program.'; return 0 ;;
+        unread) cl_watch_put 5 '??' 'Who listens on this port could not be read.' "$head, but who listens on this port could not be read."; return 0 ;;
+        boxes) cl_watch_put 5 '??' 'No program was seen that listens for it, but the containers could not be read.' "$head. No program was seen that listens for it, but the list of the containers could not be read, and one of them may have this port."; return 0 ;;
+        adapter) cl_watch_put 5 '??' "$who listens, but only on certain adapters (which ones is not known)." "$head. For it $who listens, but only on certain adapters, and the page does not know whether this one belongs to them."; return 0 ;;
+    esac
+
+    # 4. somebody listens: does all of it get there?
+    if [ "$WT_B" = 'other' ]; then
+        cl_watch_put 4 WARN "Linux drops it: the way back leads through the adapter $WT_B_DEV, but it came in through ${WT_DEV[$key]}." "$head, but it comes in through the adapter ${WT_DEV[$key]}, and the way back to this sender leads through $WT_B_DEV. This computer is set to drop such packets, so $who does not get them." 'The name of that setting is rp_filter; the value 1 means strict.'
+        return 0
+    fi
+    case $WT_F in
+        part) cl_watch_put 4 WARN "The firewall lets only a part of it in: $WT_F_SAY." "$head and $who listens for it, but this computer's own firewall lets only a part of it in: $WT_F_SAY." "${how:+The log of the firewall shows that it refused some of it in this time.}"; return 0 ;;
+        unread) cl_watch_put 5 '??' "$who listens for it. The firewall was not judged." "$head, and $who listens for it. The firewall of this computer could not be judged: $WT_F_SAY."; return 0 ;;
+    esac
+    also="Whether the program can use the data is not visible from here. Its own log says that."
+    how=''
+    if [ "$WT_B" = 'answer' ]; then how=" An answer cannot go back: $why."; elif [ "$WT_B" = 'unread' ]; then how=' Whether there is a way back to this sender could not be read.'; fi
+    [ "$proto" = 'tcp' ] && [[ $WT_CONN == *" $addr "* ]] && how+=' A connection from there is open right now.'
+    cl_watch_put 6 OK "$who listens for it.$how" "$head, and $who listens for it.$how" "$also"
+    return 0
+}
+
+cl_watch_judge() {
+    # Judges every sender that was seen -> WT_S_* and WT_ORDER
+    local i blocks=';'
+    WT_S_RANK=(); WT_S_TAG=(); WT_S_LONG=(); WT_S_MORE=(); WT_S_SHORT=(); WT_S_RULE=(); WT_S_LET=(); WT_ORDER=()
+    [ "${#WT_KEYS[@]}" -gt 0 ] || return 0
+    cl_watch_read_conns
+    if [ "$WT_FW" = 'ufw' ]; then cl_watch_blocks; blocks=$CL_OUT; fi
+    for i in "${!WT_KEYS[@]}"; do cl_watch_judge_one "${WT_KEYS[i]}" "$blocks"; done
+    while read -r _ _ i; do WT_ORDER+=("$i"); done < <(for i in "${!WT_KEYS[@]}"; do printf '%s %s %s\n' "${WT_S_RANK[i]}" "${WT_MAX[${WT_KEYS[i]}]}" "$i"; done | sort -k1,1n -k2,2nr -k3,3n)
+    return 0
+}
+
+# ---- the watch ------------------------------------------------------------------------------
+
+cl_watch_take() {
+    # cl_watch_take LINE - one line of tcpdump, for example (Ubuntu Server 24.04)
+    #   1798430766.253998 ens160 In  IP 10.0.0.7.50849 > 10.0.0.5.514: UDP, length 138
+    # B stands there for a packet to everybody, M for one to a group, P for one to somebody else. The same packet is seen on every
+    # adapter it passes (a network card and its bridge): so it is counted for each adapter, and the one with the most counts.
+    local re='^([0-9]{1,12})\.[0-9]+ +([^ ]+) +(In|B|M|P|Out) +(IP6?) +([0-9A-Fa-f.:]+)\.([0-9]{1,5}) > ([0-9A-Fa-f.:]+)\.([0-9]{1,5}): (UDP|tcp)[, ]'
+    local when dev dir src dst key n
+    if ! [[ $1 =~ $re ]]; then
+        case $1 in
+            [0-9]*.[0-9]*' '*) WT_ODD=$((WT_ODD + 1)) ;;
+            *'listening on '*) WT_BEGUN=1 ;;
+            *WARNING* | *'verbose output suppressed'* | *'data link type'*) ;;
+            'tcpdump: '?*) WT_SAID=${1#tcpdump: } ;;
+        esac
+        return 0
+    fi
+    WT_BEGUN=1
+    when=${BASH_REMATCH[1]}; dev=${BASH_REMATCH[2]}; dir=${BASH_REMATCH[3]}; src=${BASH_REMATCH[5]}; dst=${BASH_REMATCH[7]}
+    key="${BASH_REMATCH[9],,} $src"
+    [ "$dir" != 'Out' ] && [ "${BASH_REMATCH[8]}" = "$WT_PORT" ] || return 0
+    if [ "$dev" = 'lo' ] || [ -n "${WT_OWN[$src]:-}" ]; then WT_SELF=$((WT_SELF + 1)); return 0; fi
+    if [ -z "${WT_MAX[$key]:-}" ]; then
+        # an address nobody has seen yet: from here on it goes to other commands, so it is checked once
+        if [ "${BASH_REMATCH[4]}" = 'IP' ]; then cl_is_ipv4 "$src" || { WT_ODD=$((WT_ODD + 1)); return 0; }
+        else cl_watch_is_v6 "$src" || { WT_ODD=$((WT_ODD + 1)); return 0; }; fi
+    fi
+    n=''
+    case $dst in 22[4-9].*.* | 23[0-9].*.* | [fF][fF]??:*) n=1 ;; esac
+    if [ "$dir" = 'P' ] || { [ "$dir" = 'In' ] && [ "$WT_OWN_READ" = 1 ] && [ -z "$n${WT_OWN[$dst]:-}${WT_BCAST[$dst]:-}" ]; }; then WT_PASS="$src to $dst"; return 0; fi
+    if [ -z "${WT_MAX[$key]:-}" ]; then
+        if [ "${#WT_KEYS[@]}" -ge 40 ]; then WT_MORE=1; return 0; fi
+        WT_KEYS+=("$key"); WT_MAX[$key]=0; WT_DST[$key]=''
+    fi
+    [ -z "$n" ] || WT_GROUP[$key]=1
+    n=$((${WT_N["$key $dev"]:-0} + 1))
+    WT_N["$key $dev"]=$n
+    [ "$n" -le "${WT_MAX[$key]}" ] || WT_MAX[$key]=$n
+    # (the way back is judged for the adapter that has an address: with a bridge that is the bridge, not the card in it)
+    if [ -z "${WT_DEV[$key]:-}" ] || [ -n "${WT_HASADDR[$dev]:-}" ]; then WT_DEV[$key]=$dev; fi
+    WT_LAST[$key]=$when
+    if [[ " ${WT_DST[$key]} " != *" $dst "* ]] && [ "${#WT_DST[$key]}" -lt 120 ]; then WT_DST[$key]+="${WT_DST[$key]:+ }$dst"; fi
+    return 0
+}
+
+cl_watch_start() {
+    # cl_watch_start SECONDS - starts tcpdump behind a pipe -> WT_FD, WT_PID (the program timeout, which passes an end on to
+    # tcpdump). What tcpdump says about itself comes through the same pipe.
+    # timeout works in a group of its own, so neither Ctrl+C nor a closed window reaches the two: for the time of the watch
+    # the end of the toolbox stops them first.
+    WT_BEFORE=${!:-}
+    WT_ON=1
+    trap 'cl_watch_stop; cl_at_exit' EXIT
+    exec {WT_FD}< <(LC_ALL=C exec timeout -k 2 "$1" tcpdump -i any -nn -l -q -tt -s 96 -Q in "dst port $WT_PORT" 2>&1 </dev/null)
+    WT_PID=${!:-}
+}
+
+cl_watch_stop() {
+    # Ends tcpdump and waits until it is gone. Safe to call more than once; the exit code from before stays as it was
+    local rc=$? n=0
+    if [ "$WT_ON" = 1 ]; then
+        # (an end between the start and the next line: the number is known all the same)
+        if [ -z "$WT_PID" ] && [ "${!:-}" != "$WT_BEFORE" ]; then WT_PID=${!:-}; fi
+        if [ -n "$WT_FD" ]; then exec {WT_FD}<&-; WT_FD=''; fi
+        if [ -n "$WT_PID" ]; then
+            kill "$WT_PID" 2>/dev/null
+            while [ "$n" -lt 35 ] && kill -0 "$WT_PID" 2>/dev/null; do sleep 0.1; n=$((n + 1)); done
+        fi
+        WT_PID=''; WT_ON=0
+        trap 'cl_at_exit' EXIT
+    fi
+    return "$rc"
+}
+
+cl_watch_show() {
+    # cl_watch_show LEFT - the box while the watch runs
+    local i n=0 text=''
+    for i in ${WT_KEYS[@]+"${!WT_KEYS[@]}"}; do
+        n=$((n + 1))
+        if [ "$n" -gt 6 ]; then text+=$'\n'"and $((${#WT_KEYS[@]} - 6)) more"; break; fi
+        cl_watch_count "${WT_MAX[${WT_KEYS[i]}]}"
+        text+=$'\n'"${WT_KEYS[i]#* }, ${WT_KEYS[i]%% *}: $CL_OUT"
+    done
+    text=${text//, udp:/, UDP:}; text=${text//, tcp:/, TCP:}
+    cl_watch_time "$1"
+    if [ "$WT_BEGUN" = 0 ]; then CL_OUT='The watch starts...'
+    else CL_OUT="Watching port $WT_PORT: $CL_OUT left. Any key stops."; fi
+    cl_busy "$CL_OUT${text:-$'\n'Nothing so far.}"
+}
+
+cl_watch_run() {
+    # The watch: up to a minute, or until a key. -> the counters; WT_ENDED=1 when tcpdump stopped by itself before
+    local secs=60 up=10 began end stop ready=0 left now='' last='' part='' line rc poll=-1
+    if [[ ${CL_WATCH_SECS:-} =~ ^[1-9][0-9]{0,2}$ ]]; then secs=$CL_WATCH_SECS; fi
+    cl_watch_forget
+    cl_watch_read_own
+    cl_drain_keys
+    cl_log INFO "watch: tcpdump counts what comes in for port $WT_PORT, up to $secs seconds"
+    WT_SINCE=${EPOCHSECONDS:-$(date +%s)}
+    began=$SECONDS
+    cl_watch_start $((secs + up + 5))
+    while :; do
+        # the time counts from the moment tcpdump says that it is ready
+        if [ "$WT_BEGUN" = 1 ] && [ "$ready" = 0 ]; then ready=1; began=$SECONDS; fi
+        if [ "$ready" = 1 ]; then
+            left=$((began + secs - SECONDS))
+            [ "$left" -gt 0 ] || break
+            # (without the screen of its own a line only for something new)
+            if [ "$CL_MODE" = 'tui' ]; then now=$left; else now="${#WT_KEYS[@]} senders"; fi
+        else
+            left=$secs; now='start'
+            if [ $((SECONDS - began)) -ge "$up" ]; then WT_ENDED=1; WT_SAID=${WT_SAID:-"it was not ready after $up seconds"}; break; fi
+        fi
+        if [ "$now" != "$last" ]; then cl_watch_show "$left"; last=$now; fi
+        IFS= read -r -t 0.2 -u "$WT_FD" line; rc=$?
+        if [ "$rc" = 0 ]; then cl_watch_take "$part$line"; part=''
+        elif [ "$rc" -gt 128 ]; then part+=$line; poll=-1                 # nothing for now (a piece of a line waits for its rest)
+        else
+            [ -z "$part$line" ] || cl_watch_take "$part$line"
+            WT_ENDED=1
+            break
+        fi
+        # a key: looked for when nothing comes in, and once a second when a lot does
+        if [ "$poll" != "$SECONDS" ]; then
+            poll=$SECONDS
+            if [ "$CL_TESTMODE" != 1 ] && cl_key 0.01; then break; fi
+            [ "$CL_GONE" = 0 ] || break
+        fi
+    done
+    WT_SECS=$((SECONDS - began))
+    [ "$WT_SECS" -ge 1 ] || WT_SECS=1
+    [ "$WT_SECS" -le "$secs" ] || WT_SECS=$secs
+    # what waits in the pipe came in during the watch: it is counted too, but not for ever
+    if [ "$WT_ENDED" = 0 ]; then
+        end=$((SECONDS + 1)); stop=${EPOCHSECONDS:-$(date +%s)}
+        while [ "$SECONDS" -le "$end" ]; do
+            IFS= read -r -t 0.05 -u "$WT_FD" line || break
+            line=$part$line; part=''
+            if [[ $line =~ ^([0-9]{1,12})\. ]] && [ "${BASH_REMATCH[1]}" -gt "$stop" ]; then break; fi        # (this one came later)
+            cl_watch_take "$line"
+        done
+        [ "$SECONDS" -le "$end" ] || WT_LEAST=1
+    fi
+    cl_watch_stop
+    [ "$WT_BEGUN" = 0 ] || WT_DONE=1
+    cl_hide "$WT_SAID"; cl_clean "$CL_OUT"; WT_SAID=${CL_OUT:0:200}
+    cl_log INFO "watch: port $WT_PORT, $WT_SECS seconds, ${#WT_KEYS[@]} sender(s)$([ "$WT_ENDED" = 0 ] || printf ', tcpdump stopped by itself: %s' "$WT_SAID")"
+    return 0
+}
+
+# ---- the keys ---------------------------------------------------------------------------------
+
+cl_watch_warning() {
+    CL_OUT='The page uses the program tcpdump for this. A security product on this computer may report that, because the same program can also be used to listen in. The page takes only addresses, ports and numbers from it, never the content.'
+}
+
+cl_watch_install() {
+    # tcpdump is missing: installs it after a question. 0 = it is there now
+    local size warn
+    if ! cl_need_family debian; then WT_CANNOT=1; cl_note INFO 'tcpdump is missing' "Watching needs the program tcpdump, and it is not installed. $CL_OUT"; return 1; fi
+    cl_busy 'Asking how large the download is...'
+    if cl_pkg_plan tcpdump; then size=$CL_OUT; else size='about 0.5 MB to download, but this computer could not look it up'; fi
+    cl_watch_warning; warn=$CL_OUT
+    cl_confirm 'Install the program tcpdump?' "Watching needs it, and it is not installed: $size. It stays installed: U does not take it away again." "$warn" || return 1
+    WT_TOLD=1
+    if ! cl_pkg_install 'Installing tcpdump' tcpdump; then
+        WT_CANNOT=1
+        cl_note WARN 'This page cannot watch here' "$CL_OUT" 'Without tcpdump the page cannot see what arrives. It still shows who listens on the port and what the firewall would do. In a network without internet a program can only be installed from a package file or a server of the lab.'
+        return 1
+    fi
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was installed.'; return 1; fi
+    if ! cl_have tcpdump; then WT_CANNOT=1; cl_note WARN 'This page cannot watch here' 'tcpdump was installed, but the toolbox does not find it.'; return 1; fi
+    WT_CANNOT=0
+    return 0
+}
+
+cl_watch_go() {
+    # W
+    if ! cl_have tcpdump; then cl_watch_install || return 0; fi
+    if [ "$WT_TOLD" = 0 ]; then
+        cl_watch_warning
+        cl_confirm "Watch port $WT_PORT now?" "$CL_OUT" 'Watching changes no setting. Let the other computer send something in the meantime. This is asked only once.' || return 0
+        WT_TOLD=1
+    fi
+    cl_watch_run
+}
+
+cl_watch_picked() {
+    # The check for the numbers typed at F: 1 to WT_PICKS, with blanks or commas between them
+    local one
+    local -a w=()
+    read -ra w <<<"${1//,/ }"
+    [ "${#w[@]}" -gt 0 ] || return 1
+    for one in "${w[@]}"; do [[ $one =~ ^[1-9]$ ]] && [ "$one" -le "$WT_PICKS" ] || return 1; done
+    return 0
+}
+
+cl_watch_let() {
+    # F: lets senders that were seen through the firewall, one rule for each
+    local i n all=0 key addr proto what list='' names='' rule='' udp=0 rc done_='' bad='' had=''
+    local -a offer=() pick=() nums=()
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    if [ "$WT_FW" != 'ufw' ]; then
+        cl_hide "$WT_FW_SAY"
+        cl_note INFO 'Nothing to let in' 'This key adds rules to the firewall program ufw, and only while it is on.' "On this computer: $CL_OUT."
+        return 0
+    fi
+    if [ "$WT_DONE" = 0 ]; then cl_note INFO 'Watch first' 'This key lets senders in that were seen in a watch. W watches.'; return 0; fi
+    for i in ${WT_ORDER[@]+"${WT_ORDER[@]}"}; do
+        [ "${WT_S_LET[i]}" = 1 ] || continue
+        all=$((all + 1)); [ "$all" -gt 9 ] || offer+=("$i")
+    done
+    if [ "${#offer[@]}" -eq 0 ]; then
+        cl_note INFO 'Nothing to let in' "The firewall refuses none of the senders that were seen, as far as this page can judge it. It does not judge senders over IPv6 and the ports of containers."
+        return 0
+    fi
+    for n in "${!offer[@]}"; do
+        key=${WT_KEYS[offer[n]]}
+        cl_watch_count "${WT_MAX[$key]}"
+        what=${key%% *}
+        list+="$((n + 1)) = ${key#* }, ${what^^}, $CL_OUT"$'\n'
+    done
+    [ "$all" -le 9 ] || list+="(and $((all - 9)) more, not in this list: they come after these, with a new watch)"$'\n'
+    WT_PICKS=${#offer[@]}
+    what='1'; [ "$WT_PICKS" -gt 2 ] && what='1 3'; [ "$WT_PICKS" = 2 ] && what='1 2'
+    cl_ask "The firewall blocks these senders:"$'\n'"${list}Which ones? Type the numbers, for example $what" '' cl_watch_picked "Type one or more of the numbers 1 to $WT_PICKS, with a blank between them." || return 0
+    read -ra nums <<<"${CL_ANSWER//,/ }"
+    for n in "${nums[@]}"; do [[ " ${pick[*]:-} " == *" ${offer[n - 1]} "* ]] || pick+=("${offer[n - 1]}"); done
+    for i in "${pick[@]}"; do
+        key=${WT_KEYS[i]}; proto=${key%% *}
+        [ "$proto" = 'udp' ] && udp=1
+        names+="- ${key#* }, ${proto^^} port $WT_PORT"$'\n'
+        [ -z "${WT_S_RULE[i]}" ] || [[ $rule == *"${WT_S_RULE[i]}"* ]] || rule+="${rule:+; }${WT_S_RULE[i]}"
+    done
+    if [ -n "$rule" ]; then cl_hide "$rule"; rule="At the moment a rule refuses this: $CL_OUT. The new rule goes before it (or takes its place), and U brings the old state back."; fi
+    [ "$udp" = 1 ] && udp="Careful with UDP: the sender's address of a UDP packet can be faked, and it can be the address of a gateway with many computers behind it. Say yes only when you know the sender." || udp=''
+    what='this sender'; [ "${#pick[@]}" -gt 1 ] && what="these ${#pick[@]} senders"
+    cl_confirm "Let $what through the firewall of this computer?" "${names%$'\n'}" 'That is one new firewall rule (ufw) for each line, for this port and this kind only. The firewall stays on, and all other rules stay as they are.' "$rule" "$udp" || return 0
+    cl_busy 'Changing the firewall...'
+    for i in "${pick[@]}"; do
+        key=${WT_KEYS[i]}; proto=${key%% *}; addr=${key#* }
+        what="$addr, ${proto^^} port $WT_PORT"
+        if ! cl_undo_begin watch "Firewall (ufw): ${proto^^} port $WT_PORT opened for $addr"; then bad+="- $what: the note for Put it back could not be saved, so nothing was changed"$'\n'; continue; fi
+        cl_ufw_note "$WT_PORT" "$proto" "$addr"; rc=$?
+        if [ "$rc" = 2 ]; then cl_undo_drop; had+="- $what"$'\n'; continue; fi
+        if [ "$rc" != 0 ] || ! cl_undo_end; then cl_undo_drop; bad+="- $what: the rules could not be read or noted for Put it back, so nothing was changed"$'\n'; continue; fi
+        if cl_ufw_open "$WT_PORT" 'Data (CyberLAB toolbox)' "$proto" "$addr"; then done_+="- $what"$'\n'
+        else cl_hide "$CL_OUT"; cl_clean "$CL_OUT"; bad+="- $what: ufw did not take the rule${CL_OUT:+ (${CL_OUT:0:160})}"$'\n'; fi
+    done
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    cl_watch_forget 'The firewall was changed since the last watch, so its numbers do not count any more.'
+    [ -z "$had" ] || had="These were let in already, so nothing was changed for them:"$'\n'"${had%$'\n'}"
+    if [ -n "$bad" ]; then cl_note FAIL 'Not everything worked' "${done_:+The firewall lets these in now:$'\n'${done_%$'\n'}}" "$had" "This did not work:"$'\n'"${bad%$'\n'}" 'U brings the old state back.'
+    elif [ -n "$done_" ]; then cl_note OK 'Let in' "The firewall of this computer lets these in now:"$'\n'"${done_%$'\n'}" "$had" 'U takes these rules away again.'
+    else cl_note INFO 'Nothing to change' "$had"; fi
+    if [ -n "$done_" ] && cl_confirm 'Watch again now?' "Then you see what becomes of the data now. Let the other computer send something in the meantime."; then cl_watch_go; fi
+    return 0
+}
+
+cl_watch_undo() {
+    # U: takes the rules away that this page made for this port, the newest first
+    local i n=0 bad='' list=''
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_watch_read_records
+    if [ "${#WT_U_DIR[@]}" -eq 0 ]; then cl_note INFO 'Nothing to take away' "This page has made no firewall rule for port $WT_PORT that is still there."; return 0; fi
+    for i in "${!WT_U_DIR[@]}"; do
+        cl_ufw_back_text "${WT_U_DIR[i]}"
+        list+="- ${WT_U_WHAT[i]} port $WT_PORT${CL_OUT:+. ${CL_OUT% }}"$'\n'
+    done
+    cl_hide "${list%$'\n'}"; list=$CL_OUT
+    cl_confirm "Take the firewall rules of this page for port $WT_PORT away (${#WT_U_DIR[@]})?" "$list" 'The firewall then treats these senders as before. A connection that is open already goes on until it ends. All other rules stay.' || return 0
+    cl_busy 'Changing the firewall...'
+    for i in "${!WT_U_DIR[@]}"; do
+        if cl_put_back "${WT_U_DIR[i]}"; then n=$((n + 1))
+        else cl_hide "${CL_OUT:-not put back}"; bad+="- ${WT_U_WHAT[i]}: $CL_OUT"$'\n'; fi
+    done
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    cl_watch_forget 'The firewall was changed since the last watch, so its numbers do not count any more.'
+    if [ -z "$bad" ]; then cl_note OK 'Taken away' "Put back: $n. The firewall treats these senders as before." 'The page shows what the firewall does with the port now.'
+    else cl_note FAIL 'Not everything is back' "Done: $n. Not done:"$'\n'"${bad%$'\n'}" 'To see the rules of the firewall, type: sudo ufw status numbered'; fi
+    return 0
+}
+
+cl_undo_after_watch() {
+    # Takes exactly the one rule out again that F made; a rule it took the place of comes back
+    cl_ufw_close "$1"
+}
+
+cl_undo_warn_watch() {
+    cl_ufw_back_text "$1"
+    CL_OUT="This takes the rule for this one sender out of the firewall of this computer again. No file is replaced, and its other rules stay. ${CL_OUT}A connection that is open already goes on until it ends."
+}
+
+# ---- the page ---------------------------------------------------------------------------------
+
+cl_watch_about() {
+    # cl_watch_about PORT -> CL_OUT: what the port is usually for ('' when the page has no word for it)
+    case $1 in
+        514) CL_OUT='logs (syslog), by UDP or TCP' ;;
+        6514) CL_OUT='logs (syslog) over an encrypted connection' ;;
+        *) CL_OUT='' ;;
+    esac
+}
+
+cl_watch_choose() {
+    # The question which port. -> WT_PORT; 1 = given up. Needs the listening programs (cl_listen_read)
+    local i port row='' n=0 left=0
+    local -a items=() ports=(514 6514) order=()
+    local -A who=() kinds=() last=()
+    if [ "$WT_L_READ" = 1 ]; then
+        for i in ${CL_L_PORT[@]+"${!CL_L_PORT[@]}"}; do
+            [ "${CL_L_FOR[i]}" != 'self' ] && [ "${CL_L_ASKS[i]}" = 0 ] || continue
+            port=${CL_L_PORT[i]}
+            [ -n "${who[$port]:-}" ] || { who[$port]=$i; last[$port]=0; kinds[$port]=''; }
+            [[ ${kinds[$port]} == *"${CL_L_PROTO[i]^^}"* ]] || kinds[$port]+="${kinds[$port]:+ and }${CL_L_PROTO[i]^^}"
+            case "$port ${CL_L_PROG[i]}" in '22 '* | *' sshd') last[$port]=1 ;; esac
+        done
+    fi
+    while read -r _ port; do [ -n "$port" ] && order+=("$port"); done < <(for port in ${who[@]+"${!who[@]}"}; do case $port in 514 | 6514) ;; *) printf '%s %s\n' "${last[$port]}" "$port" ;; esac; done | sort -k1,1n -k2,2n)
+    for i in ${order[@]+"${!order[@]}"}; do
+        # at most 12, and SSH as the last of them (a container can publish thousands of ports)
+        if [ "$n" -ge 12 ] || { [ "$n" = 11 ] && [ "$i" -lt $((${#order[@]} - 1)) ]; }; then left=$((left + 1)); continue; fi
+        n=$((n + 1)); ports+=("${order[i]}")
+    done
+    for port in "${ports[@]}"; do
+        CL_OUT=''; [ -z "${who[$port]:-}" ] || cl_listen_who "${who[$port]}"
+        cl_clean "$CL_OUT"; i=$CL_OUT
+        case $port in 514 | 6514) cl_watch_about "$port"; i="$CL_OUT${i:+: $i}" ;; *) i+=" (${kinds[$port]})" ;; esac
+        printf -v i '%-6s %s' "$port" "$i"; row+="$i"$'\n'
+    done
+    cl_hide "${row%$'\n'}"
+    while IFS= read -r row; do items+=("$row"); done <<<"$CL_OUT"
+    [ "${#items[@]}" = "${#ports[@]}" ] || items=("${ports[@]}")
+    row='Another port'; [ "$left" = 0 ] || row+=" ($left more are in use here)"
+    cl_pick 'Which port should be watched?' "${items[@]}" "$row" || return 1
+    if [ "$CL_PICK" -lt "${#ports[@]}" ]; then port=${ports[CL_PICK]}
+    else
+        cl_ask 'The number of the port (1 to 65535)' '' cl_is_port 'A port is a number from 1 to 65535.' || return 1
+        port=$CL_ANSWER
+    fi
+    WT_PORT=$port
+    cl_watch_forget
+    return 0
+}
+
+cl_watch_page_listen() {
+    # The section: who listens on the port
+    local i proto n seen=0
+    cl_head "Who listens on port $WT_PORT"
+    if [ "$WT_L_READ" = 0 ]; then cl_line '??' 'Which programs listen on this computer could not be read.'; return 0; fi
+    for proto in udp tcp; do
+        if [ -z "${WT_HITS[$proto]:-}" ]; then
+            if [ "$CL_L_BOXES" = 'unread' ]; then cl_line '??' "${proto^^}: no program was seen, but the list of the containers could not be read."
+            else cl_line INFO "${proto^^}: no program."; fi
+            continue
+        fi
+        seen=1; n=0
+        for i in ${WT_HITS[$proto]}; do
+            n=$((n + 1)); [ "$n" -le 4 ] || break
+            cl_listen_who "$i"
+            case "${CL_L_FOR[i]}${CL_L_ASKS[i]}${CL_L_V6[i]}" in
+                ?*1?) cl_watch_line INFO "${proto^^}: $CL_OUT, which only asks others from here." ;;
+                self*) cl_watch_line WARN "${proto^^}: $CL_OUT, but only for this computer itself. Others do not reach it." ;;
+                one*)
+                    case " ${CL_L_ADDR[i]} " in *' 0.0.0.0 '* | *' * '* | *' [::] '*) CL_OUT+=', only on certain adapters' ;; *) CL_OUT+=", only on ${CL_L_ADDR[i]// /, }" ;; esac
+                    cl_watch_line INFO "${proto^^}: $CL_OUT."
+                    ;;
+                *1) cl_watch_line INFO "${proto^^}: $CL_OUT, but only over IPv6." ;;
+                *) cl_watch_line OK "${proto^^}: $CL_OUT." ;;
+            esac
+        done
+    done
+    if [ "$seen" = 0 ] && [ "$CL_L_BOXES" != 'unread' ]; then cl_line '' 'If a program should listen here: Services and logs > Services shows whether it runs, and can start most services.'; fi
+    return 0
+}
+
+cl_watch_page_wall() {
+    # The section: what the firewall does with this port, and what this page has let in
+    local i proto tag list=''
+    cl_head 'The firewall of this computer'
+    case $WT_FW in
+        none) cl_watch_line OK "None in the way: $WT_FW_SAY." ;;
+        ufw)
+            for proto in udp tcp; do
+                cl_watch_ears "$proto" 4 ''
+                if [ "$WT_E_BOX" != '' ]; then cl_line INFO "${proto^^}: not judged. A container has this port, and such a port can go past the firewall ufw."; continue; fi
+                cl_watch_wall "$proto" any
+                case $WT_F in
+                    open) cl_line OK "${proto^^}: ufw lets it in from every IPv4 address." ;;
+                    part) cl_watch_line INFO "${proto^^}: ufw lets only a part in: $WT_F_SAY." ;;
+                    closed)
+                        tag=INFO; [ "$WT_E" != 'yes' ] || tag=WARN          # (a problem only when a program waits behind it)
+                        cl_watch_line "$tag" "${proto^^}: ufw is on and refuses it${WT_F_RULE:+ (rule: $WT_F_RULE)}. After a watch, F lets single senders in."
+                        ;;
+                    *) cl_watch_line '??' "${proto^^}: could not be judged: $WT_F_SAY." ;;
+                esac
+                if [ "$WT_E" = 'boxes' ]; then cl_line '' 'A container may have this port, and then it goes past ufw.'; fi
+            done
+            ;;
+        *) cl_watch_line '??' "Could not be judged: $WT_FW_SAY." ;;
+    esac
+    for i in ${WT_U_WHAT[@]+"${!WT_U_WHAT[@]}"}; do
+        if [ "${WT_U_HERE[i]}" = 1 ]; then list+="${list:+; }${WT_U_WHAT[i]}"
+        else cl_line WARN "An older rule for ${WT_U_WHAT[i]} gave way to one of this page, and neither of them is there now. U brings the older one back."; fi
+    done
+    [ -z "$list" ] || cl_line INFO "This page has let in: $list. U takes that away again."
+    return 0
+}
+
+cl_watch_page_seen() {
+    # The first lines and the section about what came in
+    local i n=0 key when
+    if [ "$WT_DONE" = 0 ]; then
+        if [ "$WT_ENDED" = 1 ]; then
+            cl_line '??' "The page could not watch: the program tcpdump ended before it was ready${WT_SAID:+ (its words: $WT_SAID)}. So it is not known whether anything arrives. W tries again."
+        elif [ "$WT_CANNOT" = 1 ]; then cl_line '??' 'This page cannot watch here: the program tcpdump is missing and could not be installed. So it shows only who listens on the port and what the firewall would do.'
+        elif [ -n "$WT_NEWS" ]; then cl_line INFO "$WT_NEWS W watches port $WT_PORT again."
+        else cl_line INFO "Nothing was watched yet. W watches port $WT_PORT for 60 seconds and counts what comes in."; fi
+        cl_watch_about "$WT_PORT"
+        [ -z "$CL_OUT" ] || cl_line '' "Port $WT_PORT is usually for $CL_OUT."
+        return 0
+    fi
+    cl_watch_time "$WT_SECS"; when=$CL_OUT
+    if [ "${#WT_ORDER[@]}" -gt 0 ]; then
+        i=${WT_ORDER[0]}
+        cl_watch_line "${WT_S_TAG[i]}" "${WT_S_LONG[i]}"
+        [ -z "${WT_S_MORE[i]}" ] || cl_watch_line '' "${WT_S_MORE[i]}"
+    elif [ "$WT_ODD" -gt 0 ]; then cl_line '??' "Something came in for port $WT_PORT, but the page could not read from whom (packets in $when: $WT_ODD)."
+    else
+        CL_OUT="In these $when"; [ "$WT_SECS" != 1 ] || CL_OUT='In this second'
+        cl_line WARN "$CL_OUT nothing came in for port $WT_PORT${WT_PASS:+ of this computer}. So look at the sender and at the way here."
+        cl_line '' 'At the sender: does it send to the address and the port of this computer, and does its own firewall let it out? On the way: the network, and the settings of the lab platform.'
+        cl_line '' 'That is no proof: a sender may send only when something happens, or to another port. W watches again.'
+    fi
+    if [ "$WT_ENDED" = 1 ]; then cl_line '??' "The watch stopped by itself after $when: the program tcpdump ended${WT_SAID:+ (its words: $WT_SAID)}. What came in later is not known."; fi
+    cl_head "What came in for port $WT_PORT in $when"
+    for i in ${WT_ORDER[@]+"${WT_ORDER[@]}"}; do
+        n=$((n + 1))
+        if [ "$n" -gt 15 ]; then cl_line '' "... and $((${#WT_ORDER[@]} - 15)) more."; break; fi
+        key=${WT_KEYS[i]}
+        printf -v when '%(%H:%M:%S)T' "${WT_LAST[$key]}"
+        cl_watch_count "${WT_MAX[$key]}"; when="$CL_OUT, the last one at $when"
+        [[ $key == udp* ]] && when="UDP, $when" || when="TCP, $when"
+        cl_watch_line "${WT_S_TAG[i]}" "${key#* }: $when. ${WT_S_SHORT[i]^}"
+    done
+    [ "$n$WT_ODD" != 00 ] || cl_line '' 'Nothing from another computer.'
+    [ "$WT_MORE" = 0 ] || cl_line WARN 'More than 40 senders came in. Only the first 40 were counted.'
+    [ "$WT_ODD" = 0 ] || cl_line '??' "Packets that the page could not read and did not count: $WT_ODD."
+    [ "$WT_SELF" = 0 ] || cl_line INFO 'This computer also sent something to this port itself. That is not counted here.'
+    [ -z "$WT_PASS" ] || cl_line INFO "Some packets for port $WT_PORT are not for this computer and only come past it, for example from $WT_PASS. They are not counted here."
+    return 0
+}
+
+cl_watch_page() {
+    local i keys='W watch'
+    cl_page_begin "Is the data arriving? Port $WT_PORT"
+    cl_watch_page_seen
+    cl_watch_page_listen
+    cl_watch_page_wall
+    for i in ${WT_S_LET[@]+"${WT_S_LET[@]}"}; do if [ "$i" = 1 ] && [ "$WT_DONE" = 1 ]; then keys+='   F let a sender in'; break; fi; done
+    keys+='   P another port'
+    [ "${#WT_U_DIR[@]}" -eq 0 ] || keys+='   U take rules away'
+    cl_page_show "$keys   Esc back" 'WFPU'
+}
+
+cl_job_watch() {
+    cl_busy 'Reading which programs listen...'
+    WT_L_READ=0; WT_CANNOT=0
+    if cl_listen_read; then WT_L_READ=1; fi
+    cl_watch_choose || return 0
+    while :; do
+        cl_busy 'Reading who listens and what the firewall does...'
+        cl_watch_read
+        if [ "$WT_DONE" = 1 ]; then cl_watch_judge; else WT_S_LET=(); fi
+        cl_watch_page
+        case $CL_KEY in
+            W) cl_watch_go ;;
+            F) cl_watch_let ;;
+            P) cl_watch_choose || true ;;
+            U) cl_watch_undo ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+# ======================================================================================
+# 47-ports.sh - "Who can reach this program?" (cl_job_ports, short name "ports")
+#
+# The page lists every program that waits for connections and for whom it listens (cl_listen_read). For one port that
+# was picked (P) it names what on THIS computer stands in the way: nothing waits there, the program listens only for
+# this computer itself, or the firewall. It never says that a port can be reached: that cannot be seen from in here.
+#   F  opens the picked port in ufw: for one IPv4 network, or for everybody
+#   C  closes one port again that this page opened      U  puts back everything this page changed
+#   K  who holds a port ("address already in use"), changes nothing
+#
+# What it changes: one rule of ufw for each opened port, one record for each rule (tag "ports", see 36-firewall.sh).
+# Never: the firewall on or off, firewalld, rules made by hand, Docker, the ports of SSH and VNC (their own pages).
+#
+# Globals, filled by cl_ports_read:
+#   PT_LIST    1 when the list of programs could be read
+#   PT_FW      ufw: on | off | none (not installed) | unread;  PT_UFW = the answer of "ufw status verbose"
+#   PT_FWD     firewalld: on | off | unread
+#   PT_RULES   other rules (cl_rules_read, only asked while ufw and firewalld are not on): none | rules | unread
+#   PT_NET PT_DEV PT_ADDR  the lab networks: network, adapter, address of this computer in it
+# and for the picked port by cl_ports_judge: PT_V (the verdict), PT_KIND, PT_SAY, PT_I (its entry in the list)
+# ======================================================================================
+
+PT_SYS="${PT_SYS:-/sys/class/net}"      # (the tests point it at a folder of their own)
+PT_MAX=40                               # lines in the table, and ports that the first line judges
+PT_LIST=0; PT_FW='unread'; PT_UFW=''; PT_FWD='off'; PT_RULES='none'
+PT_NET=(); PT_DEV=(); PT_ADDR=()
+PT_LO=(); PT_HI=(); PT_AT=(); PT_CLASS=(); PT_ASK=()          # the lines of the table: first and last port, entry, others | self
+PT_PROTO=''; PT_PORT=0; PT_I=''; PT_V=''; PT_KIND=''; PT_SAY=''; PT_ANY=''; PT_LABEL=''
+PT_FIT=(); PT_NETSAY=(); PT_ANYSAY=''; PT_BEST=''; PT_FROM_LO=0; PT_FROM_HI=0
+PT_WEB=''; PT_WEBOF=''; PT_HOW=()
+PT_DIRS=(); PT_TEXTS=(); PT_SPECS=()
+
+# ---- reading (changes nothing) --------------------------------------------------------------
+
+cl_ports_inner() {
+    # 0 when the adapter DEV was made by software on this computer (containers, virtual machines, a VPN): the network
+    # behind it is not the lab network. A bridge counts as such when no other adapter is a part of it
+    local dev=$1 path name
+    case $dev in
+        lo | docker* | virbr* | vnet* | veth* | podman* | cni* | cali* | flannel* | lxcbr* | lxdbr* | tun* | tap* | wg* | tailscale*) return 0 ;;
+    esac
+    [[ $dev =~ ^br-[0-9a-f]{12}$ ]] && return 0
+    [ -d "$PT_SYS/$dev/bridge" ] || return 1
+    for path in "$PT_SYS/$dev/brif"/*; do
+        name=${path##*/}
+        case $name in '*' | veth* | vnet* | tap*) ;; *) return 1 ;; esac
+    done
+    return 0
+}
+
+cl_ports_read_nets() {
+    # The IPv4 networks of the real adapters -> PT_NET, PT_DEV, PT_ADDR
+    local dev addr
+    PT_NET=(); PT_DEV=(); PT_ADDR=()
+    cl_read -t 3 ip -o -4 addr show scope global || return 0
+    while read -r _ dev _ addr _; do
+        dev=${dev%%@*}
+        cl_is_cidr "$addr" && [ "${addr#*/}" != 32 ] && [[ $addr != 169.254.* ]] || continue
+        cl_ports_inner "$dev" && continue
+        cl_ufw_range "$addr" || continue
+        [[ " ${PT_NET[*]-} " == *" $CL_OUT "* ]] && continue
+        PT_NET+=("$CL_OUT"); PT_DEV+=("$dev"); PT_ADDR+=("${addr%/*}")
+    done <<<"$CL_OUT"
+    return 0
+}
+
+cl_ports_read_ufw() {
+    # Is the firewall program ufw on, and what are its rules? -> PT_FW, PT_UFW
+    PT_FW='none'; PT_UFW=''
+    cl_have ufw || return 0
+    PT_FW='unread'
+    cl_read ufw status verbose || return 0
+    case $CL_OUT in
+        *'Status: active'*) PT_FW='on'; PT_UFW=$CL_OUT ;;
+        *'Status: inactive'*) PT_FW='off' ;;
+    esac
+    return 0
+}
+
+cl_ports_list() {
+    # Who listens? 1 = could not be read
+    PT_AT=()                                    # (its lines point into the old list)
+    cl_listen_read
+}
+
+cl_ports_read() {
+    # Everything the page needs
+    PT_LIST=0
+    cl_ports_list && PT_LIST=1
+    cl_ports_read_ufw
+    PT_FWD='off'; PT_RULES='none'
+    if cl_have firewall-cmd; then
+        cl_read -t 5 firewall-cmd --state
+        # (252: it does not run)
+        if [ "$CL_OUT" = 'running' ]; then PT_FWD='on'; elif [ "$CL_RC" -ne 252 ]; then PT_FWD='unread'; fi
+    fi
+    if [ "$PT_FW" != 'on' ] && [ "$PT_FWD" != 'on' ]; then cl_rules_read; PT_RULES=$CL_OUT; fi
+    cl_ports_read_nets
+    return 0
+}
+
+# ---- words ------------------------------------------------------------------------------------
+
+cl_ports_published() {
+    # 0 when entry I is a port that a container program publishes with its own firewall rules: these go past ufw. A
+    # container on the network of the computer is an ordinary program, and so is the helper of a container program
+    # that a person runs without administrator rights
+    [ -n "${CL_L_BOX[$1]}" ] || return 1
+    case ${CL_L_PROG[$1]} in '' | docker-proxy | dockerd | conmon) return 0 ;; esac
+    return 1
+}
+
+cl_ports_name() {
+    # cl_ports_name I -> CL_OUT: the short name for brackets: "nginx", "container web", '' when it is not known
+    cl_listen_who "$1"
+    CL_OUT=${CL_OUT#the }
+    case $CL_OUT in
+        'service '* | 'program '*) CL_OUT=${CL_OUT#* }; CL_OUT=${CL_OUT%% (started by *} ;;
+        'a container') CL_OUT='a container' ;;
+        'a program'*) CL_OUT='' ;;
+    esac
+}
+
+cl_ports_docker_own() {
+    # 0 when Docker itself holds the port of entry I and no container is known for it. That can be a port of Docker, or one
+    # of a container (its list could not be read, or a Docker Swarm): then it goes past ufw
+    [ -z "${CL_L_BOX[$1]}" ] && [ "${CL_L_PROG[$1]}" = 'dockerd' ]
+}
+
+cl_ports_aside() {
+    # 0 when entry I listens only at IPv4 addresses that are not in a lab network of this computer (those of containers, of
+    # virtual machines, of a VPN). An IPv6 address, one adapter and a group address (224.0.0.251) are not judged
+    local one net
+    local -a at=()
+    [ "${CL_L_FOR[$1]}" = 'one' ] && [ "${#PT_NET[@]}" -gt 0 ] || return 1
+    read -ra at <<<"${CL_L_ADDR[$1]}"
+    for one in "${at[@]}"; do
+        [[ $one != 127.* && $one != '[::1]' ]] || continue
+        cl_is_ipv4 "$one" && ! [[ $one =~ ^(0|22[4-9]|2[3-5][0-9])\. ]] || return 1
+        for net in "${PT_NET[@]}"; do if cl_same_subnet "$net" "$one"; then return 1; fi; done
+    done
+    return 0
+}
+
+cl_ports_own_page() {
+    # cl_ports_own_page I -> CL_OUT: the way to the page that this port belongs to (SSH, VNC). 1 when it has none
+    CL_OUT=''
+    [ -z "${CL_L_BOX[$1]}" ] || return 1
+    case ${CL_L_UNIT[$1]} in ssh.service | sshd.service | ssh@*.service | sshd@*.service) CL_OUT='Remote access > Remote sign-in (SSH)'; return 0 ;; esac
+    if [ "${CL_L_PROG[$1]}" = 'sshd' ] && [ -z "${CL_L_BY[$1]}" ]; then CL_OUT='Remote access > Remote sign-in (SSH)'; return 0; fi
+    # (what somebody starts on a VNC desktop runs on in the service of that desktop: then the program has another name)
+    if [[ ${CL_L_PROG[$1],,} == *vnc* || ( -z ${CL_L_PROG[$1]} && ${CL_L_UNIT[$1],,} == *vnc* ) ]]; then CL_OUT='Remote access > Remote desktop (VNC)'; return 0; fi
+    return 1
+}
+
+cl_ports_adapter() {
+    # 0 when entry I listens at one adapter of this computer only (the list does not say at which one)
+    [ "${CL_L_FOR[$1]}" = 'one' ] && [[ ${CL_L_ADDR[$1]} != *[1-9a-f]* ]]
+}
+
+cl_ports_for() {
+    # cl_ports_for I -> CL_OUT: for whom entry I listens, in at most 23 characters
+    local addr=${CL_L_ADDR[$1]}
+    case ${CL_L_FOR[$1]} in
+        self) CL_OUT='this computer only' ;;
+        one) if cl_ports_adapter "$1"; then CL_OUT='through one adapter'; return 0; fi ;;&
+        all) CL_OUT='other computers'; [ "${CL_L_V6[$1]}" = 0 ] || CL_OUT='others, IPv6 only' ;;
+        *)
+            case $addr in
+                *' '*) CL_OUT='some addresses only' ;;
+                *:*) CL_OUT='one IPv6 address' ;;
+                *) CL_OUT="only at $addr" ;;
+            esac
+            ;;
+    esac
+}
+
+cl_ports_count() {
+    # cl_ports_count N ONE MANY -> CL_OUT "1 program" or "3 programs"
+    if [ "$1" = 1 ]; then CL_OUT="1 $2"; else CL_OUT="$1 $3"; fi
+}
+
+cl_ports_row() {
+    # cl_ports_row N [WIDTH] -> CL_OUT: line N of the table (at most 74 characters). WIDTH is that of the names; the list to
+    # choose from has less room
+    local i=${PT_AT[$1]} port=${PT_LO[$1]} who wide=${2:-31}
+    [ "${PT_HI[$1]}" = "$port" ] || port+="-${PT_HI[$1]}"
+    cl_listen_who "$i"; who=${CL_OUT#the }
+    [[ $who == 'a program whose'* ]] && who='(its name is not known)'
+    [ "${#who}" -le "$wide" ] || who="${who:0:wide - 2}.."
+    cl_ports_for "$i"
+    printf -v CL_OUT '%-11s  %-3s  %-*s  %s' "$port" "${CL_L_PROTO[i]^^}" "$wide" "$who" "$CL_OUT"
+}
+
+# ---- the table ----------------------------------------------------------------------------------
+
+cl_ports_table() {
+    # Puts the entries in order: others first, inside by port. A container that publishes a range is one line.
+    # -> PT_LO, PT_HI, PT_AT, PT_CLASS; PT_ASK = the UDP programs that only ask others
+    local i class key n line=''
+    local -A last=()
+    PT_LO=(); PT_HI=(); PT_AT=(); PT_CLASS=(); PT_ASK=()
+    for i in ${CL_L_PORT[@]+"${!CL_L_PORT[@]}"}; do
+        if [ "${CL_L_ASKS[i]}" = 1 ]; then PT_ASK+=("$i"); continue; fi
+        class=1; [ "${CL_L_FOR[i]}" = 'self' ] && class=2
+        line+="$class ${CL_L_PORT[i]} ${CL_L_PROTO[i]} $i"$'\n'
+    done
+    [ -n "$line" ] || return 0
+    while read -r class _ _ i; do
+        [ -n "$i" ] || continue
+        if [ -n "${CL_L_BOX[i]}" ] && [ "${CL_L_BOX[i]}" != '?' ]; then
+            key="$class ${CL_L_PROTO[i]} ${CL_L_ADDR[i]} ${CL_L_BOX[i]}"
+            n=${last[$key]:-}
+            if [ -n "$n" ] && [ "${CL_L_PORT[i]}" -eq "$((PT_HI[n] + 1))" ]; then PT_HI[n]=${CL_L_PORT[i]}; continue; fi
+            last[$key]=${#PT_AT[@]}
+        fi
+        PT_LO+=("${CL_L_PORT[i]}"); PT_HI+=("${CL_L_PORT[i]}"); PT_AT+=("$i"); PT_CLASS+=("$class")
+    done < <(LC_ALL=C sort -k1,1n -k2,2n -k3,3 -k4,4n <<<"${line%$'\n'}")
+    return 0
+}
+
+cl_ports_first_line() {
+    # The verdict without a picked port. A closed port nobody asked about is no fault, so this is never more than INFO
+    local i key n=0 ports=0 closed=0 part=0 looked=0 six=0 boxes=0 text
+    local -A seen=() known=()
+    for i in ${CL_L_PORT[@]+"${!CL_L_PORT[@]}"}; do
+        [ "${CL_L_FOR[i]}" != 'self' ] && [ "${CL_L_ASKS[i]}" = 0 ] || continue
+        # one program can have several ports
+        if [ -n "${CL_L_BOX[i]}" ]; then key="box ${CL_L_BOX[i]}"
+        elif [ -n "${CL_L_UNIT[i]}" ]; then key="unit ${CL_L_UNIT[i]}"
+        else key="program ${CL_L_PROG[i]:-$i} ${CL_L_PID[i]}"; fi
+        if [ -z "${seen[$key]:-}" ]; then seen[$key]=1; n=$((n + 1)); fi
+        key="${CL_L_PROTO[i]} ${CL_L_PORT[i]}"
+        [ -z "${known[$key]:-}" ] || continue
+        known[$key]=1; ports=$((ports + 1))
+        [ "$PT_FW" = 'on' ] || continue
+        if cl_ports_published "$i" || cl_ports_docker_own "$i"; then boxes=1; continue; fi
+        if [ "${CL_L_V6[i]}" = 1 ]; then six=1; continue; fi
+        [ "$looked" -lt "$PT_MAX" ] || continue
+        cl_ufw_read "${CL_L_PORT[i]}" "$PT_UFW" "${CL_L_PROTO[i]}" any || continue
+        looked=$((looked + 1))
+        case $CL_UFW_OPEN in 0) closed=$((closed + 1)) ;; 2) part=$((part + 1)) ;; esac
+    done
+    case $n in
+        0) text='No program here waits for connections from other computers.' ;;
+        1) text='1 program waits for connections from other computers.' ;;
+        *) text="$n programs wait for connections from other computers." ;;
+    esac
+    if [ "$ports" -gt "$n" ]; then if [ "$n" = 1 ]; then text+=" It uses $ports ports."; else text+=" Together they use $ports ports."; fi; fi
+    case $PT_FW in
+        on)
+            text+=' The firewall of this computer (ufw) is on.'
+            if [ "$looked" = 1 ] && [ "$ports" = 1 ]; then
+                if [ "$closed" = 1 ]; then text+=' It closes this port.'
+                elif [ "$part" = 1 ]; then text+=' It lets in only a part of the connections to this port.'
+                else text+=' It does not close this port.'; fi
+            elif [ "$looked" -gt 0 ]; then
+                [ "$closed" != 0 ] || closed='none'
+                if [ "$looked" = "$ports" ]; then text+=" It closes $closed of these $ports ports"
+                else cl_ports_count "$looked" port ports; text+=" Of the $CL_OUT that the toolbox could judge it closes $closed"; fi
+                [ "$part" = 0 ] || text+=", and for $part it lets in only a part of the connections"
+                text+='.'
+            fi
+            ;;
+        off | none)
+            key='them'; [ "$n" != 1 ] || key='it'
+            if [ "$PT_FW" = 'off' ] && [ "$PT_FWD" = 'off' ] && [ "$PT_RULES" = 'none' ]; then text+=' The firewall of this computer is off'
+            elif [ "$PT_FW" = 'off' ]; then text+=' The firewall program ufw is off'
+            else text+=' The firewall program ufw is not installed on this computer'; fi
+            if [ "$PT_FWD" != 'off' ] || [ "$PT_RULES" != 'none' ] || [ "$n" = 0 ]; then text+='.'
+            elif [ "$PT_FW" = 'none' ]; then text+=", and no other firewall was found that stops $key."
+            elif [ "$n" = 1 ]; then text+=', so it does not stop it.'
+            else text+=', so it stops none of them.'; fi
+            ;;
+    esac
+    cl_line INFO "$text"
+    [ "$boxes" = 0 ] || cl_line INFO 'The ports of containers go past this firewall, so they are not counted there.'
+    [ "$six" = 0 ] || cl_line '??' 'The toolbox reads the rules of the firewall for IPv4 only. It does not judge the ports that are reached over IPv6 only.'
+    return 0
+}
+
+cl_ports_unjudged() {
+    # What keeps the toolbox from judging the firewall -> CL_OUT, '' when nothing does
+    CL_OUT=''
+    if [ "$PT_FW" = 'unread' ]; then CL_OUT='The firewall of this computer (ufw) gave no answer that could be read.'
+    elif [ "$PT_FWD" = 'on' ]; then CL_OUT='The firewall program firewalld is on. The toolbox does not judge its rules on this page and never changes them here.'
+    elif [ "$PT_FWD" = 'unread' ]; then CL_OUT='The firewall program firewalld is installed, but it gave no answer that could be read.'
+    elif [ "$PT_RULES" = 'rules' ]; then CL_OUT="This computer has firewall rules that neither ufw nor firewalld made ($CL_RULES_NOTE). The toolbox cannot judge such rules and never changes them."
+    elif [ "$PT_RULES" = 'unread' ]; then CL_OUT='Whether other firewall rules are loaded could not be read.'; fi
+}
+
+cl_ports_page() {
+    # The page without a picked port
+    local n class=0 shown=0 text='' i
+    cl_page_begin 'Who can reach this program?'
+    if [ "$PT_LIST" = 0 ]; then
+        cl_line '??' 'The list of programs that wait for connections could not be read (the program "ss" is missing or gave no usable answer). So this page cannot say who listens here.'
+        return 0
+    fi
+    cl_ports_table
+    cl_ports_first_line
+    cl_ports_unjudged
+    [ -z "$CL_OUT" ] || cl_line '??' "$CL_OUT"
+    [ "$CL_L_BOXES" != 'unread' ] || cl_line '??' 'There are containers here whose list could not be read. Ports that they offer may be missing below.'
+    for n in ${PT_AT[@]+"${!PT_AT[@]}"}; do
+        [ "$shown" -lt "$PT_MAX" ] || break
+        if [ "${PT_CLASS[n]}" != "$class" ]; then
+            class=${PT_CLASS[n]}
+            if [ "$class" = 1 ]; then cl_head 'They wait for connections from other computers'; else cl_head 'They listen only for this computer itself'; fi
+            printf -v text '%-11s  %-3s  %-31s  %s' 'Port' '' 'Who' 'For whom'
+            cl_row "$text"
+        fi
+        cl_ports_row "$n"; cl_row "$CL_OUT"
+        shown=$((shown + 1))
+    done
+    n=$((${#PT_AT[@]} - shown))
+    [ "$n" -le 0 ] || cl_line '' "$n more: press P and type the port."
+    if [ "${#PT_ASK[@]}" -gt 0 ]; then
+        text=''
+        for i in "${PT_ASK[@]:0:5}"; do cl_listen_who "$i"; text+="${text:+, }port ${CL_L_PORT[i]} ($CL_OUT)"; done
+        [ "${#PT_ASK[@]}" -le 5 ] || text+=" and $((${#PT_ASK[@]} - 5)) more"
+        cl_head 'They only ask others'
+        cl_line '' "UDP $text. That is normal: such a program waits for the answer to its own question and offers nothing to others."
+    fi
+    cl_blank
+    cl_line '' 'P picks a port and shows what on this computer stands in the way. K names the program that holds a port when another one complains "address already in use".'
+    return 0
+}
+
+# ---- one port: what stands in the way? -------------------------------------------------------------
+
+cl_ports_from() {
+    # cl_ports_from FROM - does ufw let the picked port in for FROM (any or a network)? -> CL_RC 1 all | 2 a part | 0
+    # nothing, CL_OUT = the words for the page
+    cl_ufw_read "$PT_PORT" "$PT_UFW" "$PT_PROTO" "$1" || { CL_RC=0; CL_OUT='could not be read'; return 1; }
+    CL_RC=$CL_UFW_OPEN
+    case $CL_UFW_OPEN in
+        1) CL_OUT="let in${CL_UFW_NOTE:+ ($CL_UFW_NOTE)}" ;;
+        2) CL_OUT="only a part is let in: $CL_UFW_NOTE" ;;
+        *) CL_OUT='refused' ;;
+    esac
+    if [ "$CL_UFW_OPEN" != 1 ]; then
+        if [ "$CL_UFW_TOP" = 1 ] && [[ $CL_UFW_RULE == *' LIMIT '* ]]; then CL_OUT+=". The rule that sets the limit: $CL_UFW_RULE"
+        elif [ "$CL_UFW_TOP" = 1 ]; then CL_OUT+=". The rule that refuses: $CL_UFW_RULE"
+        elif [ "$CL_UFW_OPEN" = 0 ]; then CL_OUT+=', because no rule lets it in'; fi
+    fi
+    return 0
+}
+
+cl_ports_find() {
+    # The entry that the page is about -> PT_I: the one with the widest circle, when several share the port. '' = nothing
+    # waits there. PT_PROTO='' (typed, and nothing waited there): TCP first, then UDP
+    local i proto rank best=0
+    PT_I=''
+    for proto in ${PT_PROTO:-tcp udp}; do
+        cl_listen_find "$proto" "$PT_PORT"
+        for i in ${CL_L_HITS[@]+"${CL_L_HITS[@]}"}; do
+            case ${CL_L_FOR[i]} in all) rank=3 ;; one) rank=2 ;; *) rank=1 ;; esac
+            if [ "$rank" -gt "$best" ]; then best=$rank; PT_I=$i; fi
+        done
+        if [ -n "$PT_I" ]; then PT_PROTO=$proto; return 0; fi
+    done
+    return 0
+}
+
+cl_ports_fits() {
+    # The lab networks that count for the picked port -> PT_FIT (numbers in PT_NET): all of them; for a program that listens at addresses
+    # of its own only those with one of these addresses. Letting in another network would open nothing
+    local n one
+    local -a at=()
+    PT_FIT=()
+    if [ "${CL_L_FOR[PT_I]}" = 'one' ]; then
+        read -ra at <<<"${CL_L_ADDR[PT_I]}"
+        for n in ${PT_NET[@]+"${!PT_NET[@]}"}; do
+            for one in ${at[@]+"${at[@]}"}; do if cl_is_ipv4 "$one" && cl_same_subnet "${PT_NET[n]}" "$one"; then PT_FIT+=("$n"); break; fi; done
+        done
+    fi
+    [ "${#PT_FIT[@]}" -gt 0 ] || PT_FIT=(${PT_NET[@]+"${!PT_NET[@]}"})
+}
+
+cl_ports_judge() {
+    # What stands in the way of the picked port? The first of these that is true -> PT_V, PT_KIND, PT_SAY:
+    #   unread | none | asks (only asks others) | self | box (the port of a container) | closed | part | lab (open for a lab network, not for all) |
+    #   unjudged | aside (only at an address outside of the lab network) | open
+    # PT_ANY, PT_ANYSAY: ufw for everybody; PT_NETSAY: the same for each lab network that counts (PT_FIT)
+    local n all=0 some=0 why='' label page how='F opens it.'
+    PT_ANY=''; PT_ANYSAY=''; PT_FIT=(); PT_NETSAY=(); PT_BEST=''; PT_V=''; PT_KIND='INFO'; PT_SAY=''; PT_I=''; PT_LABEL="port $PT_PORT"
+    if [ "$PT_LIST" = 0 ]; then
+        PT_V='unread'; PT_KIND='??'; PT_SAY="Whether a program waits at port $PT_PORT could not be read (the program \"ss\" is missing or gave no usable answer)."
+        return 0
+    fi
+    cl_ports_find
+    if [ -z "$PT_I" ]; then
+        PT_V='none'; PT_KIND='FAIL'
+        PT_SAY="Nothing waits for connections at port $PT_PORT${PT_PROTO:+ (${PT_PROTO^^})}. Another computer that tries gets nothing there."
+        if [ "$CL_L_BOXES" = 'unread' ]; then
+            PT_KIND='??'
+            PT_SAY="No program was found that waits at port $PT_PORT${PT_PROTO:+ (${PT_PROTO^^})}. But there are containers here whose list could not be read: the port may belong to one of them."
+        fi
+        return 0
+    fi
+    [ "$PT_PROTO" = 'udp' ] && PT_LABEL="UDP port $PT_PORT"
+    cl_ports_name "$PT_I"; PT_LABEL+="${CL_OUT:+ ($CL_OUT)}"
+    label=${PT_LABEL^}
+    cl_ports_fits
+    if [ "${CL_L_ASKS[PT_I]}" = 1 ]; then
+        PT_V='asks'; PT_SAY="$label belongs to a program that only asks others. It waits there for the answer to its own question and offers nothing, so nobody has to reach it."
+        return 0
+    fi
+    if [ "${CL_L_FOR[PT_I]}" = 'self' ]; then
+        PT_V='self'; PT_SAY="$label listens only for this computer itself. Other computers cannot get to it."
+        return 0
+    fi
+    if cl_ports_own_page "$PT_I"; then how="Its own page opens it: $CL_OUT."; fi
+    if cl_ports_published "$PT_I"; then
+        cl_listen_who "$PT_I"
+        PT_V='box'; PT_SAY="Port $PT_PORT (${PT_PROTO^^}) belongs to $CL_OUT. Such a port goes past the firewall program ufw: its rules neither close nor open it, and this page does not touch it."
+        return 0
+    fi
+    if [ "$PT_FW" = 'on' ] && [ "${CL_L_V6[PT_I]}" = 1 ]; then why='It is reached over IPv6 only, and the toolbox reads the rules of the firewall (ufw) for IPv4 only.'
+    elif [ "$PT_FW" = 'on' ] && cl_ports_docker_own "$PT_I"; then why='Docker itself holds this port. When it does that for a container, the port goes past the firewall (ufw).'
+    elif [ "$PT_FW" = 'on' ] && ! cl_ports_from any; then why='The rules of the firewall (ufw) could not be read.'
+    elif [ "$PT_FW" = 'on' ]; then
+        PT_ANY=$CL_RC; PT_ANYSAY=$CL_OUT
+        for n in ${PT_FIT[@]+"${PT_FIT[@]}"}; do
+            cl_ports_from "${PT_NET[n]}"; PT_NETSAY[n]=$CL_OUT; all=$((all + 1))
+            if [ "$CL_RC" = 1 ]; then some=$((some + 1)); PT_BEST+="${PT_BEST:+, }${PT_NET[n]}"; fi
+        done
+        if [ "$PT_ANY" = 0 ]; then
+            PT_V='closed'; PT_KIND='FAIL'; PT_SAY="$label is closed by the firewall of this computer. $how"
+            return 0
+        elif [ "$PT_ANY" = 2 ] && [ "$some" = 0 ]; then
+            PT_V='part'; PT_KIND='WARN'
+            if cl_ports_own_page "$PT_I"; then
+                # (neither page counts that as a fault; F of the SSH page can open a port that is open for some addresses only)
+                PT_KIND='INFO'; page=$CL_OUT; how="The page $page takes that for a choice that somebody made and leaves it as it is."
+                if [[ $page == *SSH* ]]; then
+                    cl_ufw_read "$PT_PORT" "$PT_UFW"
+                    if [ "$CL_UFW_OPEN" = 2 ]; then how="The page $page takes that for a choice that somebody made. F there can open it for every address; it asks first."; fi
+                fi
+            fi
+            PT_SAY="The firewall of this computer lets in only a part of the connections to $PT_LABEL. $how"
+            return 0
+        fi
+    fi
+    [ -n "$why" ] || { cl_ports_unjudged; why=$CL_OUT; }
+    if [ -n "$why" ]; then
+        PT_V='unjudged'; PT_KIND='??'; PT_SAY="$label waits for other computers. Whether the firewall of this computer lets them in could not be judged. $why"
+        return 0
+    fi
+    if cl_ports_aside "$PT_I"; then
+        PT_V='aside'
+        PT_SAY="$label listens only at ${CL_L_ADDR[PT_I]// / and }. That is no address of your lab network, but usually one for containers, virtual machines or a VPN. The program's own settings decide this."
+        return 0
+    fi
+    if cl_ports_adapter "$PT_I"; then
+        PT_V='open'
+        PT_SAY="$label waits for other computers only through one adapter of this computer, and the toolbox cannot see which one. If it is the one of your lab network, nothing on this computer stands in the way."
+        return 0
+    fi
+    if [ "$PT_ANY" = 2 ]; then
+        PT_V='lab'; PT_KIND='OK'
+        [ "$some" = "$all" ] || PT_KIND='INFO'
+        PT_SAY="$label is open for your lab network ($PT_BEST), but not for everybody. For that network nothing on this computer stands in the way."
+        return 0
+    fi
+    PT_V='open'; PT_KIND='OK'
+    PT_SAY="Nothing on this computer stands in the way. $label waits for other computers, and "
+    case $PT_FW in
+        on) PT_SAY+='the firewall (ufw) lets it in.' ;;
+        off) PT_SAY+='the firewall is off.' ;;
+        *) PT_SAY+='no firewall was found here.' ;;
+    esac
+    return 0
+}
+
+cl_ports_web() {
+    # Does a web page answer at the picked port? Asked once for each port and program. Only the number of the answer is
+    # used -> PT_WEB: http | https | no | nocurl | '' (not asked), or not asked because the question would change something:
+    # single (a program like nc, which takes one single connection and then ends) | starts (the system holds the port and
+    # starts the service with the first connection)
+    local addr=127.0.0.1 one key
+    key="$PT_PROTO $PT_PORT ${CL_L_PID[PT_I]} ${CL_L_ADDR[PT_I]}"
+    [ "$key" != "$PT_WEBOF" ] || return 0
+    PT_WEB=''; PT_WEBOF=$key
+    if cl_ports_own_page "$PT_I"; then return 0; fi
+    case ${CL_L_PROG[PT_I]} in nc | nc.* | ncat | netcat | socat*) PT_WEB='single'; return 0 ;; esac
+    if [ "${CL_L_PID[PT_I]}" = 1 ]; then PT_WEB='starts'; return 0; fi
+    if ! cl_have curl; then PT_WEB='nocurl'; return 0; fi
+    if [ "${CL_L_FOR[PT_I]}" = 'all' ]; then [ "${CL_L_V6[PT_I]}" = 0 ] || addr='[::1]'
+    else
+        one=${CL_L_ADDR[PT_I]%% *}
+        # (one adapter only, or an address that needs the name of one: nobody gets there from this computer itself)
+        case $one in 0.0.0.0 | '*' | '[::]' | '[fe80'*) return 0 ;; *) addr=$one ;; esac
+    fi
+    cl_busy "Asking port $PT_PORT once whether a web page answers ..."
+    PT_WEB='no'
+    cl_ports_ask_web "http://$addr:$PT_PORT/"
+    case $CL_OUT in
+        '') [ "$CL_RC" -ne 28 ] && [ "$CL_RC" -ne 124 ] || return 0 ;;     # (it says nothing at all: a port for https would have hung up)
+        400) ;;                                  # (how a port for https often answers)
+        *) PT_WEB='http'; return 0 ;;
+    esac
+    [ "$CL_OUT" != 400 ] || PT_WEB='http'
+    cl_ports_ask_web "https://$addr:$PT_PORT/"
+    [ -z "$CL_OUT" ] || PT_WEB='https'
+    return 0
+}
+
+cl_ports_ask_web() {
+    # cl_ports_ask_web URL -> CL_OUT: the number of the answer (200, 404 ...), '' when no web page answered. curl stops by itself
+    # before the limit: so it still tells the number of a page that goes on and on (a live view)
+    cl_read -t 3 curl -q -s -k -m 2.5 --noproxy '*' -o /dev/null -w '%{http_code}' "$1"
+    [[ $CL_OUT =~ ^[1-5][0-9][0-9]$ ]] || CL_OUT=''
+}
+
+cl_ports_refused() {
+    # The last try at the picked port that the firewall wrote down in the last hour -> CL_OUT "14:02 from 10.0.0.5", or ''.
+    # ufw writes only a few of them, so '' says nothing.
+    local line when re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T([0-9]{2}:[0-9]{2}):' from=' SRC=([0-9A-Fa-f.:]+) '
+    line=" PROTO=${PT_PROTO^^} .*DPT=$PT_PORT "
+    CL_OUT=''
+    cl_read -t 3 journalctl -k --since -1h -n 1 -o short-iso --no-pager -q -g "\\[UFW BLOCK\\].*$line" || { CL_OUT=''; return 0; }
+    line=${CL_OUT##*$'\n'}; CL_OUT=''
+    [[ $line == *'[UFW BLOCK]'* && $line == *" PROTO=${PT_PROTO^^} "* && $line == *" DPT=$PT_PORT "* && $line =~ $re ]] || return 0
+    when=${BASH_REMATCH[1]}
+    [[ $line =~ $from ]] || return 0
+    CL_OUT="$when from ${BASH_REMATCH[1]}"
+}
+
+cl_ports_tunnel() {
+    # The line that brings a port of this computer itself to another computer -> page lines
+    local to=${CL_L_ADDR[PT_I]%% *} here=$PT_PORT who=$CL_PERSON text
+    if [ "$PT_PROTO" = 'udp' ]; then
+        cl_line '' 'For a TCP port, SSH could bring it to another computer. SSH does not carry UDP this way.'
+        return 0
+    fi
+    case $to in 127.* | '[::1]') ;; ::1) to='[::1]' ;; *) to='127.0.0.1' ;; esac
+    # below 1024 the other computer would ask for administrator rights
+    [ "$here" -ge 1024 ] || here=$((here + 8000))
+    [ -n "$who" ] && [ "$who" != 'root' ] || who='NAME'
+    cl_line '' 'SSH can bring it to another computer without any change here. Type this line THERE, on the other computer, and leave its window open:'
+    text="ssh -L $here:$to:$PT_PORT $who@${PT_ADDR[0]:-ADDRESS}"
+    if [ "${#text}" -le 74 ]; then cl_row "$text"; else cl_line '' "$text"; fi
+    if [ "$PT_WEB" = 'http' ] || [ "$PT_WEB" = 'https' ]; then cl_line '' "Then this address works in the browser there: $PT_WEB://localhost:$here"
+    else cl_line '' "Then the port answers there as localhost, port $here."; fi
+    cl_line '' 'It needs a sign-in over SSH to this computer: Remote access > Remote sign-in (SSH).'
+}
+
+cl_ports_web_line() {
+    # The address for a browser -> page lines
+    local addr='' one list='' n
+    local -a at=()
+    case $PT_WEB in
+        http | https) ;;
+        no) cl_line INFO 'No web page answered there (asked once from this computer itself, for at most 3 seconds). Another kind of program is not a fault.'; return 0 ;;
+        single) cl_line INFO "Whether a web page answers there was not asked: ${CL_L_PROG[PT_I]} often takes one single connection and then ends, and the question would use it up."; return 0 ;;
+        starts) cl_line INFO 'Whether a web page answers there was not asked: the system starts this service with the first connection, and the question would do that.'; return 0 ;;
+        nocurl) cl_line '??' 'Whether a web page answers there was not looked at: the program curl is not installed here.'; return 0 ;;
+        *) return 0 ;;
+    esac
+    if [ "$PT_V" = 'self' ]; then
+        addr=${CL_L_ADDR[PT_I]%% *}
+        case $addr in 127.0.0.1 | '[::1]' | ::1) addr='localhost' ;; esac
+        cl_line INFO "A web page answers there. In the browser on this VM: $PT_WEB://$addr:$PT_PORT"
+        return 0
+    fi
+    if [ "${CL_L_FOR[PT_I]}" = 'all' ] && [ "${CL_L_V6[PT_I]}" = 0 ]; then
+        # (the address in a network that the firewall keeps out would only lead to a page that never comes)
+        for n in ${PT_ADDR[@]+"${!PT_ADDR[@]}"}; do
+            if [ "$PT_ANY" = 2 ] && [ -n "$PT_BEST" ] && [[ ", $PT_BEST, " != *", ${PT_NET[n]}, "* ]]; then continue; fi
+            [ "$n" -lt 3 ] || break
+            list+="${list:+  or  }$PT_WEB://${PT_ADDR[n]}:$PT_PORT"
+        done
+    elif [ "${CL_L_FOR[PT_I]}" = 'one' ]; then
+        read -ra at <<<"${CL_L_ADDR[PT_I]}"
+        for one in "${at[@]}"; do
+            case $one in 127.* | '[::1]' | '[fe80'*) ;; *) list+="${list:+  or  }$PT_WEB://$one:$PT_PORT" ;; esac
+        done
+    fi
+    if [ "$PT_V" = 'aside' ]; then cl_line INFO "A web page answers there: $list"
+    else cl_line INFO "A web page answers there. In a browser inside the lab network: ${list:-$PT_WEB:// with an address of this computer, then :$PT_PORT}"; fi
+    [ "$PT_WEB" = 'http' ] || cl_line '' 'The browser may warn about the certificate: the toolbox did not check it.'
+}
+
+cl_ports_port_page() {
+    # The page of the picked port
+    local i n text=''
+    text="Port $PT_PORT"; [ -z "$PT_PROTO" ] || text+=" (${PT_PROTO^^})"
+    cl_page_begin "$text"
+    cl_line "$PT_KIND" "$PT_SAY"
+    case $PT_V in
+        none)
+            cl_line '' 'Start the program first, or look into its settings for the port it uses. A program that runs as a service: Services and logs > Services.'
+            return 0
+            ;;
+        unread) return 0 ;;
+    esac
+    cl_head 'The program'
+    cl_listen_find "$PT_PROTO" "$PT_PORT"
+    for i in "${CL_L_HITS[@]}"; do
+        cl_listen_who "$i"; cl_kv 'Who' "${CL_OUT^}"
+        cl_ports_for "$i"
+        [ "${CL_L_FOR[i]}" = 'one' ] || CL_OUT+=" (${CL_L_ADDR[i]})"
+        cl_kv 'Listens for' "$CL_OUT"
+    done
+    [ "$PT_V" != 'asks' ] || return 0
+    if [ "${CL_L_FOR[PT_I]}" = 'one' ] && [ "$PT_V" != 'aside' ]; then
+        if cl_ports_aside "$PT_I"; then cl_line INFO 'That is no address of your lab network, but usually one for containers, virtual machines or a VPN.'
+        else cl_line '' 'Other computers have to use exactly this way in. The settings of the program decide it.'; fi
+    fi
+    if [ "$PT_V" = 'self' ]; then
+        if cl_ports_published "$PT_I"; then cl_line '' 'The settings of the container decide this (the address in front of the published port), not the firewall. The toolbox changes nothing here.'
+        else cl_line '' "The program's own settings decide this, not the firewall. Look there for a listen address or \"bind address\". The toolbox changes nothing here."; fi
+        cl_ports_web_line
+        cl_head 'From another computer'
+        cl_ports_tunnel
+        return 0
+    fi
+    if [ -n "$PT_ANYSAY" ]; then
+        cl_head 'The firewall of this computer (ufw)'
+        cl_kv 'Everybody' "$PT_ANYSAY"
+        if [ "$PT_ANY" != 1 ]; then for n in ${PT_FIT[@]+"${PT_FIT[@]}"}; do cl_kv "${PT_NET[n]}" "${PT_NETSAY[n]} (lab network, adapter ${PT_DEV[n]})"; done; fi
+        cl_line '' 'Only the rules of ufw for IPv4 were judged, not rules that somebody made without ufw.'
+        if [ "$PT_V" = 'closed' ] || [ "$PT_V" = 'part' ]; then
+            cl_ports_refused
+            [ -z "$CL_OUT" ] || cl_line INFO "The last try that the firewall wrote down: refused at $CL_OUT. It writes down only a few of them."
+        fi
+    fi
+    [ "$PT_V" != 'box' ] || cl_line '' 'The settings of the container decide who gets to it. The rules of the container program were not judged.'
+    case $PT_V in
+        open | lab | aside | box | unjudged)
+            cl_head 'From another computer'
+            cl_ports_web_line
+            cl_line '' 'Whether the way to this computer is open (the network, the lab platform) cannot be seen from in here. To test it: use the other computer, or its own connection test.'
+            ;;
+    esac
+    return 0
+}
+
+# ---- P: pick a port ---------------------------------------------------------------------------------
+
+cl_ports_in_range() { cl_is_port "$1" && [ "$1" -ge "$PT_FROM_LO" ] && [ "$1" -le "$PT_FROM_HI" ]; }
+
+cl_ports_pick() {
+    # -> PT_PORT, PT_PROTO ('' when nothing waits at a typed port). 1 = given up
+    local n i tcp='' udp=''
+    local -a items=('Another port: type its number')
+    for n in ${PT_AT[@]+"${!PT_AT[@]}"}; do
+        [ "$n" -lt "$PT_MAX" ] || break
+        cl_ports_row "$n" 25; items+=("$CL_OUT")
+    done
+    cl_pick 'Which port?' "${items[@]}" || return 1
+    if [ "$CL_PICK" -gt 0 ]; then
+        n=$((CL_PICK - 1))
+        PT_PROTO=${CL_L_PROTO[PT_AT[n]]}; PT_PORT=${PT_LO[n]}
+        if [ "${PT_HI[n]}" != "$PT_PORT" ]; then
+            PT_FROM_LO=$PT_PORT; PT_FROM_HI=${PT_HI[n]}
+            cl_ask "Which port of $PT_FROM_LO to $PT_FROM_HI?" "$PT_FROM_LO" cl_ports_in_range "Type a number from $PT_FROM_LO to $PT_FROM_HI." || return 1
+            PT_PORT=$CL_ANSWER
+        fi
+        return 0
+    fi
+    cl_ask 'Port number' '' cl_is_port 'A port is a number from 1 to 65535.' || return 1
+    PT_PORT=$CL_ANSWER; PT_PROTO=''
+    [ "$PT_LIST" = 1 ] || return 0
+    cl_listen_find tcp "$PT_PORT"; for i in ${CL_L_HITS[@]+"${CL_L_HITS[@]}"}; do tcp=$i; done
+    cl_listen_find udp "$PT_PORT"; for i in ${CL_L_HITS[@]+"${CL_L_HITS[@]}"}; do
+        # (one that only asks others is no choice beside a program that waits for connections)
+        if [ -z "$tcp" ] || [ "${CL_L_ASKS[i]}" = 0 ]; then udp=$i; fi
+    done
+    if [ -n "$tcp" ] && [ -n "$udp" ]; then
+        cl_listen_who "$tcp"; items=("TCP: $CL_OUT")
+        cl_listen_who "$udp"; items+=("UDP: $CL_OUT")
+        cl_pick "Port $PT_PORT is used for TCP and for UDP. Which one?" "${items[@]}" || return 1
+        PT_PROTO='tcp'; [ "$CL_PICK" = 0 ] || PT_PROTO='udp'
+    elif [ -n "$tcp" ]; then PT_PROTO='tcp'
+    elif [ -n "$udp" ]; then PT_PROTO='udp'; fi
+    return 0
+}
+
+# ---- F: open the picked port ---------------------------------------------------------------------------
+
+cl_ports_is_from() { cl_is_ipv4 "$1" || cl_is_cidr "$1"; }
+
+cl_ports_whom() {
+    # cl_ports_whom FROM -> CL_OUT: "everybody" or the network
+    CL_OUT=$1; [ "$1" != 'any' ] || CL_OUT='everybody'
+}
+
+cl_ports_plan() {
+    # cl_ports_plan FROM -> PT_HOW: what will run, as typed by hand; CL_OUT: a sentence about an older rule, or ''. It follows
+    # cl_ufw_note, which decides for real behind the question. 1 = the rules cannot be read
+    PT_HOW=()
+    cl_ufw_read "$PT_PORT" "$PT_UFW" "$PT_PROTO" "$1" || return 1
+    cl_ufw_exact "$PT_PORT" "$PT_PROTO" "$1" || return 1
+    CL_OUT=''
+    if [ "$CL_UFW_TOP" = 0 ]; then PT_HOW=("sudo ufw allow ${CL_UFW_WHAT[*]}")
+    elif [ -n "$CL_UFW_ACT" ] && [ "$CL_UFW_SELF" = 1 ]; then
+        PT_HOW=("sudo ufw allow ${CL_UFW_WHAT[*]}")
+        CL_OUT="An older rule refuses or limits exactly this ($CL_UFW_RULE). The new rule takes its place, and Put it back brings the older one back."
+    else
+        CL_OUT="An older rule refuses or limits the port ($CL_UFW_RULE). It stays, and the new rule goes above it."
+        if [ -n "$CL_UFW_ACT" ]; then
+            PT_HOW=("sudo ufw delete $CL_UFW_ACT ${CL_UFW_WHAT[*]}")
+            CL_OUT+=" The rule that is there for exactly this port and sender ($CL_UFW_ACT) is taken out for that, and Put it back brings it back."
+        fi
+        PT_HOW+=("sudo ufw prepend allow ${CL_UFW_WHAT[*]}")
+    fi
+    return 0
+}
+
+cl_ports_open_no() {
+    # Is there a reason why F has nothing to do? Says it and gives 0
+    local name=${PT_LABEL^}
+    case $PT_V in
+        unread) cl_note INFO 'Nothing was changed' "$PT_SAY" 'The toolbox opens a port only when it knows which program waits there.'; return 0 ;;
+        asks) cl_note INFO 'There is nothing to open' "$PT_SAY"; return 0 ;;
+        none) cl_note INFO 'There is nothing to open yet' "$PT_SAY" 'Start the program first, then come back to this page.'; return 0 ;;
+    esac
+    if cl_ports_own_page "$PT_I"; then cl_note INFO 'This port has a page of its own' "$name is opened and closed on the page: $CL_OUT"; return 0; fi
+    case $PT_V in
+        self) cl_note INFO 'The firewall is not the reason' "$PT_SAY" "The program's own settings decide this, so there is nothing to open in the firewall. The page shows how SSH brings a TCP port to another computer."; return 0 ;;
+        box) cl_note INFO 'The firewall does not count here' "$PT_SAY"; return 0 ;;
+    esac
+    case $PT_FW in
+        on) ;;
+        unread) cl_note WARN 'Nothing was changed' 'The firewall of this computer (ufw) gave no answer that could be read, so the toolbox does not change it.'; return 0 ;;
+        *)
+            if [ "$PT_V" = 'unjudged' ]; then cl_ports_unjudged; cl_note INFO 'Nothing was changed' 'The firewall program ufw is not on, and it is the only one that this page changes.' "$CL_OUT"
+            else cl_note INFO 'There is nothing to open' 'No firewall is on, so nothing closes this port. The toolbox does not switch a firewall on.'; fi
+            return 0
+            ;;
+    esac
+    if [ "${CL_L_V6[PT_I]}" = 0 ] && [ "$PT_ANY" = 1 ]; then cl_note INFO 'It is open already' "The firewall of this computer (ufw) lets everybody in to $PT_LABEL. Nothing was changed."; return 0; fi
+    return 1
+}
+
+cl_ports_open() {
+    # F
+    local from='' n rc whom name old what back=''
+    local -a items=() froms=()
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_ports_open_no && return 0
+    if [ "${CL_L_V6[PT_I]}" = 0 ]; then
+        for n in ${PT_FIT[@]+"${PT_FIT[@]}"}; do
+            [[ ", $PT_BEST, " != *", ${PT_NET[n]}, "* ]] || continue
+            froms+=("${PT_NET[n]}")
+            if [ "${#PT_FIT[@]}" = 1 ]; then items+=("For your lab network only: ${PT_NET[n]} (suggested)")
+            else items+=("For the network ${PT_NET[n]} only (adapter ${PT_DEV[n]})"); fi
+        done
+    fi
+    froms+=(any); items+=('For everybody')
+    if [ "${#PT_NET[@]}" = 0 ] && [ "${CL_L_V6[PT_I]}" = 0 ]; then froms+=(''); items+=('For one address or network: type it'); fi
+    cl_pick "For whom should $PT_LABEL be open?" "${items[@]}" || return 0
+    from=${froms[CL_PICK]}
+    if [ -z "$from" ]; then
+        cl_ask 'Address or network (like 10.0.0.5 or 10.0.0.0/24)' '' cl_ports_is_from 'Type an IPv4 address like 10.0.0.5, or a network like 10.0.0.0/24.' || return 0
+        cl_ufw_range "$CL_ANSWER"; from=$CL_OUT
+    fi
+    if ! cl_ports_plan "$from"; then cl_note FAIL 'Nothing was changed' 'The rules of the firewall (ufw) could not be read, so the toolbox does not change them.'; return 0; fi
+    old=$CL_OUT
+    cl_ports_whom "$from"; whom=$CL_OUT
+    what="port $PT_PORT (${PT_PROTO^^})"
+    if [ "$from" = 'any' ]; then back='"Everybody" means every address that gets to this computer, over IPv4 and IPv6.'
+    else back="Only senders with an address in $from get in, and only over IPv4. Somebody who comes in through the external address of the lab platform may arrive with another sender address: such a person needs \"everybody\", or this page again. The rule keeps this network, also when the VM moves to another one."; fi
+    cl_confirm "Open $what for $whom?" "One rule is added to the firewall of this computer (ufw): it lets $what in for $whom. Typed by hand that is:" "$(printf '%s\n' "${PT_HOW[@]}")" "$old" "$back" 'C on this page closes the port again. The firewall itself stays on, and every other rule stays as it is.' || return 0
+    cl_ports_name "$PT_I"; name=${CL_OUT//[!A-Za-z0-9._@ -]/}; name=${name:0:40}
+    [ -n "${name// /}" ] || name="Port $PT_PORT"
+    cl_busy 'Opening the port ...'
+    rc=1
+    if cl_undo_begin ports "Firewall (ufw): port $PT_PORT/$PT_PROTO opened for $whom ($name)"; then cl_ufw_note "$PT_PORT" "$PT_PROTO" "$from"; rc=$?; fi
+    case $rc in
+        0) ;;
+        2) cl_undo_drop; cl_note INFO 'It is open already' "A rule of the firewall lets $what in for $whom already. Nothing was changed."; return 0 ;;
+        *) cl_undo_drop; cl_note FAIL 'Nothing was changed' 'What is in the firewall now could not be read, or could not be noted for Put it back. So the toolbox did not touch it.'; return 0 ;;
+    esac
+    if ! cl_undo_end; then cl_undo_drop; cl_note FAIL 'Nothing was changed' 'The note for Put it back could not be saved.'; return 0; fi
+    cl_ufw_open "$PT_PORT" "$name (CyberLAB toolbox)" "$PT_PROTO" "$from"; rc=$?
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed. The log lists what the toolbox would have done.'; return 0; fi
+    if [ "$rc" != 0 ]; then
+        cl_hide "$CL_OUT"
+        cl_note FAIL 'The port was not opened' 'The firewall program (ufw) did not take the rule. It said:' "${CL_OUT:0:400}" 'U on this page brings back what was there before.'
+        return 0
+    fi
+    # believe the firewall, not the command
+    cl_ports_read_ufw
+    n=0
+    if [ "$PT_FW" = 'on' ] && cl_ports_from "$from"; then n=$CL_RC; fi
+    cl_ports_unjudged
+    if [ "${CL_L_V6[PT_I]}" = 1 ] || [ -n "$CL_OUT" ]; then
+        cl_note INFO 'The rule was added' "The firewall program (ufw) took the rule for $what. ${CL_OUT:-The program is reached over IPv6 only, and the toolbox does not judge the rules for IPv6.}" 'Try it from the other computer. C takes the rule out again.'
+    elif [ "$n" = 1 ]; then cl_note OK 'The port is open' "The firewall of this computer lets $what in for $whom now." 'Try it from the other computer. C closes the port again, and Toolbox > Put it back does the same.'
+    else cl_note FAIL 'The port is still not open' "ufw took the rule, but it does not let all of $whom in to $what. The page shows what the firewall does now." 'U on this page takes the new rule out again.'; fi
+    return 0
+}
+
+# ---- C and U: close again, put back ---------------------------------------------------------------------
+
+cl_undo_after_ports() {
+    # Takes exactly the one rule out again that this page added; a rule it took the place of comes back
+    cl_ufw_close "$1"
+}
+
+cl_undo_warn_ports() {
+    cl_ufw_back_text "$1"
+    CL_OUT="This takes the rule for that port out of the firewall of this computer again; its other rules stay. ${CL_OUT}Closing stops new connections. One that is already open runs on until it ends."
+}
+
+cl_ports_records() {
+    # cl_ports_records [PORT PROTO] - what this page opened and nobody put back yet, newest first -> PT_DIRS, PT_SPECS
+    # ("PORT PROTO FROM") and PT_TEXTS
+    local i port proto from
+    PT_DIRS=(); PT_SPECS=(); PT_TEXTS=()
+    cl_undo_list
+    for i in ${CL_U_DIR[@]+"${!CL_U_DIR[@]}"}; do
+        [ "${CL_U_TAG[i]}" = 'ports' ] || continue
+        cl_undo_get "${CL_U_DIR[i]}" ufw || continue
+        read -r port proto from <<<"$CL_OUT"
+        if [ $# -gt 0 ] && { [ "$port" != "$1" ] || [ "$proto" != "${2:-$proto}" ]; }; then continue; fi
+        cl_ports_whom "$from"
+        PT_DIRS+=("${CL_U_DIR[i]}"); PT_SPECS+=("$port $proto $from")
+        PT_TEXTS+=("Port $port (${proto^^}), open for $CL_OUT since ${CL_U_WHEN[i]}")
+    done
+}
+
+cl_ports_left() {
+    # cl_ports_left SPEC - after a put-back that failed. Its record is used up, so C and U do not offer the rule again
+    # -> CL_OUT: is the rule still there, and the command that takes it out; '' when it is gone or not ours any more
+    local port proto from
+    read -r port proto from <<<"$1"
+    if ! cl_ufw_exact "$port" "$proto" "$from"; then CL_OUT='Whether the rule is still there could not be read. To look yourself: sudo ufw status'
+    elif [ "$CL_UFW_ACT" = 'allow' ] && [[ $CL_UFW_TEXT == *'CyberLAB toolbox'* ]]; then CL_OUT="The rule is still there. This command takes it out: sudo ufw delete allow ${CL_UFW_WHAT[*]}"
+    else CL_OUT=''; fi
+}
+
+cl_ports_close() {
+    # cl_ports_close [PORT PROTO] - C: closes one port that this page opened
+    local n=0 port proto from whom dir text='The rule is gone.'
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    if [ $# -gt 0 ] && [ -n "$PT_I" ] && cl_ports_own_page "$PT_I"; then cl_note INFO 'This port has a page of its own' "${PT_LABEL^} is opened and closed on the page: $CL_OUT"; return 0; fi
+    cl_ports_records "$@"
+    if [ "${#PT_DIRS[@]}" = 0 ]; then
+        text=''; [ $# = 0 ] || text=" for port $1"
+        cl_note INFO 'Nothing to close' "The toolbox has no note of a rule$text that this page made and that is still to be taken out." 'C takes out only rules that this page made. A rule of somebody else stays as it is.'
+        return 0
+    fi
+    if [ "${#PT_DIRS[@]}" -gt 1 ]; then cl_pick 'Which one should be closed?' "${PT_TEXTS[@]}" || return 0; n=$CL_PICK; fi
+    read -r port proto from <<<"${PT_SPECS[n]}"; dir=${PT_DIRS[n]}
+    cl_ports_whom "$from"; whom=$CL_OUT
+    cl_ufw_back_text "$dir"
+    cl_confirm "Close port $port (${proto^^}) for $whom again?" "The rule that this page added to the firewall (ufw) is taken out. ${CL_OUT}Every other rule stays." 'Closing stops new connections. One that is already open runs on until it ends.' || return 0
+    cl_busy 'Closing the port ...'
+    if ! cl_put_back "$dir"; then
+        text="${CL_OUT^}."; cl_ports_left "$port $proto $from"
+        cl_note FAIL 'Not everything is back' "$text" "$CL_OUT"
+        return 0
+    fi
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed. The log lists what the toolbox would have done.'; return 0; fi
+    cl_ports_read_ufw
+    if [ "$PT_FW" = 'on' ] && cl_ufw_read "$port" "$PT_UFW" "$proto" "$from"; then
+        case $CL_UFW_OPEN in
+            0) text="The firewall refuses new connections to port $port (${proto^^}) from $whom now." ;;
+            *)
+                text="The rule is gone, but another rule still lets $whom in to port $port (${proto^^}), or a part of them."
+                cl_ports_records "$port" "$proto"
+                if [ "${#PT_DIRS[@]}" -gt 0 ]; then text+=' This page opened the port more than once: C closes the next one.'; else text+=' That rule is not from this page, so it stays.'; fi
+                ;;
+        esac
+    elif [ "$PT_FW" = 'off' ]; then text='The rule is gone. The firewall program ufw is off at the moment, so it does not close any port.'; fi
+    cl_note OK 'Done' "$text" 'A connection that was already open runs on until it ends.'
+    return 0
+}
+
+cl_ports_putback() {
+    # U: takes out everything this page changed that is still there, newest first
+    local i n=0 bad='' warn=''
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_ports_records
+    if [ "${#PT_DIRS[@]}" = 0 ]; then cl_note INFO 'Nothing to put back' 'The toolbox has no note of a change by this page that is still to be put back.'; return 0; fi
+    for i in "${!PT_DIRS[@]}"; do cl_ufw_back_text "${PT_DIRS[i]}"; warn+=$CL_OUT; done
+    cl_confirm "Put back everything this page changed (${#PT_DIRS[@]})?" "$(printf -- '- %s\n' "${PT_TEXTS[@]}")" "These rules are taken out of the firewall (ufw). ${warn}Every other rule stays." 'Closing stops new connections. One that is already open runs on until it ends.' || return 0
+    cl_busy 'Putting it back ...'
+    for i in "${!PT_DIRS[@]}"; do
+        if cl_put_back "${PT_DIRS[i]}"; then n=$((n + 1)); else
+            bad+="- ${PT_TEXTS[i]}: ${CL_OUT:-not put back}."; cl_ports_left "${PT_SPECS[i]}"; bad+="${CL_OUT:+ $CL_OUT}"$'\n'
+        fi
+    done
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed. The log lists what the toolbox would have done.'; return 0; fi
+    cl_ports_count "$n" 'rule of this page was' 'rules of this page were'
+    if [ -z "$bad" ]; then cl_note OK 'Put back' "$CL_OUT taken out of the firewall${warn:+, and the rule that was there before is back}. Every other rule stayed as it was."
+    else cl_note FAIL 'Not everything is back' "$CL_OUT taken out. This went wrong:" "$bad"; fi
+    return 0
+}
+
+# ---- K: who holds a port? ----------------------------------------------------------------------------------
+
+cl_ports_holder() {
+    # cl_ports_holder I -> CL_OUT: who has the port of entry I, and what to do about it
+    local i=$1 text way='' who
+    text="${CL_L_PROTO[i]^^} port ${CL_L_PORT[i]}: "
+    cl_listen_who "$i"; who=$CL_OUT
+    if [ "${CL_L_PID[i]}" = 1 ] && [ -n "${CL_L_UNIT[i]}" ] && [ -z "${CL_L_BOX[i]}" ]; then
+        text+="the system itself holds it for $who, and starts that service with the first connection."
+        way='To free the port, that service has to be stopped together with its socket (the part that holds the port).'
+        if cl_services_hands "${CL_L_UNIT[i]}"; then way="It belongs to $CL_OUT, so better leave it running. Give the other program another port, or an address at which this one does not listen."
+        elif cl_services_stop_line "${CL_L_UNIT[i]}"; then way+=" To do that until the next start of the computer, type: $CL_OUT"
+        else way+=' This shows the name of the socket: systemctl list-sockets'; fi
+    elif [ -n "${CL_L_BOX[i]}" ]; then
+        text+="$who has it."
+        way='To free the port, stop that container with the program that started it (Docker, Podman or Kubernetes). This page does not do that.'
+    elif [ -n "${CL_L_UNIT[i]}" ]; then
+        text+="$who has it"
+        [[ $who == *'started by the service'* ]] || [ -z "${CL_L_PROG[i]}" ] || [ "the service ${CL_L_PROG[i]}" = "$who" ] || text+=" (its program is ${CL_L_PROG[i]})"
+        text+='.'; way='To free the port, that service has to be stopped, or one of the two programs needs another port in its settings.'
+        if [[ $who != 'the service '* ]]; then way='It is not a service itself: end the program where it was started, in its window or in the job that runs it.'
+        elif cl_services_hands "${CL_L_UNIT[i]}"; then way="It belongs to $CL_OUT, so better leave it running. Give the other program another port, or an address at which this one does not listen."
+        else
+            cl_services_stop_line "${CL_L_UNIT[i]}"
+            [ -z "$CL_OUT" ] || way="To stop it until the next start of the computer, type: $CL_OUT"
+        fi
+    elif [ -n "${CL_L_PROG[i]}" ]; then
+        text+="$who has it."
+        way='It is not a service. Whoever started it can end it in the window where it runs.'
+        [ -n "${CL_L_BY[i]}" ] || way='It is not a service, and who started it is not known.'
+    else
+        text+='it is taken, but no program name is known.'
+        way='The core of the system itself can hold a port, for example for shared folders (NFS) or a VPN (WireGuard).'
+    fi
+    if cl_ports_own_page "$i"; then way="This port has a page of its own: $CL_OUT."; fi
+    [ -z "${CL_L_PID[i]}" ] || [ "${CL_L_PID[i]}" = 1 ] || text+=" Its process number is ${CL_L_PID[i]}."
+    if cl_ports_adapter "$i"; then text+=' It holds the port only on one adapter.'
+    elif [ "${CL_L_FOR[i]}" != 'all' ]; then text+=" It holds the port only at ${CL_L_ADDR[i]// / and }."; fi
+    CL_OUT="$text $way"
+}
+
+cl_ports_holds() {
+    # cl_ports_holds [PORT] - K: who has a port? It only reads
+    local port i proto
+    local -a said=()
+    cl_ask 'Which port is "already in use"?' "${1:-}" cl_is_port 'A port is a number from 1 to 65535.' || return 0
+    port=$CL_ANSWER
+    if ! cl_ports_list; then cl_note WARN 'Could not be read' "Who holds port $port could not be read: the program \"ss\" is missing or gave no usable answer."; return 0; fi
+    for proto in tcp udp; do
+        cl_listen_find "$proto" "$port"
+        for i in ${CL_L_HITS[@]+"${CL_L_HITS[@]:0:4}"}; do cl_ports_holder "$i"; said+=("$CL_OUT"); done
+    done
+    if [ "${#said[@]}" -gt 0 ]; then
+        said+=('TCP and UDP count apart: a program that needs the TCP port is not disturbed by one that has the UDP port.')
+        cl_note INFO "Port $port is taken" "${said[@]}"
+        return 0
+    fi
+    [ "$CL_L_BOXES" != 'unread' ] || said=('There are containers here whose list could not be read. A port that one of them offers may be missing here.')
+    cl_note INFO "No program waits at port $port now" 'No program waits for connections there at this moment, neither for TCP nor for UDP.' ${said[@]+"${said[@]}"} \
+        'If a program still complained "address already in use", this can be the reason:' \
+        $'- The other program has ended in the meantime. Start yours again.\n- A connection of this computer still uses the number, often for a minute after its program has ended. Wait a minute, then start your program again.\n- Your program means another port. Look into its settings, or into the message itself.'
+    return 0
+}
+
+# ---- the job --------------------------------------------------------------------------------------------------
+
+cl_ports_port() {
+    # The page of the picked port, until Esc
+    while :; do
+        cl_busy "Looking at port $PT_PORT ..."
+        cl_ports_read
+        cl_ports_judge
+        case $PT_V in
+            open | lab | aside | box | unjudged | self) if [ "$PT_PROTO" = 'tcp' ]; then cl_ports_web; else PT_WEB=''; PT_WEBOF=''; fi ;;
+            *) PT_WEB=''; PT_WEBOF='' ;;
+        esac
+        cl_ports_port_page
+        cl_page_show 'F open it   C close it again   K who holds a port   U put back   R read again   Esc back' 'FCKUR'
+        case $CL_KEY in
+            F) cl_ports_open ;;
+            C) cl_ports_close "$PT_PORT" "$PT_PROTO" ;;
+            K) cl_ports_holds "$PT_PORT" ;;
+            U) cl_ports_putback ;;
+            R) PT_WEBOF='' ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+cl_job_ports() {
+    while :; do
+        cl_busy 'Looking who waits for connections ...'
+        cl_ports_read
+        cl_ports_page
+        cl_page_show 'P pick a port   K who holds a port   C close a port again   U put back   R read again   Esc back' 'PKCUR'
+        case $CL_KEY in
+            P) if cl_ports_pick; then PT_WEB=''; PT_WEBOF=''; cl_ports_port; fi ;;
+            K) cl_ports_holds ;;
+            C) cl_ports_close ;;
+            U) cl_ports_putback ;;
+            R) ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+# ======================================================================================
+# 48-names.sh - A name is not found: what the programs on this computer get for a name (or
+# for an address), what each DNS server of this computer says about it, and the one reason
+# why the two differ.
+#
+# Looking changes nothing. The order of asking matters: first what the programs get, then where
+# that comes from, and only then the DNS servers, each one by itself. (A forced fresh question to
+# the name service is never sent: it would overwrite the old answer that the page wants to report.)
+# F changes the hosts file and starts the name service again, U brings the hosts file back. DNS
+# servers and search domains belong to the Network page, with its safety net.
+#
+# Two kinds of system: "resolved" = the programs ask systemd-resolved (Ubuntu), which remembers
+# answers and stays with one DNS server until that one fails; otherwise (Kali) every program asks
+# the servers of /etc/resolv.conf itself, in the written order, and nothing is remembered.
+# ======================================================================================
+
+NM_HOSTS='/etc/hosts'
+NM_RESOLV='/etc/resolv.conf'
+NM_NSSWITCH='/etc/nsswitch.conf'
+NM_CLOUD='/etc/cloud'
+NM_CLOUD_DATA='/var/lib/cloud/instance'
+NM_PUBLIC='1.1.1.1'
+NM_PKG='bind9-dnsutils'
+
+# the question: what is looked for (as it was typed), own (this computer) | name | addr, the full name that the DNS servers are asked for
+NM_ASK=''; NM_KIND='own'; NM_FULL=''
+# this computer: its name, its full name ('' = no domain), its addresses; 1 = the programs ask systemd-resolved; 1 = the DNS servers could
+# not be read; NSS = the line hosts: of nsswitch.conf; who sets the network up (netplan | nm | other); the domain for short names ('' = none, or only "localdomain"); dig is there
+NM_OWN=''; NM_OWNFULL=''; NM_MINE=''; NM_NSS=''; NM_RESOLVED=0; NM_UNREAD=0; NM_HOW='other'; NM_DOMAIN=''; NM_LOCALDOMAIN=0; NM_DIG=0
+# the DNS servers: address, adapter (index into NM_L_), what each one says (ok | nx | nodata | refused | noway | fail | silent | unread |
+# '' = not asked) and the addresses or names it gave
+NM_S=(); NM_S_LINK=(); NM_S_SAY=(); NM_S_GAVE=()
+# the adapters with DNS servers: name, domains, 1 = the default way for names, the DNS server in use, 1 = asked for this name
+NM_L_DEV=(); NM_L_DOM=(); NM_L_DEF=(); NM_L_CUR=(); NM_L_ASKED=()
+# what the programs get: found | none | slow | unknown, the addresses or names, from where (hosts | self = made up by the name service |
+# near = the other computer answered itself, mDNS or LLMNR | dns | other = not known),
+# the full name, what the name service says (found | noservers = it has nobody to ask | none | other), 1 = avahi is asked instead of DNS
+NM_GOT='unknown'; NM_GAVE=''; NM_FROM=''; NM_CANON=''; NM_WORDS=''; NM_MDNS=0
+# the lines of the hosts file with this name: number, line, address, names, who keeps it (self | pin | ''), 1 = the DNS servers say otherwise
+NM_H_NUM=(); NM_H_RAW=(); NM_H_ADDR=(); NM_H_NAMES=(); NM_H_KEEP=(); NM_H_WRONG=()
+# the answer of the public DNS server (P)
+NM_P_SAY=''; NM_P_GAVE=''
+# the judgement: servers that know the name, that do not, that gave no usable answer; all addresses; the server in use, 1 = that is
+# certain, the first one of that adapter; the reason; what F does (hosts | restart | ''); the record for U
+NM_KNOW=(); NM_DONT=(); NM_MUTE=(); NM_UNION=''; NM_USE=-1; NM_USE_SURE=0; NM_FIRST=-1; NM_WHY=''; NM_F=''; NM_UNDO=''
+
+# ---- checks and small helpers ----------------------------------------------------------
+
+cl_names_is_name() {
+    # 0 when TEXT can stand in DNS: a host name, also with underscores (_ldap._tcp.lab.local) and with a dot at the end.
+    # Digits and dots alone have to be a whole address: the system would take 10.60 for something else.
+    local name=${1:-}
+    name=${name%.}
+    [[ $name != -* ]] || return 1
+    if [[ $name =~ ^[0-9.]+$ ]]; then return 1; fi
+    cl_is_hostname "${name//_/x}"
+}
+
+cl_names_is_ipv6() {
+    [[ ${1:-} == *:*:* && ${1:-} =~ ^[0-9A-Fa-f:.]{2,45}(%[A-Za-z0-9_.-]{1,15})?$ ]]
+}
+
+cl_names_is_addr() {
+    cl_is_ipv4 "${1:-}" || cl_names_is_ipv6 "${1:-}"
+}
+
+cl_names_is_question() {
+    # what N accepts
+    cl_trim "${1:-}"
+    cl_names_is_addr "$CL_OUT" || cl_names_is_name "$CL_OUT"
+}
+
+cl_names_ask() {
+    # cl_names_ask SECONDS COMMAND ARGS... - cl_read, with the error text in CL_OUT too: resolvectl and dig say there why
+    local limit=$1
+    shift
+    if ! cl_have "$1"; then CL_OUT=''; CL_RC=127; return 127; fi
+    cl_read -t "$limit" sh -c 'exec "$@" 2>&1' _ "$@"
+}
+
+cl_names_common() {
+    # 0 when the two lists (words with blanks between them) have a word in common
+    local word
+    for word in $1; do [[ " ${2,,} " == *" ${word,,} "* ]] && return 0; done
+    return 1
+}
+
+cl_names_public_only() {
+    # 0 when every IPv4 address of the list is an address of the internet (big sites answer with other ones each time)
+    local word
+    for word in $1; do
+        case $word in 10.* | 192.168.* | 127.* | 169.254.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].*) return 1 ;; esac
+    done
+    [ -n "$1" ]
+}
+
+cl_names_ipv4_of() {
+    # -> CL_OUT: only the IPv4 addresses of a list
+    local word out=''
+    for word in $1; do if cl_is_ipv4 "$word"; then out+="${out:+ }$word"; fi; done
+    CL_OUT=$out
+}
+
+cl_names_short_list() {
+    # cl_names_short_list 'a b c d' -> CL_OUT 'a, b and 2 more'
+    local -a words=()
+    read -ra words <<<"$1"
+    cl_nettest_list 2 ${words[@]+"${words[@]}"}
+}
+
+cl_names_addrs() {
+    # cl_names_addrs INDEX... -> CL_OUT: the addresses of these DNS servers, like '10.0.0.10 10.0.0.11' (what has to be typed)
+    local i out=''
+    for i in "$@"; do if [[ " $out " != *" ${NM_S[i]} "* ]]; then out+="${out:+ }${NM_S[i]}"; fi; done
+    CL_OUT=$out
+}
+
+cl_names_those() {
+    # cl_names_those INDEX... -> CL_OUT 'the DNS server 10.0.0.10' or 'the DNS servers 10.0.0.10 and 10.0.0.2'
+    cl_names_addrs "$@"
+    case $CL_OUT in *' '*) CL_OUT="the DNS servers ${CL_OUT// / and }" ;; *) CL_OUT="the DNS server $CL_OUT" ;; esac
+}
+
+cl_names_says() {
+    # cl_names_says STATE GAVE -> CL_OUT: the words behind the address of a DNS server
+    case $1 in
+        ok) cl_names_short_list "$2"; CL_OUT="says $CL_OUT" ;;
+        nx) if [ "$NM_KIND" = 'addr' ]; then CL_OUT='says there is no name for it'; else CL_OUT='says there is no such name'; fi ;;
+        nodata) if [ "$NM_KIND" = 'addr' ]; then CL_OUT='says there is no name for it'; else CL_OUT='says that name has no address'; fi ;;
+        refused) CL_OUT='refuses the question' ;;
+        fail) CL_OUT='cannot answer (it reports a fault: SERVFAIL)' ;;
+        noway) CL_OUT='cannot be reached from here' ;;
+        silent) CL_OUT='does not answer' ;;
+        unread) CL_OUT='gave an answer that could not be read' ;;
+        *) CL_OUT='was not asked' ;;
+    esac
+}
+
+cl_names_domain_of() {
+    # cl_names_domain_of dc01.lab.local -> CL_OUT lab.local (the domain that has to be typed as search domain)
+    local name=${1,,}
+    while [[ $name == _*.* ]]; do name=${name#*.}; done
+    if [[ $name == *.*.* ]]; then name=${name#*.}; fi
+    CL_OUT=$name
+}
+
+cl_names_where() {
+    # cl_names_where 'SERVERS' DOMAIN [ADAPTER] -> CL_OUT: where these values are typed on this system. DOMAIN may be ''
+    local servers=$1 domain=$2 dev=${3:-} word='server'
+    if [[ $servers == *' '* ]]; then word='servers'; fi
+    if [ "$dev" = 'Global' ]; then
+        CL_OUT="In the settings of the name service (/etc/systemd/resolved.conf): DNS=$servers${domain:+ and Domains=$domain}. Then type: sudo systemctl restart systemd-resolved"
+        return 0
+    fi
+    [ "${#NM_L_DEV[@]}" -gt 1 ] || dev=''
+    case $NM_HOW in
+        netplan)
+            CL_OUT="Network and firewall > Network > A${dev:+ (adapter $dev)}: type the DNS $word $servers again"
+            if [ -n "$domain" ]; then CL_OUT+=", then $domain as search domain."; else CL_OUT+=', and no other one.'; fi
+            ;;
+        nm)
+            CL_OUT="Type \"sudo nmtui\" and choose \"Edit a connection\": $servers under DNS servers"
+            if [ -n "$domain" ]; then CL_OUT+=", and $domain under Search domains."; else CL_OUT+=', and no other one.'; fi
+            CL_OUT+=' Then choose "Activate a connection" there, and switch that connection off and on again.'
+            ;;
+        *) CL_OUT="In the network settings of this computer: the DNS $word $servers${domain:+, and the search domain $domain}." ;;
+    esac
+}
+
+# ---- reading -----------------------------------------------------------------------------
+
+cl_names_read_own() {
+    # The name of this computer -> NM_OWN, NM_OWNFULL (the full name; '' when it has no domain). Needs NM_DOMAIN
+    local addr kind canon
+    NM_OWN=''; NM_OWNFULL=''
+    if cl_read -t 2 hostname && cl_names_is_name "$CL_OUT"; then NM_OWN=${CL_OUT%.}; else return 0; fi
+    if [[ $NM_OWN == *.* ]]; then NM_OWNFULL=$NM_OWN; NM_OWN=${NM_OWN%%.*}
+    else
+        # "127.0.1.1 vm1.lab.local vm1" in the hosts file names the domain too
+        if cl_read -t 2 getent -s files ahosts "$NM_OWN"; then
+            read -r addr kind canon <<<"$CL_OUT"
+            if cl_names_is_name "$canon" && [[ ${canon,,} == "${NM_OWN,,}".* && ${canon,,} != *.localdomain ]]; then NM_OWNFULL=${canon%.}; fi
+        fi
+        if [ -z "$NM_OWNFULL" ] && [ -n "$NM_DOMAIN" ]; then NM_OWNFULL="$NM_OWN.$NM_DOMAIN"; fi
+    fi
+    case ${NM_OWNFULL,,} in *.localdomain) NM_OWNFULL='' ;; esac
+    return 0
+}
+
+cl_names_add() {
+    # cl_names_add TEXT LINK - one DNS server, cleaned (10.0.0.1:53, 1.1.1.1#name) by the Connection test's function. The same
+    # server can belong to two adapters: it is kept for both
+    local i
+    local -a T_DNS=()
+    cl_nettest_add_dns "$1"
+    [ "${#T_DNS[@]}" -eq 1 ] && [ "${#NM_S[@]}" -lt 8 ] || return 0
+    for i in "${!NM_S[@]}"; do if [ "${NM_S[i]} ${NM_S_LINK[i]}" = "${T_DNS[0]} $2" ]; then return 0; fi; done
+    NM_S+=("${T_DNS[0]}"); NM_S_LINK+=("$2")
+}
+
+cl_names_read_servers() {
+    # The DNS servers of this computer, by adapter, the domain for short names, and who asks them.
+    local line key value rest word dev i=-1 stub=0 search='' domains='' status=''
+    local -a words=() plain=()
+    NM_S=(); NM_S_LINK=(); NM_L_DEV=(); NM_L_DOM=(); NM_L_DEF=(); NM_L_CUR=()
+    NM_RESOLVED=0; NM_UNREAD=0; NM_DOMAIN=''; NM_LOCALDOMAIN=0
+    if [ -r "$NM_RESOLV" ]; then
+        while read -r key value rest || [ -n "$key" ]; do
+            case $key in
+                nameserver) case $value in 127.0.0.53 | 127.0.0.54) stub=1 ;; *) plain+=("$value") ;; esac ;;
+                search | domain) search="$value $rest" ;;
+            esac
+        done 2>/dev/null <"$NM_RESOLV"
+    else NM_UNREAD=1; fi
+    NM_NSS=$(grep -m 1 '^hosts:' "$NM_NSSWITCH" 2>/dev/null)
+    case " $NM_NSS " in *' resolve '*) stub=1 ;; esac
+    if [ "$stub" = 1 ]; then
+        if cl_read -t 3 resolvectl dns; then
+            NM_RESOLVED=1
+            line=$CL_OUT
+            if cl_read -t 3 resolvectl domain; then domains=$CL_OUT; fi
+            if cl_read -t 3 resolvectl status; then status=$CL_OUT; fi
+            while IFS= read -r line; do
+                case $line in 'Global:'*) dev='Global' ;; 'Link '*'('*'):'*) dev=${line#*\(}; dev=${dev%%\)*} ;; *) continue ;; esac
+                read -ra words <<<"${line#*:}"
+                [ "${#words[@]}" -gt 0 ] || continue
+                i=${#NM_L_DEV[@]}
+                NM_L_DEV+=("$dev"); NM_L_DOM+=(''); NM_L_CUR+=('')
+                if [ "$dev" = 'Global' ]; then NM_L_DEF+=(1); else NM_L_DEF+=(0); fi
+                for word in "${words[@]}"; do cl_names_add "$word" "$i"; done
+            done <<<"$line"
+            for i in "${!NM_L_DEV[@]}"; do
+                dev=${NM_L_DEV[i]}
+                line=$(printf '%s\n' "$domains" | grep -F -m 1 -e "($dev):" -e "$dev:" 2>/dev/null)
+                NM_L_DOM[i]=${line#*:}
+                search+=" ${line#*:}"
+            done
+            # the block of each adapter in "status": the server in use (not there right after a start), the default route
+            i=-1
+            while IFS= read -r line; do
+                case $line in
+                    Global | 'Link '*'('*')')
+                        dev=${line#*\(}; dev=${dev%\)}; i=-1
+                        for word in "${!NM_L_DEV[@]}"; do if [ "${NM_L_DEV[word]}" = "$dev" ]; then i=$word; fi; done
+                        ;;
+                    *'Current DNS Server: '*) if [ "$i" -ge 0 ]; then line=${line##*Server: }; NM_L_CUR[i]=${line%%#*}; fi ;;
+                    *'+DefaultRoute'*) if [ "$i" -ge 0 ]; then NM_L_DEF[i]=1; fi ;;
+                esac
+            done <<<"$status"
+        else NM_UNREAD=1; fi
+    else
+        NM_L_DEV=('all'); NM_L_DOM=(''); NM_L_DEF=(1); NM_L_CUR=('')
+        # the programs use the first three lines at most
+        for word in ${plain[@]+"${plain[@]:0:3}"}; do
+            case $word in 127.* | ::1) NM_S+=("$word"); NM_S_LINK+=(0) ;; *) cl_names_add "$word" 0 ;; esac
+        done
+    fi
+    for word in $search; do
+        case $word in '~'* | . | '') continue ;; esac
+        word=${word%.}
+        cl_names_is_name "$word" || continue
+        if [ "${word,,}" = 'localdomain' ]; then NM_LOCALDOMAIN=1; continue; fi
+        if [ -z "$NM_DOMAIN" ]; then NM_DOMAIN=$word; fi
+    done
+    return 0
+}
+
+cl_names_read_got() {
+    # What the programs here get (the same way every program asks), then where it comes from
+    # -> NM_GOT, NM_GAVE, NM_CANON, NM_FROM, NM_WORDS
+    local first rest canon name
+    NM_GOT='unknown'; NM_GAVE=''; NM_CANON=''; NM_FROM=''; NM_WORDS=''
+    if [ "$NM_KIND" = 'addr' ]; then cl_read -t 10 getent hosts "$NM_ASK"; else cl_read -t 10 getent ahosts "$NM_ASK"; fi
+    case $CL_RC in 0) NM_GOT='found' ;; 2) NM_GOT='none' ;; 124 | 137) NM_GOT='slow' ;; *) return 0 ;; esac
+    while read -r first rest canon; do
+        if [ "$NM_KIND" = 'addr' ]; then
+            for name in $rest $canon; do
+                if cl_names_is_name "$name" && [[ " $NM_GAVE " != *" ${name%.} "* ]]; then NM_GAVE+="${NM_GAVE:+ }${name%.}"; fi
+            done
+            continue
+        fi
+        cl_names_is_addr "$first" || continue
+        if [ -z "$NM_CANON" ] && cl_names_is_name "$canon"; then NM_CANON=${canon%.}; fi
+        if [[ " $NM_GAVE " != *" $first "* ]]; then NM_GAVE+="${NM_GAVE:+ }$first"; fi
+    done <<<"$CL_OUT"
+    if [ "$NM_GOT" = 'found' ] && [ -z "$NM_GAVE" ]; then NM_GOT='unknown'; fi
+    if [ "$NM_GOT" = 'found' ]; then
+        NM_FROM='dns'
+        if [ "$NM_KIND" = 'addr' ]; then cl_read -t 3 getent -s files hosts "$NM_ASK"; else cl_read -t 3 getent -s files ahosts "$NM_ASK"; fi
+        if [ "$CL_RC" = 0 ]; then NM_FROM='hosts'
+        elif [[ ${NM_ASK,,} == *.local && $NM_NSS =~ mdns[46]?(_minimal)? ]] && cl_read -t 3 getent -s "${BASH_REMATCH[0]}" ahosts "$NM_ASK"; then NM_FROM='near'; fi
+    fi
+    # an ordinary question to the name service. Not after 10 silent seconds: it would only wait again
+    if [ "$NM_RESOLVED" = 1 ] && [ "$NM_GOT" != 'slow' ]; then
+        cl_names_ask 5 resolvectl query "$NM_ASK"
+        case $CL_OUT in
+            *'No appropriate name servers or networks for name found'*) NM_WORDS='noservers' ;;
+            *"' not found"* | *'does not have any RR of the requested type'*) NM_WORDS='none' ;;
+            *) if [ "$CL_RC" = 0 ]; then NM_WORDS='found'; else NM_WORDS='other'; fi ;;
+        esac
+        if [ "$NM_FROM" = 'dns' ]; then
+            case $CL_OUT in *'Data from: synthetic'*) NM_FROM='self' ;; *'via protocol mDNS'* | *'via protocol LLMNR'*) NM_FROM='near' ;; esac
+            if [ "$NM_WORDS" = 'none' ] || [ "$NM_WORDS" = 'noservers' ]; then NM_FROM='other'; fi
+        fi
+    fi
+    return 0
+}
+
+cl_names_dig_text() {
+    # cl_names_dig_text TEXT -> CL_OUT: 'STATE address address ...' from what dig printed (the states of NM_S_SAY)
+    local text=$1 line state='' gave='' owner ttl class type data re='status: ([A-Z]+)'
+    if [[ $text =~ $re ]]; then
+        case ${BASH_REMATCH[1]} in
+            NOERROR) state='nodata' ;; NXDOMAIN) state='nx' ;; SERVFAIL) state='fail' ;; REFUSED | NOTAUTH) state='refused' ;; *) state='unread' ;;
+        esac
+    elif [[ $text == *'connection refused'* ]]; then state='refused'
+    elif [[ $text == *'unreachable'* ]]; then state='noway'
+    elif [[ $text == *'timed out'* || $text == *'no servers could be reached'* || -z $text ]]; then state='silent'
+    else state='unread'; fi
+    while read -r owner ttl class type data; do
+        [[ $owner != ';'* && $class == IN ]] || continue
+        case $type in
+            A) cl_is_ipv4 "$data" || continue ;;
+            AAAA) cl_names_is_ipv6 "$data" || continue ;;
+            PTR) data=${data%.}; cl_names_is_name "$data" || continue ;;
+            *) continue ;;
+        esac
+        gave+=" $data"
+    done <<<"$text"
+    if [ "$state" = 'nodata' ] && [ -n "$gave" ]; then state='ok'; fi
+    [ "$state" = 'ok' ] || gave=''
+    CL_OUT="$state$gave"
+}
+
+cl_names_dig() {
+    # cl_names_dig SERVER - asks this one DNS server for the name (or the address) of the page -> CL_OUT like cl_names_dig_text
+    local -a cmd=(dig +time=2 +tries=1 +noall +comments +answer "@$1")
+    if [ "$NM_KIND" = 'addr' ]; then cl_names_ask 4 "${cmd[@]}" -x "$NM_ASK"; cl_names_dig_text "$CL_OUT"; return 0; fi
+    cl_names_ask 4 "${cmd[@]}" -q "$NM_FULL" -t A
+    cl_names_dig_text "$CL_OUT"
+    if [ "$CL_OUT" = 'nodata' ]; then
+        # the name is there, without an IPv4 address: perhaps it has one of the newer kind (IPv6)
+        cl_names_ask 4 "${cmd[@]}" -q "$NM_FULL" -t AAAA
+        cl_names_dig_text "$CL_OUT"
+        case $CL_OUT in ok*) ;; *) CL_OUT='nodata' ;; esac
+    fi
+}
+
+cl_names_read_each() {
+    # Every DNS server by itself, all at the same time -> NM_S_SAY, NM_S_GAVE. So the wait is about 2 seconds at most
+    local i out n state gave
+    NM_S_SAY=(); NM_S_GAVE=()
+    for i in "${!NM_S[@]}"; do NM_S_SAY+=(''); NM_S_GAVE+=(''); done
+    NM_DIG=0
+    cl_have dig || return 0
+    NM_DIG=1
+    [ "${#NM_S[@]}" -gt 0 ] && [ -n "$NM_FULL" ] || return 0
+    out=$(
+        {
+            for i in "${!NM_S[@]}"; do { cl_names_dig "${NM_S[i]}"; printf '%s %s\n' "$i" "$CL_OUT"; } & done
+            wait
+        } 2>/dev/null
+    )
+    while read -r n state gave; do
+        [[ $n =~ ^[0-9]$ ]] || continue
+        NM_S_SAY[n]=$state; NM_S_GAVE[n]=$gave
+    done <<<"$out"
+    for i in "${!NM_S[@]}"; do if [ -z "${NM_S_SAY[i]}" ]; then NM_S_SAY[i]='unread'; fi; done
+    return 0
+}
+
+cl_names_read_hosts() {
+    # The lines of the hosts file that hold the name of the page -> NM_H_. Only live lines: what stands behind a # does not count
+    local line n word hit keep names addr i who saved
+    local -a words=()
+    NM_H_NUM=(); NM_H_RAW=(); NM_H_ADDR=(); NM_H_NAMES=(); NM_H_KEEP=(); NM_H_WRONG=()
+    [ "$NM_KIND" != 'addr' ] && [ -r "$NM_HOSTS" ] || return 0
+    # grep only picks the lines out (a list that blocks advertising has 100,000 of them); it says "12:LINE"
+    while IFS= read -r line; do
+        n=${line%%:*}; line=${line#*:}
+        IFS=$' \t\r' read -ra words <<<"${line%%#*}"
+        [ "${#words[@]}" -ge 2 ] || continue
+        hit=0; keep=''; names=''; addr=${words[0]}
+        case $addr in 127.* | ::1) keep='self' ;; esac
+        for word in "${words[@]:1}"; do
+            word=${word%.}
+            names+="${names:+ }$word"
+            word=${word,,}
+            if [ "$word" = "${NM_ASK,,}" ]; then hit=1; fi
+            # systemd-resolved reads this file too, and it is asked for the full name of a short one
+            if [ "$NM_RESOLVED" = 1 ] && [ -n "$NM_FULL" ] && [ "$word" = "${NM_FULL,,}" ]; then hit=1; fi
+            case $word in localhost | localhost.* | "${NM_OWN,,}" | "${NM_OWNFULL,,}") keep='self' ;; esac
+        done
+        [ "$hit" = 1 ] || continue
+        NM_H_NUM+=("$n"); NM_H_RAW+=("$line"); NM_H_ADDR+=("$addr"); NM_H_NAMES+=("$names"); NM_H_KEEP+=("$keep"); NM_H_WRONG+=(0)
+    done < <(LC_ALL=C grep -ainF -e "$NM_ASK" -- "$NM_HOSTS" 2>/dev/null)
+    [ "${#NM_H_NUM[@]}" -gt 0 ] || return 0
+    # "synthetic" is also the word for a short name whose full name stands in this file
+    if [ "$NM_FROM" = 'self' ]; then NM_FROM='hosts'; fi
+    # a line that the page "Windows domain" wrote: it is not in the copy that this page kept before, and the record names its address
+    cl_undo_list
+    for i in "${!CL_U_DIR[@]}"; do
+        [ "${CL_U_TAG[i]}" = 'dcpin' ] || continue
+        saved="${CL_U_DIR[i]}/files/1"
+        for n in "${!NM_H_NUM[@]}"; do
+            who=${NM_H_NAMES[n]%% *}
+            [[ ${CL_U_TEXT[i]} == *" ${NM_H_ADDR[n]} for the domain controller $who" ]] || continue
+            grep -qxF -- "${NM_H_RAW[n]}" "$saved" 2>/dev/null || NM_H_KEEP[n]='pin'
+        done
+    done
+    return 0
+}
+
+cl_names_look() {
+    # Reads everything about NM_ASK ('' = the name of this computer itself) and finds the reason. Changes nothing.
+    cl_names_read_servers
+    cl_names_read_own
+    NM_HOW='other'
+    if cl_unit_active NetworkManager; then NM_HOW='nm'
+    elif cl_have netplan && cl_unit_active systemd-networkd; then NM_HOW='netplan'; fi
+    NM_KIND='name'; NM_FULL=''; NM_MDNS=0
+    if [ -z "$NM_ASK" ]; then NM_ASK=$NM_OWN; fi
+    if [ -z "$NM_ASK" ]; then NM_GOT='unknown'; NM_KIND='own'; NM_WHY='noname'; NM_F=''; return 0; fi
+    if cl_names_is_addr "$NM_ASK"; then NM_KIND='addr'; NM_FULL=$NM_ASK
+    else
+        case ${NM_ASK,,} in "${NM_OWN,,}" | "${NM_OWNFULL,,}") NM_KIND='own' ;; esac
+    fi
+    cl_names_read_got
+    if [ "$NM_KIND" = 'own' ]; then NM_FULL=$NM_OWNFULL
+    elif [ "$NM_KIND" = 'name' ]; then
+        # the domain can have been added to a name with a dot too (files01.sub -> files01.sub.lab.local)
+        if [[ ${NM_CANON,,} == "${NM_ASK,,}".* ]]; then NM_FULL=$NM_CANON
+        elif [[ $NM_ASK == *.* ]]; then NM_FULL=$NM_ASK
+        elif [ -n "$NM_DOMAIN" ]; then NM_FULL="$NM_ASK.$NM_DOMAIN"; fi
+        # Kali, Ubuntu with a desktop: a name of two parts that ends in .local is only looked for in the neighbourhood while avahi runs
+        if [ "$NM_GOT" != 'found' ] && [[ ${NM_ASK,,} =~ ^[^.]+\.local$ && $NM_NSS == *mdns*_minimal*'NOTFOUND=return'* ]] && cl_unit_active avahi-daemon; then NM_MDNS=1; fi
+    fi
+    cl_names_read_each
+    cl_names_read_hosts
+    cl_names_judge
+    cl_log INFO "names: $NM_ASK ($NM_KIND), the programs get $NM_GOT${NM_GAVE:+ $NM_GAVE}${NM_FROM:+ from $NM_FROM}, reason $NM_WHY"
+    return 0
+}
+
+# ---- the reason ----------------------------------------------------------------------------
+
+cl_names_links() {
+    # Which adapters does the name service ask for NM_FULL? Those whose domain fits best (dc01.lab.local: the one with lab.local);
+    # without such a domain the ones with the default route - but never for a name that ends in .local -> NM_L_ASKED
+    local i n word name=${NM_FULL,,} best=0 dots
+    local -a level=()
+    NM_L_ASKED=()
+    [ "$NM_KIND" != 'addr' ] || name='arpa'
+    for i in "${!NM_L_DEV[@]}"; do
+        level[i]=0
+        if [ "${NM_L_DEF[i]}" = 1 ] && { [ "$NM_RESOLVED" = 0 ] || [[ $name != *.local ]]; }; then level[i]=1; fi
+        for word in ${NM_L_DOM[i]}; do
+            word=${word#\~}; word=${word%.}; word=${word,,}
+            if [ -z "$word" ] || [[ $name == "$word" || $name == *".$word" ]]; then
+                dots=${word//[!.]/}
+                n=2; [ -z "$word" ] || n=$((${#dots} + 3))
+                [ "$n" -le "${level[i]}" ] || level[i]=$n
+            fi
+        done
+        [ "${level[i]}" -le "$best" ] || best=${level[i]}
+    done
+    for i in "${!NM_L_DEV[@]}"; do
+        if [ "$best" -gt 0 ] && [ "${level[i]}" -eq "$best" ]; then NM_L_ASKED+=(1); else NM_L_ASKED+=(0); fi
+    done
+}
+
+cl_names_in_use() {
+    # cl_names_in_use LINK - the DNS server that is asked now on that adapter -> NM_USE (-1: none), NM_USE_SURE
+    # NM_FIRST = the first one of the adapter: the name service begins with it after a start
+    local i other=-1
+    NM_USE=-1; NM_USE_SURE=1; NM_FIRST=-1
+    for i in "${!NM_S[@]}"; do
+        [ "${NM_S_LINK[i]}" = "$1" ] || continue
+        if [ "$NM_RESOLVED" = 0 ]; then
+            # in the written order: the first one that has an answer
+            case ${NM_S_SAY[i]} in ok | nx | nodata) NM_USE=$i; return 0 ;; esac
+            continue
+        fi
+        [ "$NM_FIRST" -ge 0 ] || NM_FIRST=$i
+        if [ "${NM_S[i]}" = "${NM_L_CUR[$1]}" ]; then NM_USE=$i; return 0; fi
+        case ${NM_S_SAY[i]} in nx | nodata) [ "$other" -ge 0 ] || other=$i ;; esac
+        if [ "$i" != "$NM_FIRST" ]; then NM_USE_SURE=0; fi
+    done
+    # not said (Ubuntu names the server only after the first question): the first one, or, when nothing was found, the one that says no
+    NM_USE=$NM_FIRST
+    if [ "$NM_GOT" = 'none' ] && [ "$other" -ge 0 ]; then NM_USE=$other; fi
+}
+
+cl_names_judge() {
+    # One reason -> NM_WHY, and what F can do about it -> NM_F. The first one that fits counts, so
+    # the order below matters. Nothing is read here.
+    local i j got4 asked_know=0 wrong=0 fix=0
+    NM_WHY=''; NM_F=''; NM_KNOW=(); NM_DONT=(); NM_MUTE=(); NM_UNION=''; NM_USE=-1; NM_USE_SURE=0
+    cl_names_links
+    for i in "${!NM_S[@]}"; do
+        case ${NM_S_SAY[i]} in
+            ok) NM_KNOW+=("$i"); NM_UNION+="${NM_UNION:+ }${NM_S_GAVE[i]}"; if [ "${NM_L_ASKED[NM_S_LINK[i]]}" = 1 ]; then asked_know=1; fi ;;
+            nx | nodata) NM_DONT+=("$i") ;;
+            '') ;;
+            *) NM_MUTE+=("$i") ;;
+        esac
+    done
+    if [ "$NM_KIND" = 'own' ]; then cl_names_judge_own; return 0; fi
+    if [ "$NM_GOT" = 'unknown' ]; then NM_WHY='unknown'; return 0; fi
+    if [ "$NM_KIND" = 'addr' ]; then cl_names_judge_addr; return 0; fi
+    cl_names_ipv4_of "$NM_GAVE"; got4=$CL_OUT
+    # 1. the hosts file says something else than the DNS servers (IPv4 lines only: an IPv6 address can be written in many ways)
+    cl_names_ipv4_of "$NM_UNION"
+    for i in "${!NM_H_NUM[@]}"; do
+        if [ -n "$CL_OUT" ] && cl_is_ipv4 "${NM_H_ADDR[i]}" && ! cl_names_common "${NM_H_ADDR[i]}" "$CL_OUT"; then
+            NM_H_WRONG[i]=1; wrong=1
+            if [ -z "${NM_H_KEEP[i]}" ]; then fix=1; fi
+        fi
+    done
+    if [ "$wrong" = 1 ]; then NM_WHY='hosts'; if [ "$fix" = 1 ]; then NM_F='hosts'; fi; return 0; fi
+    if [ "$NM_GOT" = 'found' ]; then cl_names_judge_found "$got4"; return 0; fi
+    # 2. nobody was asked (the same words come for a short name without a domain, so the name has to end in .local)
+    if [ "$NM_RESOLVED" = 1 ] && [ "${#NM_S[@]}" -gt 0 ] && [[ ${NM_FULL,,} == *.local ]] &&
+        { [ "$NM_WORDS" = 'noservers' ] || [[ "${NM_L_ASKED[*]}" != *1* ]]; }; then
+        NM_WHY='local'
+        if [ "${#NM_KNOW[@]}" -eq 0 ] && [ "${#NM_DONT[@]}" -gt 0 ] && [ "${#NM_MUTE[@]}" -eq 0 ]; then NM_WHY='nobody'; fi
+        return 0
+    fi
+    if [ "$NM_MDNS" = 1 ] && { [ "${#NM_KNOW[@]}" -gt 0 ] || [ "$NM_DIG" = 0 ]; }; then NM_WHY='mdns'; return 0; fi
+    if [ "${#NM_KNOW[@]}" -gt 0 ]; then
+        if [ "$asked_know" = 0 ]; then NM_WHY='route'; return 0; fi
+        for i in "${!NM_L_DEV[@]}"; do
+            [ "${NM_L_ASKED[i]}" = 1 ] || continue
+            cl_names_in_use "$i"
+            [ "$NM_USE" -ge 0 ] || continue
+            case ${NM_S_SAY[NM_USE]} in
+                ok)
+                    # 3. the server in use knows it, and still the programs are told no
+                    if [ "$NM_GOT" = 'slow' ]; then break; fi
+                    # only when the name service itself says no: a remembered no has these words
+                    if [ "$NM_RESOLVED" = 1 ] && [ "$NM_WORDS" = 'none' ]; then NM_WHY='oldno'; NM_F='restart'; else NM_WHY='odd'; fi
+                    return 0
+                    ;;
+                nx | nodata)
+                    # 4. the DNS servers disagree - when it is another server of the same adapter that knows it
+                    for j in "${NM_KNOW[@]}"; do
+                        [ "${NM_S_LINK[j]}" = "$i" ] || continue
+                        NM_WHY='wrongdns'
+                        if [ "$NM_RESOLVED" = 1 ] && [ "${NM_S_SAY[NM_FIRST]}" = 'ok' ]; then NM_F='restart'; fi
+                        return 0
+                    done
+                    ;;
+            esac
+        done
+    fi
+    if [ "${#NM_MUTE[@]}" -gt 0 ]; then NM_WHY='silent'
+    elif [ "${#NM_KNOW[@]}" -gt 0 ]; then NM_WHY='odd'
+    elif [ "${#NM_DONT[@]}" -gt 0 ]; then NM_WHY='nobody'
+    elif [ "$NM_UNREAD" = 1 ]; then NM_WHY='unread'
+    elif [ -z "$NM_FULL" ]; then NM_WHY='short'
+    elif [ "${#NM_S[@]}" -eq 0 ]; then NM_WHY='nodns'
+    elif [ "$NM_DIG" = 0 ]; then NM_WHY='nodig'
+    else NM_WHY='odd'; fi
+    return 0
+}
+
+cl_names_judge_found() {
+    # cl_names_judge_found 'IPV4 ADDRESSES' - the programs get an address: is it the right one, and will it stay so?
+    local got4=$1 i j union4
+    cl_names_ipv4_of "$NM_UNION"; union4=$CL_OUT
+    if [ "$NM_FROM" = 'near' ]; then NM_WHY='near'; return 0; fi
+    if [ "${#NM_KNOW[@]}" -eq 0 ]; then
+        if [ "$NM_FROM" = 'hosts' ]; then NM_WHY='hostsonly'
+        elif [ "$NM_FROM" = 'self' ]; then NM_WHY='self'
+        elif [ "${#NM_DONT[@]}" -gt 0 ] && [ "${#NM_MUTE[@]}" -eq 0 ]; then
+            if [ "$NM_RESOLVED" = 1 ] && [ "$NM_WORDS" = 'found' ]; then NM_WHY='old'; NM_F='restart'; else NM_WHY='differ'; fi
+        elif [ "${#NM_MUTE[@]}" -gt 0 ]; then NM_WHY='mutefound'
+        else NM_WHY='foundonly'; fi
+        return 0
+    fi
+    if [ -n "$got4" ] && [ -n "$union4" ] && ! cl_names_common "$got4" "$union4"; then
+        if cl_names_public_only "$got4" && cl_names_public_only "$union4"; then NM_WHY='big'; return 0; fi
+        if [ "$NM_RESOLVED" = 1 ] && [ "$NM_WORDS" = 'found' ]; then NM_WHY='old'; NM_F='restart'; else NM_WHY='differ'; fi
+        return 0
+    fi
+    # an IPv6 address on one side only: the two cannot be compared
+    if ! cl_names_common "$NM_GAVE" "$NM_UNION"; then NM_WHY='mixed'; return 0; fi
+    # the servers of one adapter must agree: one that does not know the name, or that knows another address
+    for i in "${NM_KNOW[@]}"; do
+        [ "${NM_L_ASKED[NM_S_LINK[i]]}" = 1 ] || continue
+        for j in ${NM_DONT[@]+"${NM_DONT[@]}"}; do
+            if [ "${NM_S_LINK[i]}" = "${NM_S_LINK[j]}" ]; then NM_WHY='shaky'; NM_USE=$j; return 0; fi
+        done
+        for j in "${NM_KNOW[@]}"; do
+            if [ "${NM_S_LINK[i]}" = "${NM_S_LINK[j]}" ] && ! cl_names_common "${NM_S_GAVE[i]}" "${NM_S_GAVE[j]}" && ! cl_names_public_only "${NM_S_GAVE[i]} ${NM_S_GAVE[j]}"; then
+                NM_WHY='two'; return 0
+            fi
+        done
+    done
+    if [ "${#NM_MUTE[@]}" -gt 0 ]; then NM_WHY='mutefound'; else NM_WHY='found'; fi
+}
+
+cl_names_judge_own() {
+    # This computer itself: which of its DNS servers know it, with an address that it really has?
+    local i j
+    NM_MINE=''
+    if cl_read -t 3 ip -o -4 addr show scope global; then NM_MINE=$(awk '$3 == "inet" && $2 !~ /^(lo|docker|br-|veth|virbr)/ {sub(/\/.*/, "", $4); printf "%s%s", (n++ ? " " : ""), $4}' <<<"$CL_OUT"); fi
+    if [ -z "$NM_FULL" ]; then NM_WHY='owndomain'
+    elif [ "$NM_UNREAD" = 1 ]; then NM_WHY='unread'
+    elif [ "${#NM_S[@]}" -eq 0 ]; then NM_WHY='ownnodns'
+    elif [ "$NM_DIG" = 0 ]; then NM_WHY='ownnodig'
+    else
+        for i in ${NM_KNOW[@]+"${NM_KNOW[@]}"}; do
+            cl_names_ipv4_of "${NM_S_GAVE[i]}"
+            if [ -n "$NM_MINE" ] && [ -n "$CL_OUT" ] && ! cl_names_common "$CL_OUT" "$NM_MINE"; then NM_WHY='ownwrong'; NM_USE=$i; return 0; fi
+        done
+        if [ "${#NM_KNOW[@]}" -gt 0 ]; then
+            # DNS servers at another adapter may know other names: only those beside a server that knows it count
+            NM_WHY='own'
+            for i in "${NM_KNOW[@]}"; do
+                for j in ${NM_DONT[@]+"${NM_DONT[@]}"} ${NM_MUTE[@]+"${NM_MUTE[@]}"}; do if [ "${NM_S_LINK[i]}" = "${NM_S_LINK[j]}" ]; then NM_WHY='ownsome'; fi; done
+            done
+        elif [ "${#NM_DONT[@]}" -gt 0 ]; then NM_WHY='ownnone'
+        else NM_WHY='ownsilent'; fi
+    fi
+}
+
+cl_names_judge_addr() {
+    if [ "$NM_GOT" = 'found' ]; then NM_WHY='addr'
+    elif [ "${#NM_KNOW[@]}" -gt 0 ]; then NM_WHY='addrsome'
+    elif [ "$NM_UNREAD" = 1 ]; then NM_WHY='unread'
+    elif [ "${#NM_S[@]}" -eq 0 ]; then NM_WHY='nodns'
+    elif [ "${#NM_MUTE[@]}" -gt 0 ]; then NM_WHY='silent'
+    elif [ "$NM_GOT" = 'slow' ]; then NM_WHY='odd'
+    else NM_WHY='addrnone'; fi
+}
+
+# ---- the page --------------------------------------------------------------------------------
+
+cl_names_words() {
+    # The verdict as text: the first line of the page, then what it means and which key or which value repairs it
+    local n=$NM_ASK text get gave know='' knows='' say='' good='' dont='' donts='' mute='' dev='' bad='' sys='this computer' lost='is not found here' lack='know the name' domain i link=0
+    cl_names_short_list "$NM_GAVE"; get=$CL_OUT
+    cl_names_short_list "$NM_UNION"; gave=$CL_OUT
+    if [ "${#NM_KNOW[@]}" -gt 0 ]; then
+        cl_names_those "${NM_KNOW[@]}"; know=$CL_OUT; knows="$know knows"; say='says'
+        if [[ $know == *' and '* ]]; then knows="$know know"; say='say'; fi
+        # what has to be typed belongs to one adapter
+        link=${NM_S_LINK[NM_KNOW[0]]}; dev=${NM_L_DEV[link]}
+        cl_names_good "$link"; good=$CL_OUT
+    fi
+    if [ "${#NM_DONT[@]}" -gt 0 ]; then
+        cl_names_those "${NM_DONT[@]}"; dont=$CL_OUT; donts="$dont does not"
+        if [[ $dont == *' and '* ]]; then donts="$dont do not"; fi
+        # an answer "that name has no address" is not the same as "no such name"
+        for i in "${NM_DONT[@]}"; do if [ "${NM_S_SAY[i]}" = 'nodata' ]; then lack='have an address for it'; fi; done
+    fi
+    if [ "${#NM_MUTE[@]}" -gt 0 ]; then
+        cl_names_those "${NM_MUTE[@]}"; mute="$CL_OUT gave no usable answer"     # (more than one: the table says why)
+        if [[ $mute != *' and '* ]]; then mute=$CL_OUT; cl_names_says "${NM_S_SAY[NM_MUTE[0]]}" ''; mute+=" $CL_OUT"; fi
+    fi
+    if [ "$CL_ID" = 'ubuntu' ]; then sys='Ubuntu'; fi
+    if [ "$NM_KIND" = 'addr' ]; then lost='has no name here'; fi
+    if [ "$NM_GOT" = 'slow' ]; then lost='got no answer within 10 seconds'; fi
+    cl_names_domain_of "${NM_FULL:-$n}"; domain=$CL_OUT
+    case $NM_WHY in
+        found)
+            if [ "$NM_FROM" = 'hosts' ]; then cl_line OK "$n is found here: $get. A line in the hosts file says so, and $know $say the same."
+            elif [ "$say" = 'say' ]; then cl_line OK "$n is found here: $get. ${know^} say the same."
+            else cl_line OK "$n is found here: $get, and $know says the same."; fi
+            ;;
+        big)
+            cl_line OK "$n is found here: $get."
+            cl_line INFO "The DNS servers say other addresses ($gave). For a name of the internet that is normal: big sites answer with other addresses each time."
+            ;;
+        self) cl_line OK "$n is found here: $get. The name service of this computer makes this name up by itself, no DNS server is needed for it." ;;
+        near) cl_line OK "$n is found here: $get. The device with this name answered by itself in the network nearby (mDNS): no DNS server is needed for it." ;;
+        mixed)
+            text=''; [ "$NM_FROM" != 'hosts' ] || text=', because a line in the hosts file says so'
+            cl_line INFO "$n is found here: $get$text. ${know^} $say $gave. One of these is an address of the newer kind (IPv6) and the other one is not, so whether both are the same computer cannot be said."
+            ;;
+        foundonly)
+            cl_line OK "$n is found here: $get."
+            [ "$NM_DIG" = 0 ] || cl_line INFO 'No DNS server of this computer could be asked by itself, so nothing can be said about them.'
+            ;;
+        hostsonly)
+            if [ -n "$dont" ] && [ -z "$mute" ]; then cl_line INFO "$n is found here only because of a line in the hosts file: $get. No DNS server of this computer knows the name, so other computers do not get it from them."
+            else cl_line INFO "$n is found here: $get. That comes from a line in the hosts file. Whether it is still right cannot be said: no DNS server confirmed it."; fi
+            ;;
+        hosts)
+            for i in "${!NM_H_NUM[@]}"; do if [ "${NM_H_WRONG[i]}" = 1 ]; then bad=${NM_H_ADDR[i]}; [ -n "${NM_H_KEEP[i]}" ] || break; fi; done
+            cl_line FAIL "$n leads to $bad here, because a line in the hosts file says so. ${know^} $say $gave."
+            cl_line '' "The hosts file ($NM_HOSTS) is this computer's own list of names. It counts before every DNS server, so an old line there hides the right address.${NM_F:+ F switches the old line off.}"
+            ;;
+        local)
+            if [ -n "$know" ]; then cl_line FAIL "$n is not found here, although $knows it: $sys does not ask DNS servers for names that end in .local."
+            else
+                cl_line FAIL "$n is not found here: $sys does not ask DNS servers for names that end in .local."
+                if [ -n "$mute" ]; then cl_line WARN "Whether a DNS server knows the name is open: $mute."; fi
+                cl_names_addrs "${!NM_S[@]}"; good=$CL_OUT
+            fi
+            cl_names_where "$good" "$domain" "$dev"
+            cl_line '' "$CL_OUT"
+            cl_line INFO "With its domain as search domain, $sys asks the DNS server for all names in $domain."
+            ;;
+        route)
+            cl_line FAIL "$n is not found here, although $knows it: $sys does not ask that DNS server for this name. It belongs to the adapter $dev, which is not the one for names in $domain."
+            cl_names_where "$good" "$domain" "$dev"
+            cl_line '' "$CL_OUT"
+            ;;
+        mdns)
+            cl_line FAIL "$n is not found here${know:+, although $knows it}: this computer does not ask DNS servers for names of two parts that end in .local while the program avahi is running."
+            cl_line '' "avahi looks for devices nearby. Longer names like dc01.$n are not concerned, so use one of those. Or stop avahi until the next start of the computer: sudo systemctl stop avahi-daemon.socket avahi-daemon.service"
+            ;;
+        old)
+            if [ -n "$know" ]; then cl_line FAIL "$n leads to an old address here: this computer still remembers $get, but $know $say $gave."
+            else cl_line WARN "$n still leads to $get here, but $donts $lack any more: this computer remembers an old answer."; fi
+            cl_line '' 'F starts the name service again: it forgets the old answers and asks anew. Without F the old answer is forgotten too, but only when its time is up.'
+            ;;
+        oldno)
+            cl_line FAIL "$n is not found here, although $knows it: most likely this computer still remembers an earlier answer \"no such name\"."
+            cl_line '' 'F starts the name service again: it forgets the old answers and asks anew.'
+            ;;
+        wrongdns)
+            for i in "${NM_DONT[@]}"; do if [ "${NM_S_LINK[i]}" = "${NM_S_LINK[NM_USE]}" ]; then bad+="${bad:+ and }${NM_S[i]}"; fi; done
+            if [ "$NM_RESOLVED" = 1 ]; then
+                domain=''; [ "$NM_USE_SURE" = 1 ] || domain='most likely '
+                cl_line FAIL "$n is not found here, although $knows it: this computer ${domain}asks ${NM_S[NM_USE]} at the moment, and that DNS server does not $lack."
+                cl_line '' "$sys stays with one DNS server until that one fails. It does not ask the next one when the answer is \"no such name\"."
+                if [ -n "$NM_F" ]; then cl_line '' 'F helps for now: it starts the name service again, which then begins with the first DNS server.'; fi
+            else
+                cl_line FAIL "$n is not found here, although $knows it: this computer asks its DNS servers in the written order, and ${NM_S[NM_USE]}, the first one that answers, does not $lack."
+            fi
+            cl_names_take_out "$bad" "${NM_S_LINK[NM_USE]}"
+            ;;
+        nobody)
+            text='knows it'; [ "$lack" = 'know the name' ] || text='has an address for it'
+            cl_line FAIL "$n is not found: no DNS server of this computer $text. Asked: ${dont#the }."
+            cl_line '' 'Check the spelling. If the name is right, it has to be entered on a DNS server: in a Windows domain that is the domain controller. Or this computer asks the wrong DNS server: Network and firewall > Network shows which one it has.'
+            if [ "$NM_WORDS" = 'noservers' ]; then
+                cl_line INFO "One more thing: $sys does not ask DNS servers for names that end in .local, unless their domain is typed as search domain. So once the DNS server knows the name, $domain is needed there too."
+            fi
+            ;;
+        silent)
+            cl_line FAIL "$n $lost, and $mute."
+            [ -z "$dont" ] || cl_line '' "${donts^} $lack."
+            [ -z "$know" ] || cl_line '' "${knows^} it, but this computer first waits for the one without an answer."
+            if [ -z "$know$dont" ] && [[ ${NM_FULL,,} != *.local ]]; then cl_line '' 'A DNS server that waits for an answer from the internet itself (a lab without internet) looks the same from here.'; fi
+            cl_line '' 'Network and firewall > Connection test shows whether this computer reaches its DNS servers at all.'
+            cl_names_take_out '' "$link"
+            ;;
+        mutefound)
+            cl_line WARN "$n is found here ($get), but $mute."
+            i=${NM_MUTE[0]}
+            if [ "$NM_RESOLVED" = 0 ] && [ "${NM_S_SAY[i]}" = 'silent' ] && [ "${#NM_KNOW[@]}" -gt 0 ] && [ "$i" -lt "${NM_KNOW[0]}" ]; then
+                cl_line '' 'This computer asks its DNS servers in the written order each time, and waits 5 seconds for one that does not answer. So every look-up here is slow.'
+            fi
+            cl_line '' 'Network and firewall > Connection test shows whether this computer reaches that DNS server.'
+            cl_names_take_out '' "$link"
+            ;;
+        shaky)
+            cl_line WARN "$n is found here now ($get), but it can come and go: ${NM_S[NM_USE]} is a DNS server of this computer too, and it does not $lack."
+            if [ "$NM_RESOLVED" = 1 ]; then cl_line '' "$sys stays with one DNS server until that one fails. When it changes to ${NM_S[NM_USE]}, the name is gone."
+            else cl_line '' "This computer asks its DNS servers in the written order. When ${NM_S[NM_USE]} has to answer, the name is gone."; fi
+            cl_names_take_out "${NM_S[NM_USE]}" "${NM_S_LINK[NM_USE]}"
+            ;;
+        two)
+            cl_line WARN "$n is found here ($get), but the DNS servers of this computer say different addresses."
+            cl_line '' 'One of them may have an old entry. All DNS servers of a computer must know the same names and addresses: correct the entry there, or take that DNS server out.'
+            ;;
+        differ)
+            if [ -n "$know" ]; then cl_line WARN "$n leads to $get here, but $know $say $gave."
+            else cl_line WARN "$n leads to $get here, but $donts $lack."; fi
+            cl_line '' 'Perhaps the entry was changed a moment ago: R asks again.'
+            ;;
+        short)
+            if [ "$NM_LOCALDOMAIN" = 1 ]; then bad=' ("localdomain" is no real one)'; fi
+            cl_line FAIL "$n is a short name, and this computer has no domain that it could add to it$bad. DNS servers know full names, like $n.lab.example.com."
+            cl_line '' 'N asks for the full name. Short names work when the domain of the network is typed as search domain:'
+            cl_names_addrs ${NM_S[@]+"${!NM_S[@]}"}
+            if [ -n "$CL_OUT" ]; then cl_names_where "$CL_OUT" 'that domain'; cl_line '' "$CL_OUT"
+            else cl_line WARN 'And no DNS server is set on this computer: Network and firewall > Network.'; fi
+            ;;
+        nodns)
+            cl_line FAIL "$n $lost: this computer has no DNS server, so it only knows the names in its own hosts file."
+            if [ "$NM_HOW" = 'nm' ]; then bad='Type "sudo nmtui" and choose "Edit a connection" to set one.'; else bad='Network and firewall > Network > A sets one.'; fi
+            cl_line '' "$bad In a Windows domain it is the address of the domain controller."
+            ;;
+        nodig)
+            if [ "$NM_GOT" = 'slow' ]; then cl_line FAIL "$n $lost. Most likely a DNS server of this computer does not answer: see Network and firewall > Connection test."
+            else cl_line FAIL "$n is not found here. The hosts file does not have it, and the look-up over the DNS servers gave no address."; fi
+            ;;
+        unread)
+            if [ "$NM_GOT" != 'none' ] && [ "$NM_GOT" != 'slow' ]; then cl_line '??' 'The DNS servers of this computer could not be read, so they could not be asked.'
+            else cl_line '??' "$n $lost, and the DNS servers of this computer could not be read. The name service (systemd-resolved) may be stopped. This starts it: sudo systemctl restart systemd-resolved"; fi
+            ;;
+        unknown) cl_line '??' "What the programs here get for $n could not be read on this system (the command getent is missing or failed). Below is what the DNS servers say." ;;
+        addr)
+            if [ -n "$know" ] && ! cl_names_common "$NM_GAVE" "$NM_UNION"; then
+                cl_line WARN "The programs here get the name $get for $n, but $know $say $gave."
+                [ "$NM_FROM" != 'hosts' ] || cl_line '' "It comes from a line in the hosts file. To change it by hand: sudo nano $NM_HOSTS"
+            else cl_line OK "$n belongs to the name $get."; fi
+            ;;
+        addrsome) cl_line WARN "The programs here get no name for $n, although $know $say: $gave." ;;
+        addrnone) cl_line INFO "No name is known here for the address $n. That is normal in many networks: a DNS server keeps a second list for addresses, and often nobody fills it. Finding a computer by its name works without it." ;;
+        noname) cl_line '??' 'The name of this computer could not be read. N looks for another name.' ;;
+        own*) cl_names_words_own "$knows" "$dont" "$donts" "$mute" ;;
+        *) cl_line WARN "$n $lost${know:+, although $knows it}. The reason could not be named. R asks again: the entry may be new." ;;
+    esac
+    if [ "$NM_DIG" = 0 ] && [ -n "$NM_FULL" ] && [ "${#NM_S[@]}" -gt 0 ]; then
+        cl_line INFO 'The DNS servers could not be asked one by one: the small program for that (dig) is not installed. D installs it.'
+    fi
+}
+
+cl_names_take_out() {
+    # cl_names_take_out 'SERVER (and SERVER)' LINK - the lasting repair when the DNS servers of one adapter disagree ('' = when one of
+    # them does not answer: only when another one of the same adapter knows the name)
+    local i near=0
+    if [ -n "$1" ]; then cl_line '' "The lasting repair: all DNS servers of a computer must know the same names. Take $1 out."
+    else
+        for i in "${NM_MUTE[@]}"; do if [ "${NM_S_LINK[i]}" = "$2" ]; then near=1; fi; done
+        [ "$near" = 1 ] && [ "${#NM_KNOW[@]}" -gt 0 ] || return 0
+        cl_line '' 'If the DNS server without an answer is gone for good, take it out.'
+    fi
+    cl_names_good "$2"
+    cl_names_where "$CL_OUT" '' "${NM_L_DEV[$2]}"
+    cl_line '' "$CL_OUT"
+}
+
+cl_names_good() {
+    # cl_names_good LINK -> CL_OUT: the DNS servers of that adapter that know the name
+    local i
+    local -a list=()
+    for i in "${NM_KNOW[@]}"; do if [ "${NM_S_LINK[i]}" = "$1" ]; then list+=("$i"); fi; done
+    cl_names_addrs ${list[@]+"${list[@]}"}
+}
+
+cl_names_words_own() {
+    # cl_names_words_own KNOWS DONT DONTS MUTE - the verdict about this computer's own name
+    local knows=$1 dont=$2 donts=$3 mute=$4 zone=${NM_FULL#*.} addr='' i want
+    case $NM_WHY in
+        own) cl_line OK "${knows^} this computer: $NM_FULL is ${NM_S_GAVE[NM_KNOW[0]]%% *}." ;;
+        ownsome)
+            cl_line WARN "${knows^} this computer as $NM_FULL, but ${donts:-$mute}."
+            [ -z "$dont" ] || cl_line '' 'All DNS servers of a computer must know the same names.'
+            ;;
+        ownwrong) cl_line WARN "The DNS server ${NM_S[NM_USE]} knows $NM_FULL, but with an address that this computer does not have: ${NM_S_GAVE[NM_USE]%% *}. This computer has ${NM_MINE// /, }. An old entry has to be taken out there." ;;
+        ownnone)
+            cl_line WARN "No DNS server of this computer knows $NM_FULL (asked: ${dont#the }). Computers that ask there do not find this one by its name, only by its address."
+            [ -z "$mute" ] || cl_line WARN "Not sure about all of them: $mute."
+            ;;
+        ownsilent) cl_line WARN "Whether the DNS servers know this computer ($NM_FULL) could not be seen: $mute." ;;
+        ownnodns) cl_line INFO "This computer is called $NM_FULL. It has no DNS server, so there is nobody to ask whether others can find it by that name." ;;
+        ownnodig) cl_line INFO "This computer is called $NM_FULL." ;;
+        *) cl_line INFO "This computer is called $NM_ASK. It has no domain, so there is no full name (like $NM_OWN.lab.example.com) that a DNS server could be asked for. Others reach it by its address${NM_MINE:+: ${NM_MINE// /, }}." ;;
+    esac
+    case $NM_WHY in
+        ownnone | ownwrong)
+            # the address on the way to the DNS server that is asked for names of this domain; when none is, to the first one
+            for want in 1 0; do
+                for i in "${!NM_S[@]}"; do
+                    if [ -z "$addr" ] && [ "${NM_L_ASKED[NM_S_LINK[i]]}" = "$want" ] && cl_is_ipv4 "${NM_S[i]}"; then cl_nettest_route "${NM_S[i]}"; if cl_is_ipv4 "$T_SRC"; then addr=$T_SRC; fi; fi
+                done
+            done
+            [ -n "$addr" ] || addr=${NM_MINE%% *}
+            if [ -n "$addr" ]; then
+                cl_line '' 'In a Windows domain, this command (one line) makes the entry. It is run on the domain controller, in PowerShell, by an administrator of the domain:'
+                cl_line '' "Add-DnsServerResourceRecordA -ZoneName $zone -Name $NM_OWN -IPv4Address $addr"
+            fi
+            ;;
+    esac
+    if [ "$NM_GOT" = 'none' ]; then cl_line WARN "The programs here do not find this computer's own name. sudo and others then wait or complain. The missing line in $NM_HOSTS is: 127.0.1.1 ${NM_OWNFULL:+$NM_OWNFULL }$NM_OWN"; fi
+    return 0
+}
+
+cl_names_page() {
+    local i text label shown=' ' more=0
+    cl_page_begin 'A name is not found'
+    cl_names_words
+    [ -n "$NM_ASK" ] || return 0
+    cl_head "Who says what about $NM_ASK"
+    case $NM_GOT in
+        found)
+            cl_names_short_list "$NM_GAVE"; text="get $CL_OUT"
+            case $NM_FROM in
+                hosts) text+=' (from the hosts file)' ;;
+                self) text+=' (made by the name service here)' ;;
+                near) text+=' (the device answered itself)' ;;
+                other) text+=' (from where is not known)' ;;
+                *) if [ "$NM_WHY" = 'old' ]; then text+=' (remembered from earlier)'
+                    elif [ "$NM_RESOLVED" = 1 ]; then text+=' (from a DNS server, asked now or remembered)'
+                    else text+=' (from a DNS server)'; fi ;;
+            esac
+            if [ "$NM_KIND" = 'own' ] && [[ $NM_GAVE == 127.* ]]; then text+=': this computer itself'; fi
+            ;;
+        none) if [ "$NM_KIND" = 'addr' ]; then text='get no name'; else text='get no address'; fi ;;
+        slow) text='get no answer within 10 seconds' ;;
+        *) text='could not be read' ;;
+    esac
+    cl_kv 'The programs here' "$text"
+    if [ -n "$NM_FULL" ] && [ "${NM_FULL,,}" != "${NM_ASK,,}" ] && [ "$NM_DIG" = 1 ] && [ "${#NM_S[@]}" -gt 0 ]; then cl_line '' "The DNS servers were asked for the full name, $NM_FULL:"; fi
+    for i in "${!NM_S[@]}"; do
+        # the same DNS server at two adapters: once
+        [[ $shown != *" ${NM_S[i]} "* ]] || continue
+        shown+="${NM_S[i]} "
+        cl_names_says "${NM_S_SAY[i]}" "${NM_S_GAVE[i]}"; text=$CL_OUT
+        if [ "$NM_RESOLVED" = 1 ] && [ "${#NM_S[@]}" -gt 1 ] && [ "${NM_S[i]}" = "${NM_L_CUR[NM_S_LINK[i]]}" ]; then text+=' (in use now)'; fi
+        label=${NM_S[i]}
+        if [ "${#label}" -gt 18 ]; then text="$label $text"; label='DNS server'; fi
+        cl_kv "$label" "$text"
+    done
+    if [ "${#NM_S[@]}" -eq 0 ]; then
+        if [ "$NM_UNREAD" = 1 ]; then cl_kv 'DNS servers' 'could not be read'; else cl_kv 'DNS servers' 'none is set'; fi
+    fi
+    if [ -n "$NM_P_SAY" ]; then cl_names_says "$NM_P_SAY" "$NM_P_GAVE"; cl_kv "$NM_PUBLIC" "$CL_OUT (public, not set here, asked once)"; fi
+    for i in "${!NM_H_NUM[@]}"; do
+        if [ "$NM_KIND" = 'own' ]; then continue; fi
+        if [ "$more" = 0 ]; then cl_head "In the hosts file ($NM_HOSTS)"; more=1; fi
+        if [ "$i" = 5 ]; then cl_line INFO "And $((${#NM_H_NUM[@]} - 5)) more lines with this name."; break; fi
+        cl_names_line "$i"
+        cl_line '' "$CL_OUT"
+        case ${NM_H_KEEP[i]} in
+            pin) cl_line INFO 'The toolbox itself wrote this line, on the page Windows domain, shared folder > Windows domain. F leaves it alone. When it is not wanted any more: Toolbox > Put it back.' ;;
+            self) if [ "${NM_H_WRONG[i]}" = 1 ]; then cl_line INFO "This line is about this computer itself, so F leaves it alone. To change it by hand: sudo nano $NM_HOSTS"; fi ;;
+        esac
+    done
+    if [ "$NM_F" = 'hosts' ] && cl_names_cloud; then cl_line WARN 'The program that set this VM up (cloud-init) writes the hosts file again at every start of the computer. A line that comes from there is back after a restart.'; fi
+    return 0
+}
+
+cl_names_line() {
+    # cl_names_line I -> CL_OUT 'Line 12: 10.0.0.24 files01.lab.local', without anything that could be a secret (a remark)
+    cl_hide "${NM_H_RAW[$1]}"
+    cl_clean "$CL_OUT"
+    CL_OUT="Line ${NM_H_NUM[$1]}: ${CL_OUT:0:300}"
+}
+
+cl_names_cloud() {
+    # 0 when cloud-init is told to write the whole hosts file at every start (manage_etc_hosts: true or template; "localhost" only
+    # looks after this computer's own line)
+    [ ! -e "$NM_CLOUD/cloud-init.disabled" ] || return 1
+    grep -Eiqs "^[[:space:]]*[\"']?manage_etc_hosts[\"']?[[:space:]]*:[[:space:]]*[\"']?(true|yes|on|1|template)" \
+        "$NM_CLOUD/cloud.cfg" "$NM_CLOUD"/cloud.cfg.d/*.cfg "$NM_CLOUD_DATA/cloud-config.txt" "$NM_CLOUD_DATA/user-data.txt"
+}
+
+# ---- what the keys do ------------------------------------------------------------------------------
+
+cl_names_hosts_text() {
+    # -> CL_OUT: the text of the hosts file with a # in front of the lines that are switched off, everything else as it is.
+    # 1 (CL_OUT = why not) when the file is not the one that was shown, or cannot be written back byte for byte
+    local LC_ALL=C
+    local text line out='' n=0 i size hits=0 want=0
+    CL_OUT="The file $NM_HOSTS could not be read."
+    [ -f "$NM_HOSTS" ] && size=$(stat -c %s -- "$NM_HOSTS" 2>/dev/null) || return 1
+    if [ -L "$NM_HOSTS" ]; then CL_OUT="$NM_HOSTS is only a link to another file, so the toolbox leaves it alone."; return 1; fi
+    { text=$(cat -- "$NM_HOSTS" && printf x); } 2>/dev/null || return 1
+    text=${text%x}
+    if [ "${#text}" != "$size" ]; then CL_OUT="The file $NM_HOSTS holds signs that are no text, so the toolbox leaves it alone."; return 1; fi
+    for i in "${!NM_H_NUM[@]}"; do if [ "${NM_H_WRONG[i]}${NM_H_KEEP[i]}" = 1 ]; then want=$((want + 1)); fi; done
+    while IFS= read -r line || [ -n "$line" ]; do
+        n=$((n + 1))
+        for i in "${!NM_H_NUM[@]}"; do
+            if [ "${NM_H_WRONG[i]}${NM_H_KEEP[i]}" = 1 ] && [ "${NM_H_NUM[i]}" = "$n" ] && [ "${NM_H_RAW[i]}" = "$line" ]; then line="#$line"; hits=$((hits + 1)); break; fi
+        done
+        out+="${line}"$'\n'
+    done < <(printf '%s' "$text")
+    if [ "$hits" != "$want" ] || [ "$hits" = 0 ]; then CL_OUT="Somebody changed $NM_HOSTS in the meantime. Look at the page again before you use F."; return 1; fi
+    # cl_write_file adds the line end of the last line itself
+    CL_OUT=${out%$'\n'}
+    return 0
+}
+
+cl_names_wait() {
+    # After the restart: waits until the name service has its DNS servers again, 15 seconds at most. 1 = it has not
+    local end=$((SECONDS + 15))
+    [ "$CL_DRYRUN" != 1 ] || return 0
+    while [ "$SECONDS" -lt "$end" ]; do
+        if cl_read -t 2 resolvectl dns && { [ "${#NM_S[@]}" -eq 0 ] || [[ $CL_OUT == *"${NM_S[0]}"* ]]; }; then return 0; fi
+        sleep 0.5
+    done
+    return 1
+}
+
+cl_names_fix() {
+    # F: the wrong lines of the hosts file off, the name service started again, and the look-up once more as the proof
+    local i text='' mode others word question said='' get
+    local -a plan=()
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    if [ "$NM_F" = 'hosts' ]; then
+        question='Switch the old line in the hosts file off'
+        [ "$NM_RESOLVED" = 0 ] || question+=', and start the name service again'
+        for i in "${!NM_H_NUM[@]}"; do
+            [ "${NM_H_WRONG[i]}${NM_H_KEEP[i]}" = 1 ] || continue
+            cl_names_line "$i"
+            plan+=("- A # goes in front of this line of $NM_HOSTS, so that it does not count any more:" "  $CL_OUT")
+            others=''
+            for word in ${NM_H_NAMES[i]}; do if [ "${word,,}" != "${NM_ASK,,}" ]; then others+="${others:+, }$word"; fi; done
+            if [ -n "$others" ]; then cl_hide "$others"; cl_clean "$CL_OUT"; plan+=("  The line has more names, and they are all switched off with it: ${CL_OUT:0:200}"); fi
+        done
+        plan+=('- The file as it is now is kept: U brings it back, or Toolbox > Put it back. What somebody changes in it later is lost then.')
+        if cl_names_cloud; then plan+=('- Careful: cloud-init, the program that set this VM up, writes the hosts file again at every start. A line that comes from there is back after a restart.'); fi
+    else
+        question='Start the name service again'
+    fi
+    if [ "$NM_RESOLVED" = 1 ]; then
+        plan+=('- The name service (systemd-resolved) is started again: it forgets all old answers and begins with the first DNS server.' '  For that moment no program on this computer can look up a name. That part cannot be put back.')
+    fi
+    cl_confirm "$question?" "$(printf '%s\n' "${plan[@]}")" || return 0
+    if [ "$NM_F" = 'hosts' ]; then
+        if ! cl_names_hosts_text; then cl_note FAIL 'Not changed' "$CL_OUT"; cl_names_look; return 0; fi
+        text=$CL_OUT
+        mode=$(stat -c %a -- "$NM_HOSTS" 2>/dev/null) || mode=0644
+        if ! cl_undo_begin names "Names: the old line for $NM_ASK in the hosts file switched off" || ! cl_undo_save "$NM_HOSTS"; then
+            cl_undo_drop
+            cl_note FAIL 'Not changed' 'The copy of the old file could not be saved, so nothing was changed.'
+            return 0
+        fi
+        if ! cl_write_file "$NM_HOSTS" "$mode" "$text"; then cl_undo_drop; cl_note FAIL 'Not changed' "The file $NM_HOSTS could not be written."; return 0; fi
+        cl_undo_end
+        said="The old line in $NM_HOSTS is switched off."
+    fi
+    if [ "$NM_RESOLVED" = 1 ]; then
+        cl_busy 'Starting the name service again...'
+        if ! cl_run -t 60 systemctl restart systemd-resolved; then
+            cl_hide "$CL_OUT"
+            cl_note FAIL 'The name service did not start again' "${said:+$said }The system says: ${CL_OUT:0:400}" 'Names may not be found until it runs. To try once more, type: sudo systemctl restart systemd-resolved'
+            cl_names_look
+            return 0
+        fi
+        if ! cl_names_wait; then said+="${said:+ }The name service was started again, but it did not have its DNS servers back after 15 seconds."
+        else said+="${said:+ }The name service was started again."; fi
+    fi
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    cl_busy "Looking $NM_ASK up again..."
+    cl_names_look
+    cl_names_short_list "$NM_GAVE"; get=$CL_OUT
+    text="Looked up again: $NM_ASK is $get now"
+    case $NM_WHY in
+        found | shaky | two | mutefound) if [ "${#NM_KNOW[@]}" -gt 0 ]; then text+=', and a DNS server says the same.'; else text+='.'; fi; cl_note OK 'Done' "$said" "$text" ;;
+        big) cl_note OK 'Done' "$said" "$text." ;;
+        *)
+            if [ "$NM_GOT" = 'found' ]; then text+='.'; else text="Looked up again: $NM_ASK is still not found here."; fi
+            cl_note WARN 'Done, but look again' "$said" "$text The page says what is left."
+            ;;
+    esac
+    return 0
+}
+
+cl_names_mine() {
+    # The newest record of this page that was not put back -> NM_UNDO ('' = none)
+    local i
+    NM_UNDO=''
+    cl_undo_list
+    for i in "${!CL_U_DIR[@]}"; do if [ "${CL_U_TAG[i]}" = 'names' ]; then NM_UNDO=${CL_U_DIR[i]}; return 0; fi; done
+}
+
+cl_undo_warn_names() {
+    CL_OUT='The old line in the hosts file counts again after this, before every DNS server.'
+}
+
+cl_names_back() {
+    # U: the hosts file as it was before F
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_confirm 'Bring the hosts file back as it was before the change?' "$(head -n 1 "$NM_UNDO/what.txt" 2>/dev/null)" 'The old line counts again after this, before every DNS server. What somebody changed in the hosts file since then is lost.' || return 0
+    if cl_put_back "$NM_UNDO"; then
+        if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; else cl_note OK 'Put back' "The file $NM_HOSTS is as it was before the change."; fi
+    else cl_note FAIL 'Not everything is back' "$CL_OUT" "The saved copy is still in $NM_UNDO/files."; fi
+    cl_busy "Looking $NM_ASK up again..."
+    cl_names_look
+    return 0
+}
+
+cl_names_can_public() {
+    # Can a public DNS server know this name? Not a name of this computer, not .local, and it is not one of the servers here
+    local i
+    [ "$NM_DIG" = 1 ] && [ "$NM_KIND" = 'name' ] && [ -n "$NM_FULL" ] && [[ ${NM_FULL,,} != *.local ]] || return 1
+    for i in "${!NM_S[@]}"; do if [ "${NM_S[i]}" = "$NM_PUBLIC" ]; then return 1; fi; done
+    return 0
+}
+
+cl_names_ask_public() {
+    # P: one question to a public DNS server, only after a yes
+    cl_confirm "Ask the public DNS server $NM_PUBLIC for $NM_FULL?" "$NM_PUBLIC is a DNS server of the company Cloudflare on the internet. It is not one of the DNS servers of this computer. It gets to see the name $NM_FULL. It is asked once, and nothing is changed." || return 0
+    cl_busy "Asking $NM_PUBLIC..."
+    cl_names_dig "$NM_PUBLIC"
+    read -r NM_P_SAY NM_P_GAVE <<<"$CL_OUT"
+    return 0
+}
+
+cl_names_tool() {
+    # D: installs dig
+    local size='How much that is could not be read.'
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_busy 'Looking how much has to be installed...'
+    if cl_pkg_plan "$NM_PKG"; then size="That is: $CL_OUT."; fi
+    cl_confirm "Install the package $NM_PKG?" "It brings the program dig, which asks one certain DNS server for a name. $size It comes from the package servers of this system, so this computer needs a way to them." "It stays installed. To take it away again: sudo apt remove $NM_PKG" || return 0
+    if ! cl_pkg_install 'Installing dig' "$NM_PKG"; then cl_note FAIL 'Not installed' "$CL_OUT"; return 0; fi
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    cl_busy "Looking $NM_ASK up again..."
+    cl_names_look
+    return 0
+}
+
+cl_job_names() {
+    local keys foot
+    NM_ASK=''; NM_P_SAY=''; NM_P_GAVE=''
+    cl_busy 'Looking up the name of this computer...'
+    cl_names_look
+    while :; do
+        cl_names_mine
+        keys='NR'; foot=''
+        if [ -n "$NM_F" ]; then
+            keys+='F'
+            if [ "$NM_F" = 'hosts' ]; then foot='F switch the old line off   '; else foot='F forget old answers   '; fi
+        fi
+        foot+='N another name   R ask again   '
+        if cl_names_can_public; then keys+='P'; foot+='P ask a public DNS server   '; fi
+        if [ "$NM_DIG" = 0 ] && [ -n "$NM_ASK" ]; then keys+='D'; foot+='D install dig   '; fi
+        if [ -n "$NM_UNDO" ]; then keys+='U'; foot+='U hosts file back   '; fi
+        cl_names_page
+        cl_page_show "${foot}Esc back" "$keys"
+        [[ $keys == *"$CL_KEY"* ]] || return 0
+        case $CL_KEY in
+            N)
+                cl_ask 'Name or address to look for, like dc01.lab.local or 10.0.0.25' '' cl_names_is_question 'Only a name like dc01.lab.local, or an address like 10.0.0.25.' || continue
+                cl_trim "$CL_ANSWER"
+                NM_ASK=${CL_OUT%.}; NM_P_SAY=''; NM_P_GAVE=''
+                cl_busy "Looking $NM_ASK up..."
+                cl_names_look
+                ;;
+            R) NM_P_SAY=''; NM_P_GAVE=''; cl_busy "Looking ${NM_ASK:-the name of this computer} up..."; cl_names_look ;;
+            F) cl_names_fix ;;
+            U) cl_names_back ;;
+            P) cl_names_ask_public ;;
+            D) cl_names_tool ;;
+        esac
+    done
+}
+
+# ======================================================================================
 # 50-ssh.sh - Remote sign-in (SSH): the checker with a force step. One page says whether
 # SSH is ready on this computer for the person who started the toolbox: the service, the
 # port, the firewall, the settings as they count for this person, the account, its keys.
@@ -4837,6 +9234,7 @@ S_ROOT=''
 S_DROPIN='/etc/ssh/sshd_config.d/00-cyberlab.conf'
 S_TAGS='ssh ufw sshufw sshsvc sshacct sshperm sshfwd sshfile'
 S_MARK='CYBERLAB-SIGNED-IN'
+S_ASKPASS=''
 S_SSHD=''
 S_UNIT=''
 S_SOCKET=''
@@ -6349,7 +10747,7 @@ cl_ssh_page() {
     done
 
     cl_head 'How to connect'
-    if [ "${#S_ADDRS4[@]}" -eq 0 ]; then cl_line WARN 'This computer has no network address, so nobody can reach it. See Network.'; fi
+    if [ "${#S_ADDRS4[@]}" -eq 0 ]; then cl_line WARN 'This computer has no network address, so nobody can reach it. See Network and firewall > Network.'; fi
     who=$CL_PERSON
     [ "$who" = 'root' ] && who='YOUR-ACCOUNT'
     for text in ${S_ADDRS4[@]+"${S_ADDRS4[@]}"}; do
@@ -7431,6 +11829,7 @@ cl_ssh_try() {
     if [ -z "$CL_SECRET" ]; then cl_note INFO 'Not tried' 'No password was typed.'; return 0; fi
     helper=''
     if mkdir -p -m 0700 -- "$CL_STATE_DIR" 2>/dev/null; then helper=$(mktemp "$CL_STATE_DIR/askpass.XXXXXXXX" 2>/dev/null) || helper=''; fi
+    S_ASKPASS=$helper
     if [ -z "$helper" ] || ! { printf '#!/bin/sh\nprintf "%%s\\n" "$CL_ASKPASS_VALUE"\n' >"$helper"; } 2>/dev/null || ! chmod 0700 -- "$helper" 2>/dev/null; then
         CL_SECRET=''
         [ -n "$helper" ] && rm -f -- "$helper" 2>/dev/null
@@ -8609,7 +13008,7 @@ cl_vnc_page() {
             cl_line OK "Your VNC server is running: display :${V_MY_DISP:-?}, port $V_MY_PORT. S stops it."
             if [ "$V_MY_SCOPE" != 'local' ]; then
                 cl_vnc_addresses
-                if [ -z "$CL_OUT" ]; then cl_line WARN 'This computer has no network address, so nobody can reach it. See Network.'
+                if [ -z "$CL_OUT" ]; then cl_line WARN 'This computer has no network address, so nobody can reach it. See Network and firewall > Network.'
                 else
                     while IFS= read -r addr; do
                         cl_line '' "From your PC: a VNC program (TigerVNC Viewer, RealVNC Viewer ...) to  $addr:$V_MY_PORT  with the VNC password."
@@ -9093,7 +13492,7 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
         if [ -n "$line" ]; then line="$line:$V_PORT"; else line="this computer, port $V_PORT"; fi
         asks='the VNC password'
         [ "$V_RFB_SIGN" = 'own' ] || asks='a sign-in'
-        cl_note OK 'VNC is on' "$text" "Your VNC server answers on port $V_PORT and asks for $asks. Connect a VNC program to $line." 'Whether a connection from outside arrives: W on the page. To take it all away again: U.'
+        cl_note OK 'VNC is on' "$text" "Your VNC server answers on port $V_PORT and asks for $asks. Connect a VNC program to $line." 'Whether a connection from outside arrives: W on the page. U puts this back; the installed programs stay.'
     else
         line=$(printf '%s\n' ${failed[@]+"${failed[@]}"})
         [ -n "$line" ] || line="Still open: ${V_PROBLEMS[0]:-something could not be read (the lines marked [ ?? ] on the page).}"
@@ -9366,6 +13765,854 @@ cl_job_vnc() {
 }
 
 # ======================================================================================
+# 54-screen.sh - Address on the sign-in screen: what the text screen of this computer shows
+# before anybody signs in (its name, its address, how to connect, a line of your own), and
+# the text that appears after signing in, part by part.
+#   A the address on, off, or written again   E your own line   V what it will look like
+#   T takes the help links, the news and the lines about paid support out of the second text
+#
+# Two files of the toolbox, with nothing in them but the text:
+#   /etc/issue.d/cyberlab-toolbox.issue   before signing in. agetty, the program that asks for
+#       the name, puts the values in for its own codes: \n is the name, \4 the address
+#   /etc/motd.d/cyberlab-toolbox          the own line, after signing in
+# There is no mark in them, so a file that does not read exactly like one of the toolbox's
+# own was changed by somebody else (cl_screen_parse).
+#
+# T changes three switches and copies nothing: Put it back sets the switches back and never
+# brings an old program file back over a newer one.
+# ======================================================================================
+
+# Empty in real use. The tests set it to a folder with a made-up /etc and /var.
+SC_ROOT=''
+SC_FILE='/etc/issue.d/cyberlab-toolbox.issue'
+SC_MOTD='/etc/motd.d/cyberlab-toolbox'
+SC_HELPFILE='/etc/update-motd.d/10-help-text'
+SC_NEWSFILE='/etc/default/motd-news'
+SC_PROFILE='/var/lib/update-notifier/hide-esm-in-motd'
+SC_HINTPROG='/usr/lib/update-notifier/update-motd-updates-available'
+SC_T_ADDR='Address in this network: '
+
+SC_NAME=''                  # the name of this computer
+SC_A_READ=0                 # the addresses could be read
+SC_A_DEV=(); SC_A_IP=()     # the adapters with an IPv4 address
+SC_ASKED=0                  # 1: agetty said itself what it shows for the address
+SC_SHOWN=''                 # what it shows ('' = nothing)
+SC_ADDR=''                  # the same when an adapter of this computer has it, else ''
+SC_NOW_READ=0; SC_NOW=''    # what the text screen shows at the moment
+SC_SSH='unread'             # on | off | self | part | mute | unread
+SC_PORT=''                  # its port
+SC_ISSUE='none'             # none | ours | hand | unread: the file for the screen before signing in
+SC_I_PORT=''; SC_I_LINE=''  # the port of its ssh line ('' = no such line), its own line
+SC_M='none'                 # the same for the file with the own line
+SC_LINE=''; SC_LINE_SAFE='' # the own line; the same as it may be shown and logged
+SC_STALE=''                 # why the text is out of date ('' = it is not)
+SC_GRAPHIC=0                # 1: this computer has a graphical sign-in screen
+SC_WHERE='sign-in screen'   # what the texts call the screen: then "text sign-in screen"
+SC_P_NAME=(); SC_P_ON=(); SC_P_TEXT=()     # the parts of the text after signing in
+SC_HELP=''; SC_NEWS=''; SC_PRO=''          # the three that T takes out: 1 on, 0 off, '' not here
+SC_STILL=()                 # those of them that are on, in words
+SC_SAID=''                  # after a change: what did not work; when it failed: how things stand now
+
+# ---- the text (pure) --------------------------------------------------------------------------
+
+cl_screen_is_line() {
+    # 0 when TEXT can be the own line: at most 70 characters, plain ASCII or UTF-8, no control characters
+    local LC_ALL=C
+    local text=${1:-} re
+    re=$'^([ -~]|\xc2[\xa0-\xbf]|[\xc3-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf][\x80-\xbf]|[\xf0-\xf4][\x80-\xbf][\x80-\xbf][\x80-\xbf])*$'
+    [ "${#text}" -le 280 ] || return 1
+    [[ $text =~ $re ]] || return 1
+    # characters, not bytes: the bytes that only carry on a letter do not count
+    text=${text//[$'\x80'-$'\xbf']/}
+    [ "${#text}" -le 70 ]
+}
+
+cl_screen_plain() {
+    # 0 when TEXT has only letters that every console can show
+    local LC_ALL=C
+    [[ $1 != *[!\ -~]* ]]
+}
+
+cl_screen_text() {
+    # cl_screen_text PORT LINE -> CL_OUT: the text for the screen before signing in. PORT '' = without the ssh line,
+    # LINE '' = without an own line. It ends with an empty line (cl_write_file adds the last line break)
+    local port=$1 line=$2 text one='\'
+    text='Computer: \n'$'\n'"$SC_T_ADDR"'\4'$'\n'
+    if [ -n "$port" ]; then
+        text+='To connect: ssh NAME@\4'
+        [ "$port" = 22 ] || text+=" -p $port"
+        text+='   (NAME: your account)'$'\n'
+    fi
+    # a backslash begins a code there: a real one is written twice
+    [ -n "$line" ] && text+=${line//"$one"/"$one$one"}$'\n'
+    CL_OUT=$text
+}
+
+cl_screen_parse() {
+    # cl_screen_parse TEXT - 0 when TEXT is exactly what cl_screen_text makes -> SC_I_PORT, SC_I_LINE. 1: somebody
+    # changed it
+    local text=$1 n=2 one='\'
+    local -a rows=()
+    SC_I_PORT=''; SC_I_LINE=''
+    while [[ $text == *$'\n' ]]; do text=${text%$'\n'}; done
+    mapfile -t rows <<<"$text"
+    if [[ ${rows[2]:-} =~ ^To\ connect:\ ssh\ NAME@\\4(\ -p\ ([0-9]{1,5}))?\ \ \ \( ]]; then SC_I_PORT=${BASH_REMATCH[2]:-22}; n=3; fi
+    SC_I_LINE=${rows[n]:-}
+    SC_I_LINE=${SC_I_LINE//"$one$one"/"$one"}
+    cl_screen_text "$SC_I_PORT" "$SC_I_LINE"
+    if [ "${CL_OUT%$'\n'}" = "$text" ] && cl_screen_is_line "$SC_I_LINE"; then return 0; fi
+    SC_I_PORT=''; SC_I_LINE=''
+    return 1
+}
+
+# ---- reading ----------------------------------------------------------------------------------
+
+cl_screen_show() {
+    # cl_screen_show [FILE] - lets agetty print the text it shows before the sign-in: the one that counts now, or the
+    # one in FILE. -> 0 and CL_OUT (the text without colours, secrets hidden), or 1 when it could not
+    # agetty wants a terminal as its input. "script" (from the package bsdutils) gives it one. The command in it is
+    # always the same, the name of the file goes there as a value. The # says that agetty came to its end.
+    local text
+    cl_have agetty && cl_have script || { CL_OUT=''; return 1; }
+    cl_read -t 5 env SHELL=/bin/sh "SC_F=${1:-}" script -qec \
+        'if [ -n "$SC_F" ]; then agetty --show-issue --issue-file "$SC_F"; else agetty --show-issue; fi && printf "#"' /dev/null || { CL_OUT=''; return 1; }
+    text=$(LC_ALL=C sed $'s/\x1b\\[[0-9;?]*[A-Za-z]//g; s/\\^D\x08\x08//g' <<<"$CL_OUT" | LC_ALL=C tr -d '\000-\011\013-\037\177')
+    [[ $text == *'#' ]] || { CL_OUT=''; return 1; }
+    cl_hide "${text%'#'}"
+}
+
+cl_screen_render() {
+    # cl_screen_render TEXT - the same for a TEXT that is not in place -> CL_OUT, or 1
+    local dir rc=1
+    dir=$(mktemp -d 2>/dev/null) && [ -n "$dir" ] || { CL_OUT=''; return 1; }
+    if { printf '%s\n' "$1" >"$dir/t.issue"; } 2>/dev/null; then
+        cl_screen_show "$dir/t.issue"
+        rc=$?
+    fi
+    rm -rf -- "${dir:?}"
+    [ "$rc" = 0 ] || CL_OUT=''
+    return "$rc"
+}
+
+cl_screen_fill() {
+    # cl_screen_fill TEXT -> CL_OUT: TEXT with the values in the place of the codes the toolbox knows (name, address,
+    # screen); other codes are left out. For the questions, and for V when agetty cannot be asked
+    local text=$1 out='' char
+    while [[ $text == *\\* ]]; do
+        out+=${text%%\\*}
+        text=${text#*\\}
+        char=${text:0:1}
+        text=${text:1}
+        case $char in
+            n) out+=$SC_NAME ;;
+            4) if [ "$SC_ASKED" = 1 ]; then out+=$SC_SHOWN; else out+=${SC_ADDR:-127.0.1.1}; fi ;;
+            l) out+='tty1' ;;
+            \\) out+=\\ ;;
+            *) if [[ $text == '{'*'}'* ]]; then text=${text#*\}}; fi ;;
+        esac
+    done
+    CL_OUT=$out$text
+}
+
+cl_screen_read_addr() {
+    # The name, the addresses, and which address agetty puts in for its code
+    local dev fam addr ip
+    SC_NAME=''; SC_A_READ=0; SC_A_DEV=(); SC_A_IP=(); SC_ASKED=0; SC_SHOWN=''; SC_ADDR=''
+    if cl_read -t 3 uname -n; then SC_NAME=$CL_OUT; fi
+    if cl_read -t 3 ip -o -4 addr show; then
+        SC_A_READ=1
+        while read -r _ dev fam addr _; do
+            [ "$fam" = 'inet' ] && [ "$dev" != 'lo' ] || continue
+            addr=${addr%%/*}
+            cl_is_ipv4 "$addr" || continue
+            SC_A_DEV+=("${dev%%@*}"); SC_A_IP+=("$addr")
+        done <<<"$CL_OUT"
+    fi
+    if cl_screen_render '\4'; then
+        cl_trim "$CL_OUT"
+        if [ -z "$CL_OUT" ] || cl_is_ipv4 "$CL_OUT"; then
+            SC_ASKED=1
+            SC_SHOWN=$CL_OUT
+            # without an address in use, agetty takes the one that the hosts file has for the name of this computer
+            for ip in ${SC_A_IP[@]+"${SC_A_IP[@]}"}; do [ "$ip" = "$SC_SHOWN" ] && SC_ADDR=$ip; done
+            if [ "$SC_A_READ" = 0 ] && [[ $SC_SHOWN != 127.* ]]; then SC_ADDR=$SC_SHOWN; fi
+        fi
+    fi
+    if [ "$SC_ASKED" = 0 ]; then SC_ADDR=${SC_A_IP[0]:-}; fi
+    return 0
+}
+
+cl_screen_read_ssh() {
+    # Is SSH on, and does it answer on the address that the screen shows? -> SC_SSH, SC_PORT
+    #   on: yes   off: nothing listens   self: only this computer itself reaches it   part: not on that address
+    #   mute: it listens, but the try to connect got no answer that says SSH   unread: not known
+    local i rank best=0
+    SC_SSH='unread'; SC_PORT=''
+    cl_listen_read || return 0
+    SC_SSH='off'
+    for i in "${!CL_L_PORT[@]}"; do
+        [ "${CL_L_PROTO[i]}" = 'tcp' ] && [ -z "${CL_L_BOX[i]}" ] || continue
+        # a port that SSH passes on for somebody who is signed in belongs to the session of that person;
+        # port 22 there is an SSH service that somebody started by hand
+        case ${CL_L_UNIT[i]}/${CL_L_PROG[i]}/${CL_L_BY[i]} in
+            ssh.service/* | sshd.service/* | ssh.socket/* | sshd.socket/* | */sshd/) ;;
+            */sshd/*) [ "${CL_L_PORT[i]}" = 22 ] || continue ;;
+            *) continue ;;
+        esac
+        rank=2
+        if [ "${CL_L_FOR[i]}" = 'self' ]; then rank=1
+        elif [ "${CL_L_V6[i]}" = 1 ]; then rank=2
+        elif [ "${CL_L_FOR[i]}" = 'all' ] || [[ -n $SC_ADDR && " ${CL_L_ADDR[i]} " == *" $SC_ADDR "* ]]; then rank=3; fi
+        [ "$rank" = 3 ] && [ "${CL_L_PORT[i]}" = 22 ] && rank=4
+        if [ "$rank" -gt "$best" ]; then best=$rank; SC_PORT=${CL_L_PORT[i]}; fi
+    done
+    case $best in
+        1) SC_SSH='self' ;;
+        2) SC_SSH='part' ;;
+        3 | 4)
+            # one try, with the function of the SSH page (it keeps the answer for 20 seconds)
+            cl_person
+            S_PORTS=("$SC_PORT"); S_ADDR=${SC_ADDR:-127.0.0.1}
+            cl_ssh_probe
+            case $S_PROBE in methods | in | banner) SC_SSH='on' ;; *) SC_SSH='mute' ;; esac
+            ;;
+    esac
+    return 0
+}
+
+cl_screen_read_files() {
+    # The two files -> SC_ISSUE, SC_M, SC_LINE, SC_LINE_SAFE, SC_STALE
+    local path text differ=0
+    SC_ISSUE='none'; SC_I_PORT=''; SC_I_LINE=''; SC_M='none'; SC_LINE=''; SC_LINE_SAFE=''; SC_STALE=''
+    path=$SC_ROOT$SC_FILE
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        SC_ISSUE='hand'
+        if [ -f "$path" ]; then
+            if cl_read cat -- "$path"; then cl_screen_parse "$CL_OUT" && SC_ISSUE='ours'
+            else SC_ISSUE='unread'; fi
+        fi
+    fi
+    SC_LINE=$SC_I_LINE
+    path=$SC_ROOT$SC_MOTD
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        SC_M='hand'
+        if [ -f "$path" ]; then
+            if ! cl_read cat -- "$path"; then SC_M='unread'
+            else
+                text=$CL_OUT
+                cl_trim "$text"
+                if [ -n "$text" ] && [ "$CL_OUT" = "$text" ] && cl_screen_is_line "$text"; then SC_M='ours'; SC_LINE=$text; fi
+            fi
+        fi
+    fi
+    # the same line belongs into both files
+    if [ "$SC_ISSUE" = 'ours' ]; then
+        [ "$SC_M" = 'none' ] && [ -n "$SC_I_LINE" ] && differ=1
+        [ "$SC_M" = 'ours' ] && [ "$SC_LINE" != "$SC_I_LINE" ] && differ=1
+        if [ "$SC_SSH" = 'on' ] && [ -z "$SC_I_PORT" ]; then SC_STALE="SSH is on now, but the text does not say how to connect."
+        elif [ "$SC_SSH" = 'on' ] && [ "$SC_I_PORT" != "$SC_PORT" ]; then SC_STALE="it names port $SC_I_PORT for SSH, but SSH uses port $SC_PORT now."
+        elif [ -n "$SC_I_PORT" ]; then
+            case $SC_SSH in
+                off) SC_STALE='it says how to connect with SSH, but SSH is off now.' ;;
+                self) SC_STALE='it says how to connect with SSH, but SSH answers only this computer itself now.' ;;
+                part) SC_STALE='it says how to connect with SSH, but SSH does not answer on that address now.' ;;
+            esac
+        fi
+        if [ "$differ" = 1 ]; then SC_STALE="your own line is not the same before and after signing in: somebody changed one of the two files.${SC_STALE:+ Also: $SC_STALE}"; fi
+    fi
+    cl_hide "$SC_LINE"
+    SC_LINE_SAFE=$CL_OUT
+    return 0
+}
+
+cl_screen_news_value() {
+    # -> CL_OUT: the value of ENABLED in the settings file of the news, as it is written there ('' = none)
+    CL_OUT=$(LC_ALL=C sed -n 's/^[[:space:]]*ENABLED=\([^[:space:]#]*\).*/\1/p' "$SC_ROOT$SC_NEWSFILE" 2>/dev/null | tail -n 1)
+}
+
+cl_screen_part() {
+    # cl_screen_part ON TEXT NAME - one row of the list
+    SC_P_ON+=("$1"); SC_P_TEXT+=("$2"); SC_P_NAME+=("$3")
+}
+
+cl_screen_read_parts() {
+    # The text after signing in: which parts are there, and are they on? -> SC_P_..., SC_HELP, SC_NEWS, SC_PRO
+    local path name on text good='^([A-Za-z0-9_-]+|_?([a-z0-9_.]+-)+[a-z0-9]+)$'
+    SC_P_NAME=(); SC_P_ON=(); SC_P_TEXT=(); SC_HELP=''; SC_NEWS=''; SC_PRO=''
+    for path in "$SC_ROOT"/etc/update-motd.d/*; do
+        name=${path##*/}
+        # the system starts only files with such names (run-parts --lsbsysinit)
+        { [ -e "$path" ] || [ -L "$path" ]; } && [[ $name =~ $good && $name != *.dpkg-@(old|dist|new|tmp) ]] || continue
+        on='off'
+        [ -f "$path" ] && [ -x "$path" ] && on='on'
+        case $name in
+            00-header) text='the welcome line with the system' ;;
+            10-help-text) text='the help links of Ubuntu'; SC_HELP=0; [ "$on" = 'on' ] && SC_HELP=1 ;;
+            10-uname) text='the kernel (the core of the system)' ;;
+            50-landscape-sysinfo) text='the state: load, disk, memory, address' ;;
+            50-motd-news)
+                text='the news of Ubuntu, from the internet'
+                SC_NEWS=0
+                if [ "$on" = 'on' ]; then
+                    cl_screen_news_value
+                    case $CL_OUT in 1 | '"1"' | "'1'") SC_NEWS=1 ;; *) on='off' ;; esac
+                fi
+                ;;
+            60-unminimize) text='a hint that this is a reduced system' ;;
+            85-fwupd) text='new firmware for devices' ;;
+            90-updates-available) text='how many updates wait' ;;
+            91-contract-ua-esm-status) text='the state of an Ubuntu Pro contract' ;;
+            91-release-upgrade) text='a newer version of Ubuntu' ;;
+            92-unattended-upgrades) text='updates that install by themselves' ;;
+            95-hwe-eol) text='the end of support for this kernel' ;;
+            97-overlayroot) text='a disk that forgets changes' ;;
+            98-fsck-at-reboot) text='a check of the disk that is due' ;;
+            98-reboot-required) text='a restart that is needed' ;;
+            *) text='not known to the toolbox, left alone' ;;
+        esac
+        cl_screen_part "$on" "$text" "$name"
+        if [ "$name" = '90-updates-available' ] && [ "$on" = 'on' ] && [ -x "$SC_ROOT$SC_HINTPROG" ]; then
+            SC_PRO=1
+            [ -e "$SC_ROOT$SC_PROFILE" ] && SC_PRO=0
+            on='on'; [ "$SC_PRO" = 0 ] && on='off'
+            cl_screen_part "$on" '  in it: the lines about paid support' ''
+        fi
+    done
+    [ -s "$SC_ROOT/etc/motd" ] && cl_screen_part on 'a fixed text' '/etc/motd'
+    for path in "$SC_ROOT"/etc/motd.d/* "$SC_ROOT"/run/motd.d/* "$SC_ROOT"/usr/lib/motd.d/*; do
+        [ -s "$path" ] && [ "$path" != "$SC_ROOT$SC_MOTD" ] && cl_screen_part on 'a fixed text' "${path#"$SC_ROOT"}"
+    done
+    on='off'; [ "$SC_M" = 'none' ] || on='on'
+    cl_screen_part "$on" 'your own line' ''
+    return 0
+}
+
+cl_screen_read() {
+    # Reads everything the page shows. Changes nothing.
+    cl_screen_read_addr
+    cl_screen_read_ssh
+    cl_screen_read_files
+    cl_screen_read_parts
+    SC_NOW_READ=0; SC_NOW=''
+    if cl_screen_show; then SC_NOW_READ=1; SC_NOW=$CL_OUT; fi
+    SC_GRAPHIC=0; SC_WHERE='sign-in screen'
+    if cl_unit_active display-manager.service; then SC_GRAPHIC=1; SC_WHERE='text sign-in screen'; fi
+    return 0
+}
+
+# ---- the page ---------------------------------------------------------------------------------
+
+cl_screen_join() {
+    # cl_screen_join WORDS... -> CL_OUT: "a", "a and b", "a, b and c"
+    local out=''
+    while [ $# -gt 0 ]; do
+        if [ -z "$out" ]; then out=$1
+        elif [ $# -eq 1 ]; then out+=" and $1"
+        else out+=", $1"; fi
+        shift
+    done
+    CL_OUT=$out
+}
+
+cl_screen_still() {
+    # -> SC_STILL: which of the three parts that T takes out are on, in words
+    SC_STILL=()
+    [ "$SC_HELP" = 1 ] && SC_STILL+=("the help links")
+    [ "$SC_NEWS" = 1 ] && SC_STILL+=("the news")
+    [ "$SC_PRO" = 1 ] && SC_STILL+=("the lines about paid support")
+    return 0
+}
+
+cl_screen_mode() {
+    # -> CL_OUT: what A does now: on, off, or again (the text is there, but it is not right any more)
+    CL_OUT='again'
+    if [ "$SC_ISSUE" = 'none' ]; then CL_OUT='on'
+    elif [ "$SC_ISSUE" = 'ours' ] && [ -z "$SC_STALE" ] && [[ $SC_M != @(hand|unread) ]]; then CL_OUT='off'; fi
+}
+
+cl_screen_seen() {
+    # 0 when the text of the toolbox is in what the text screen shows now
+    [ "$SC_NOW_READ" = 1 ] && [[ $SC_NOW$'\n' == *"$SC_T_ADDR$SC_SHOWN"[[:space:]]* ]]
+}
+
+cl_screen_ssh_why() {
+    # -> CL_OUT: why the text has no line about SSH ('' = it has one)
+    case $SC_SSH in
+        on) CL_OUT='' ;;
+        off) CL_OUT='SSH is off on this computer. Remote access > Remote sign-in (SSH) switches it on. After that, A on this page writes the line.' ;;
+        self) CL_OUT="SSH answers only this computer itself (port $SC_PORT). See Remote access > Remote sign-in (SSH)." ;;
+        part) CL_OUT="SSH does not answer on the address that is shown (port $SC_PORT). See Remote access > Remote sign-in (SSH)." ;;
+        mute) CL_OUT="something of SSH is on, but it did not answer a try on port $SC_PORT. See Remote access > Remote sign-in (SSH)." ;;
+        *) CL_OUT='the toolbox could not read whether SSH is on.' ;;
+    esac
+}
+
+cl_screen_port() {
+    # -> CL_OUT: the port for the line about SSH, '' = the text gets no such line. Whether SSH answers cannot always be
+    # read: a line that is there already stays then
+    CL_OUT=''
+    if [ "$SC_SSH" = 'on' ]; then CL_OUT=$SC_PORT
+    elif [ "$SC_ISSUE" = 'ours' ] && [[ $SC_SSH == @(mute|unread) ]]; then CL_OUT=$SC_I_PORT; fi
+}
+
+cl_screen_missing_issue() {
+    # -> CL_OUT: a sentence when the main file of the sign-in screen is missing, else ''
+    CL_OUT=''
+    [ -e "$SC_ROOT/etc/issue" ] || CL_OUT='The file /etc/issue is missing, and many systems read the other texts only when it is there. An empty one is enough: sudo touch /etc/issue'
+}
+
+cl_screen_verdict() {
+    # The first line
+    local where="The $SC_WHERE" have='' adds="$SC_ADDR" there='' ip
+    if [ "$SC_NOW_READ" = 1 ] && [ -n "$SC_NAME" ] && [[ $SC_NOW == *"$SC_NAME"* ]]; then
+        have="the name $SC_NAME"
+        [[ $SC_NOW == *"${CL_PRETTY%% *}"* ]] && have="the system and $have"
+    fi
+    cl_screen_mode
+    case $CL_OUT in
+        on)
+            [ "$SC_SSH" = 'on' ] && adds+=' and how to connect'
+            if [ "$SC_NOW_READ" = 0 ]; then have='The toolbox has not put the address on the sign-in screen yet.'
+            elif [ -n "$have" ]; then have="$where shows $have, but not the address."
+            else have="$where does not show the address."; fi
+            for ip in ${SC_A_IP[@]+"${SC_A_IP[@]}"} $SC_ADDR; do
+                [[ " ${SC_NOW//[!0-9.]/ } " == *" $ip "* ]] && there=$ip
+            done
+            if [ -z "$SC_ADDR" ] && [ "$SC_A_READ$SC_ASKED" = 00 ]; then cl_line INFO "$have The address of this computer could not be read. A adds a line that shows it."
+            elif [ -z "$SC_ADDR" ]; then cl_line INFO "$have This computer has no address in use at the moment. A adds a line that shows it as soon as there is one."
+            elif [ -n "$there" ]; then cl_line INFO "$where shows the address $there already, but with a text that is not from this toolbox. A adds the text of the toolbox below it."
+            else cl_line INFO "$have A adds $adds."; fi
+            ;;
+        off)
+            if [ "$SC_NOW_READ" = 0 ] || [ "$SC_ASKED" = 0 ]; then
+                cl_line '??' 'The text with the address is in place, but the toolbox could not look at what the screen shows (the program agetty or script gave no answer).'
+            elif ! cl_screen_seen; then
+                cl_screen_missing_issue
+                cl_line WARN "The text with the address is in place, but the system does not show it. $CL_OUT"
+            elif [ -z "$SC_ADDR" ]; then
+                cl_line WARN "The text is on the sign-in screen, but this computer has no address in use at the moment: ${SC_SHOWN:-nothing} stands in its place. Network and firewall > Network shows why. The address appears by itself when there is one."
+            elif [ -n "$SC_I_PORT" ] && [ "$SC_SSH" = 'mute' ]; then
+                cl_line WARN "$where says how to connect with SSH, but SSH did not answer a try just now (port $SC_PORT). Remote access > Remote sign-in (SSH) shows why."
+            elif [ -n "$SC_I_PORT" ]; then cl_line OK "$where shows the name $SC_NAME, the address $SC_ADDR and how to connect."
+            else cl_line OK "$where shows the name $SC_NAME and the address $SC_ADDR."; fi
+            ;;
+        *)
+            case $SC_ISSUE in
+                hand) cl_line WARN "Somebody changed the text for the sign-in screen by hand ($SC_FILE). A writes the text of the toolbox again, after a question." ;;
+                unread) cl_line '??' "The text for the sign-in screen could not be read ($SC_FILE). A writes it again, after a question." ;;
+                *)
+                    if [ -n "$SC_STALE" ]; then cl_line WARN "The text on the $SC_WHERE is out of date: $SC_STALE A writes it again."; fi
+                    ;;
+            esac
+            ;;
+    esac
+    case $SC_M in
+        hand) cl_line WARN "Somebody changed the file with your own line by hand ($SC_MOTD). E and A write it again, after a question." ;;
+        unread) cl_line '??' "The file with your own line could not be read ($SC_MOTD)." ;;
+    esac
+}
+
+cl_screen_page() {
+    local i text row port
+    cl_page_begin 'Address on the sign-in screen'
+    cl_screen_verdict
+
+    cl_head 'Before signing in'
+    cl_kv 'Computer name' "${SC_NAME:-could not be read}"
+    if [ "$SC_A_READ" = 0 ] && [ -z "$SC_ADDR" ]; then text='could not be read'
+    elif [ -n "$SC_ADDR" ]; then
+        text=$SC_ADDR
+        for i in "${!SC_A_IP[@]}"; do [ "${SC_A_IP[i]}" = "$SC_ADDR" ] && text+="   (adapter ${SC_A_DEV[i]})"; done
+    else text='none in use at the moment'; fi
+    cl_kv 'Address' "$text"
+    cl_screen_port; port=$CL_OUT
+    if [ -n "$port" ]; then
+        text="ssh NAME@${SC_ADDR:-ADDRESS}"
+        [ "$port" = 22 ] || text+=" -p $port"
+        text+='   (NAME stands for an account of this computer)'
+        case $SC_SSH in
+            on) ;;
+            mute) text+='. SSH did not answer a try just now.' ;;
+            *) text+='. Whether SSH still answers there could not be read now.' ;;
+        esac
+    else cl_screen_ssh_why; text="not shown: $CL_OUT"; fi
+    cl_kv 'How to connect' "$text"
+    cl_kv 'Your own line' "${SC_LINE_SAFE:-none (E writes one)}"
+    [ "$SC_ASKED" = 1 ] || cl_line '??' 'The system could not be asked which address it shows. The address above is the first one of this computer.'
+    if [ "${#SC_A_IP[@]}" -gt 1 ]; then
+        text=''
+        for i in "${!SC_A_IP[@]}"; do
+            [ "$i" -lt 6 ] || { text+=', and more'; break; }
+            text+="${text:+, }${SC_A_IP[i]} (${SC_A_DEV[i]})"
+        done
+        if [ -n "$SC_ADDR" ]; then text+=". The system picks the one it shows: $SC_ADDR. If people need another one, write it into your own line."; fi
+        cl_line INFO "This computer has ${#SC_A_IP[@]} addresses: $text"
+    fi
+    if [ "$SC_GRAPHIC" = 1 ]; then cl_line INFO 'This computer has a graphical sign-in screen, and that one does not show this text. The text screens do: Ctrl+Alt+F2 opens one, Ctrl+Alt+F1 or F7 leads back.'; fi
+    cl_line '' 'When the address comes late or changes, the text appears once more below the old one. The lowest one is right. As long as there is no address, 127.0.1.1 or nothing stands in its place.'
+    cl_line '' 'It is the address in this network. From outside, the lab platform may give this computer another one.'
+    cl_line '' 'A copy of this VM shows its own name and address. Your own line is copied as it is.'
+
+    cl_head 'After signing in, on the text screen and over SSH'
+    cl_screen_still
+    if [ "${#SC_STILL[@]}" -gt 0 ]; then
+        cl_screen_join "${SC_STILL[@]}"
+        cl_line INFO "Switched on here: $CL_OUT. T takes that out. Hints about updates and a needed restart stay."
+    elif [ -n "$SC_HELP$SC_NEWS$SC_PRO" ]; then
+        cl_line OK 'The help links, the news and the lines about paid support are off, or they are not on this computer.'
+    fi
+    for i in "${!SC_P_ON[@]}"; do
+        printf -v row '%-5s%-42s%s' "${SC_P_ON[i]}" "${SC_P_TEXT[i]}" "${SC_P_NAME[i]:0:27}"
+        cl_row "$row"
+    done
+    cl_line '' 'Your own line stands at the end, close to the prompt.'
+}
+
+cl_screen_preview() {
+    # V: the text screen as it looks with the text of the toolbox on it
+    local new='' old='' text='' row port='' made=0 n=0
+    cl_screen_port; port=$CL_OUT
+    cl_screen_text "$port" "$SC_LINE"
+    if [ "$SC_NOW_READ" = 1 ] && cl_screen_render "$CL_OUT"; then
+        new=$CL_OUT
+        if [ "$SC_ISSUE" != 'none' ] && cl_screen_show "$SC_ROOT$SC_FILE"; then old=$CL_OUT; fi
+        text=$SC_NOW
+        if [ -n "$old" ] && [[ $text == *"$old"* ]]; then text=${text/"$old"/"$new"}; else text+=$new; fi
+    else
+        made=1
+        cl_read cat -- "$SC_ROOT/etc/issue"
+        cl_hide "$CL_OUT"
+        text=$CL_OUT
+        cl_screen_text "$port" "$SC_LINE_SAFE"
+        cl_screen_fill "$text"$'\n\n'"$CL_OUT"$'\n'
+        text=$CL_OUT
+    fi
+    cl_screen_mode
+    cl_page_begin 'What the text screen looks like'
+    case $CL_OUT in
+        on) cl_line INFO 'The address is not on the screen yet. This is what it looks like after A.' ;;
+        off)
+            if [ "$made" = 1 ]; then cl_line INFO 'The text is in place. This is what it should look like.'
+            elif cl_screen_seen; then cl_line OK 'This is what the text screen shows before anybody signs in.'
+            else cl_line WARN 'The text is in place, but the system does not show it. This is what it should look like.'; fi
+            ;;
+        *) cl_line WARN 'The text on the screen is not up to date. This is what it looks like after A.' ;;
+    esac
+    [ "$made" = 1 ] && cl_line '??' 'The system could not be asked for a preview, so the toolbox put this together itself. The real screen can differ a little.'
+    cl_screen_missing_issue
+    if [ -n "$CL_OUT" ] && [ -z "$SC_NOW" ]; then cl_line WARN "$CL_OUT"; fi
+    cl_head 'Before signing in'
+    while IFS= read -r row; do
+        n=$((n + 1))
+        [ "$n" -le 40 ] || { cl_line '' '(there is more, it is not shown here)'; break; }
+        cl_row "$row"
+    done <<<"${text%$'\n'}"
+    cl_row "${SC_NAME%%.*} login:"
+    cl_head 'After signing in, the last line'
+    if [ -n "$SC_LINE" ]; then cl_row "$SC_LINE_SAFE"
+    else cl_line '' 'There is no line of your own. E writes one.'; fi
+    if [ "$SC_LINE_SAFE" != "$SC_LINE" ] || [[ $text == *'(hidden)'* ]]; then cl_line WARN 'Where it says (hidden) here, the toolbox hides something that looks like a password. The real screen shows it to everybody.'; fi
+    cl_blank
+    cl_line '' 'After a change the older text stays above the new one on the screen. The lowest one is right.'
+    cl_page_show 'Up/Down scroll   Esc back'
+}
+
+# ---- changing: the address and the own line -----------------------------------------------------
+
+cl_screen_need_folder() {
+    # cl_screen_need_folder RECORD FOLDER - 0 when another record still wants to put a file back into FOLDER. (Put it
+    # back makes no folders, so such a folder has to stay)
+    local list dir
+    for list in "$CL_STATE_DIR"/undo/*/files.tsv; do
+        dir=${list%/*}
+        [ -f "$dir/done" ] && [ ! -f "$dir/put-back" ] && [ "$dir" != "$1" ] || continue
+        grep -q $'\t'"$2/[^/]*"$'\t1$' -- "$list" 2>/dev/null && return 0
+    done
+    return 1
+}
+
+cl_undo_after_screen() {
+    # The two files are back: take the folders away again that this record made, and tell the screens.
+    local dir=$1 name folder
+    for name in issue motd; do
+        folder="$SC_ROOT/etc/$name.d"
+        cl_undo_get "$dir" "made_$name"
+        [ "$CL_OUT" = 1 ] && [ -d "$folder" ] || continue
+        cl_screen_need_folder "$dir" "$folder" && continue
+        # only an empty one goes
+        cl_run rmdir --ignore-fail-on-non-empty -- "$folder"
+    done
+    cl_run -t 20 agetty --reload
+    CL_OUT=''
+    return 0
+}
+
+cl_undo_warn_screen() {
+    CL_OUT='The sign-in screen and your own line go back to what they were. On the screen itself the newer text stays above until the screen is cleared.'
+}
+
+cl_screen_put_one() {
+    # cl_screen_put_one PATH TEXT - writes one of the two files, or takes it away when TEXT is empty. -> 0 done
+    local path=$1 text=$2
+    if [ -z "$text" ]; then
+        [ -e "$path" ] || [ -L "$path" ] || return 0
+        cl_run rm -f -- "$path"
+        return
+    fi
+    if [ ! -d "${path%/*}" ]; then cl_run mkdir -p -m 0755 -- "${path%/*}" || return 1; fi
+    cl_write_file "$path" 0644 "$text" || { CL_OUT="the file $path could not be written"; return 1; }
+}
+
+cl_screen_put() {
+    # cl_screen_put WHAT SCREENTEXT LINE - both files get their new content ('' = the file goes away), then every text
+    # screen is told. WHAT is what Put it back shows later. -> 0 done (SC_SAID: '' or what did not work), 1 not done
+    # (CL_OUT says why, SC_SAID how things stand)
+    local what=$1 text=$2 line=$3 dir name why
+    SC_SAID='Everything is as it was before.'
+    for name in "$SC_FILE" "$SC_MOTD"; do
+        if [ -d "$SC_ROOT$name" ]; then CL_OUT="a folder is in the way where the toolbox wants to write a file: $name"; return 1; fi
+        # no copy can be kept of such a link
+        if [ -L "$SC_ROOT$name" ] && [ ! -e "$SC_ROOT$name" ]; then CL_OUT="a link that leads nowhere is in the way: $name"; return 1; fi
+    done
+    cl_undo_begin screen "$what" || { CL_OUT='the copy of the old files could not be saved'; return 1; }
+    dir=$CL_UNDO_DIR
+    cl_undo_save "$SC_ROOT$SC_FILE" "$SC_ROOT$SC_MOTD" || { cl_undo_drop; CL_OUT='the copy of the old files could not be saved'; return 1; }
+    [ -z "$text" ] || [ -d "$SC_ROOT/etc/issue.d" ] || cl_undo_note made_issue 1
+    [ -z "$line" ] || [ -d "$SC_ROOT/etc/motd.d" ] || cl_undo_note made_motd 1
+    cl_undo_end
+    if ! { cl_screen_put_one "$SC_ROOT$SC_FILE" "$text" && cl_screen_put_one "$SC_ROOT$SC_MOTD" "$line"; }; then
+        cl_hide "$CL_OUT"; why=${CL_OUT:-the system refused it}
+        cl_put_back "$dir" || SC_SAID="Not everything is as before: $CL_OUT. The saved copies are in $dir/files."
+        CL_OUT=$why
+        return 1
+    fi
+    SC_SAID=''
+    cl_run -t 20 agetty --reload || SC_SAID='The screens could not be told about it. They show the new text after the next restart of this computer.'
+    return 0
+}
+
+cl_screen_hand_text() {
+    # -> CL_OUT: a sentence that names the files somebody changed by hand, or ''
+    local -a names=()
+    [[ $SC_ISSUE == @(hand|unread) ]] && names+=("$SC_FILE")
+    [[ $SC_M == @(hand|unread) ]] && names+=("$SC_MOTD")
+    CL_OUT=''
+    [ "${#names[@]}" -gt 0 ] || return 0
+    cl_screen_join "${names[@]}"
+    CL_OUT="Not from this toolbox, or changed by hand since: $CL_OUT. What is in there now is replaced by the text of the toolbox. A copy is kept: Toolbox > Put it back."
+}
+
+cl_screen_done() {
+    # cl_screen_done TITLE TEXT [HINT] - the message after a change, with a look at whether the screen really shows it
+    local kind=OK text=$2 more='On the screen the new text stands below the old one. A screen on which somebody has begun to sign in shows it after that.'
+    if [ "$CL_DRYRUN" != 1 ] && [ -e "$SC_ROOT$SC_FILE" ]; then
+        if ! cl_screen_show; then text+=' The toolbox could not look at what the screen shows now.'
+        elif [[ $CL_OUT != *"$SC_T_ADDR"* ]]; then
+            kind=WARN
+            cl_screen_missing_issue
+            text="But the system does not show it. $CL_OUT"
+        fi
+    fi
+    if [ -n "$SC_SAID" ]; then kind=WARN; more=$SC_SAID; fi
+    cl_note "$kind" "$1" "$text" "$more" "${3:-}"
+}
+
+cl_screen_switch() {
+    # A: the address on, off, or the text written again
+    local mode port='' text shown hand why=''
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_screen_mode; mode=$CL_OUT
+    if [ "$mode" = 'off' ]; then
+        cl_confirm 'Take the address off the sign-in screen?' \
+            "The toolbox takes its text away.${SC_LINE:+ Your own line goes with it, before and after signing in: $SC_LINE_SAFE}" \
+            'A copy is kept: Toolbox > Put it back.' || return 0
+        if cl_screen_put 'Sign-in screen: the address and your own line taken off' '' ''; then
+            cl_note OK 'Taken off' "The $SC_WHERE shows only the text of the system again." "${SC_SAID:-What stood on the screen before stays above the new text until the screen is cleared.}"
+        else cl_note FAIL 'Not taken off' "It did not work: $CL_OUT" "$SC_SAID"; fi
+        return 0
+    fi
+    cl_screen_port; port=$CL_OUT
+    cl_screen_text "$port" "$SC_LINE_SAFE"
+    cl_screen_fill "$CL_OUT"; shown=${CL_OUT%$'\n'}
+    cl_screen_hand_text; hand=$CL_OUT
+    if [ -z "$port" ]; then cl_screen_ssh_why; why="It has no line about SSH: $CL_OUT"; fi
+    text='Show the address on the sign-in screen?'
+    [ "$mode" = 'again' ] && text='Write the text for the sign-in screen again?'
+    cl_confirm "$text" 'Before anybody signs in, the text screen of this computer then shows, below the line of the system:' "$shown" "$why" "$hand" \
+        "Everybody who can see the screen can read it. A new address appears there by itself, and so does a new name given under Network and firewall > Network${port:+. The line about SSH stays as it is now}." || return 0
+    cl_screen_text "$port" "$SC_LINE"
+    text='Sign-in screen: the address switched on'
+    [ "$mode" = 'again' ] && text='Sign-in screen: the text written again'
+    if ! cl_screen_put "$text" "$CL_OUT" "$SC_LINE"; then
+        cl_note FAIL 'Not done' "The text could not be written: $CL_OUT" "$SC_SAID"
+        return 0
+    fi
+    text="The $SC_WHERE now shows the name and the address."
+    [ -n "$port" ] && text="The $SC_WHERE now shows the name, the address and how to connect."
+    if [ -z "$SC_ADDR" ]; then text="This computer has no address in use at the moment: the address appears by itself when there is one."; fi
+    why='V shows what it looks like.'
+    [ -n "$SC_LINE" ] || why+=' E adds a line of your own.'
+    cl_screen_done 'The text is written' "$text" "$why"
+}
+
+cl_screen_edit() {
+    # E: the own line. It goes into both texts; into the one before signing in only while A is on
+    local label='Your own line, for example: Log collector, lab 3 (at most 70 characters)' default='' line safe port text='' hand where note=''
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    # in the coloured screen the line stands in the field and can be changed (not when it holds a password); a numbered
+    # list cannot do that
+    if [ "$CL_MODE" = 'tui' ] && [ "$SC_LINE" = "$SC_LINE_SAFE" ]; then
+        default=$SC_LINE
+        [ -n "$SC_LINE" ] && label+='. An empty field takes the line away'
+    elif [ -n "$SC_LINE" ]; then label+=". Now: $SC_LINE_SAFE - leave it empty to take the line away"; fi
+    cl_ask "$label" "$default" cl_screen_is_line 'At most 70 characters in one row, letters and signs only.' || return 0
+    cl_trim "$CL_ANSWER"; line=$CL_OUT
+    cl_screen_hand_text; hand=$CL_OUT
+    if [ "$line" = "$SC_LINE" ] && [ -z "$hand" ] && [[ $SC_STALE != 'your own line'* ]]; then
+        if [ -n "$line" ]; then cl_note INFO 'Nothing to change' 'That is the line you have already.'
+        else cl_note INFO 'Nothing to change' 'There is no line of your own, and nothing was typed.'; fi
+        return 0
+    fi
+    cl_hide "$line"; safe=$CL_OUT
+    where='It appears after signing in, on the text screen and over SSH. It also goes on the screen before signing in as soon as A puts the address there.'
+    [ "$SC_ISSUE" = 'none' ] || where='It appears on the text screen before anybody signs in, and at the end of the text after signing in, also over SSH.'
+    if [ -n "$line" ] && [ -n "$SC_LINE" ] && [ "$line" != "$SC_LINE" ]; then where+=" It replaces the line: $SC_LINE_SAFE"; fi
+    cl_screen_port; port=$CL_OUT
+    if [ "$SC_ISSUE" = 'ours' ] && [ "$port" != "$SC_I_PORT" ]; then note='The line about SSH is brought up to date as well.'; fi
+    if [ -z "$line" ]; then
+        cl_confirm 'Take your own line away?' "${SC_LINE_SAFE:+The line now: $SC_LINE_SAFE}" "$note" "$hand" 'It goes from the text before and after signing in. A copy is kept: Toolbox > Put it back.' || return 0
+    else
+        cl_screen_plain "$line" || note+="${note:+ }"'It has letters that some text screens cannot show: they put a box or a question mark there. Over SSH they are fine.'
+        cl_confirm 'Show this line to everybody?' "$safe" "$where" 'Everybody who can see the screen can read it, without signing in. So it must not hold a password.' "$note" "$hand" || return 0
+        if [ "$safe" != "$line" ]; then
+            cl_confirm 'This line looks as if it holds a password. Show it all the same?' 'Everybody who can see the screen of this computer could read the password. N goes back, and nothing is written.' || return 0
+        fi
+    fi
+    if [ "$SC_ISSUE" != 'none' ]; then
+        # the file is written as a whole: with the line about SSH as it is right now
+        cl_screen_text "$port" "$line"
+        text=$CL_OUT
+    fi
+    if [ -n "$line" ]; then where='Sign-in screen: your own line written'; else where='Sign-in screen: your own line taken away'; fi
+    if ! cl_screen_put "$where" "$text" "$line"; then
+        cl_note FAIL 'Not done' "The line could not be written: $CL_OUT" "$SC_SAID"
+        return 0
+    fi
+    if [ -z "$text" ]; then
+        if [ -n "$line" ]; then cl_note OK 'Your line is written' 'It appears at the end of the text after the next sign-in.' 'A puts it on the screen before signing in too, together with the address.'
+        else cl_note OK 'Your line is gone' 'It does not appear after signing in any more.'; fi
+    elif [ -n "$line" ]; then cl_screen_done 'Your line is written' 'It is on the text screen now, and at the end of the text after the next sign-in.'
+    else cl_screen_done 'Your line is gone' "The $SC_WHERE shows the text without it, and it does not appear after signing in any more."; fi
+}
+
+# ---- changing: the text after signing in (Ubuntu) -------------------------------------------------
+
+cl_screen_set_help() {
+    # cl_screen_set_help 0|1 [RIGHTS] - the mark "may run" of the help links: taken away, or RIGHTS as they were
+    if [ "$1" = 0 ]; then cl_run chmod a-x -- "$SC_ROOT$SC_HELPFILE"
+    else cl_run chmod "$2" -- "$SC_ROOT$SC_HELPFILE"; fi
+}
+
+cl_screen_set_news() {
+    # cl_screen_set_news VALUE - the value of ENABLED in the settings of the news; everything else stays
+    cl_run sed -i --follow-symlinks "s/^\([[:space:]]*ENABLED=\)[^[:space:]#]*/\1$1/" -- "$SC_ROOT$SC_NEWSFILE"
+}
+
+cl_screen_set_pro() {
+    # cl_screen_set_pro 0|1 - Ubuntu's own switch for the lines about paid support (a file: there = the lines are
+    # out), then the hint about updates is written again. 1 = the switch, 2 = only the hint did not work
+    if [ "$1" = 0 ]; then cl_run touch -- "$SC_ROOT$SC_PROFILE" || return 1
+    else cl_run rm -f -- "$SC_ROOT$SC_PROFILE" || return 1; fi
+    [ -x "$SC_ROOT$SC_HINTPROG" ] || return 0
+    cl_run -t 90 "$SC_ROOT$SC_HINTPROG" --force || return 2
+}
+
+cl_undo_after_screenmotd() {
+    # Sets back exactly the switches that this record changed. A part that is gone since then is left alone.
+    local dir=$1 bad=''
+    cl_undo_get "$dir" help
+    if [[ $CL_OUT =~ ^[0-7]{3,4}$ ]] && [ -f "$SC_ROOT$SC_HELPFILE" ]; then cl_screen_set_help 1 "$CL_OUT" || bad='the help links could not be switched on again'; fi
+    cl_undo_get "$dir" news
+    if [[ $CL_OUT == @(1|\"1\"|\'1\') ]] && [ -f "$SC_ROOT$SC_NEWSFILE" ]; then cl_screen_set_news "$CL_OUT" || bad+="${bad:+; }the news could not be switched on again"; fi
+    cl_undo_get "$dir" pro
+    if [ "$CL_OUT" = 1 ]; then
+        cl_screen_set_pro 1
+        [ $? -eq 1 ] && bad+="${bad:+; }the lines about paid support could not be switched on again"
+    fi
+    CL_OUT=$bad
+    [ -z "$bad" ]
+}
+
+cl_undo_warn_screenmotd() {
+    CL_OUT='No file is copied back here: only the switches are set as they were, and those parts appear again after signing in.'
+}
+
+cl_screen_tidy() {
+    # T: the help links, the news and the lines about paid support out of the text after signing in
+    local names mode='' news='' rc
+    local -a bad=()
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_screen_still
+    if [ "${#SC_STILL[@]}" -eq 0 ]; then
+        cl_note INFO 'Nothing to take out' 'The help links, the news and the lines about paid support are off already, or they are not on this computer. Nothing was changed.' 'If the toolbox switched them off, Toolbox > Put it back brings them back.'
+        return 0
+    fi
+    cl_screen_join "${SC_STILL[@]}"; names=$CL_OUT
+    cl_confirm "Take $names out of the text after signing in?" \
+        "$([ "$SC_HELP" = 1 ] && printf 'The help links (documentation, management, support): their small program loses the mark "may run".')" \
+        "$([ "$SC_NEWS" = 1 ] && printf 'The news: the setting ENABLED in %s becomes 0. This computer does not fetch them from the internet any more.' "$SC_NEWSFILE")" \
+        "$([ "$SC_PRO" = 1 ] && printf 'The lines about paid support (Ubuntu Pro, ESM): the switch that Ubuntu has for this is set, and the hint about updates is written again without them.')" \
+        'The hints about updates and a needed restart stay. Nothing is removed from this computer: Toolbox > Put it back sets the switches back.' || return 0
+    if [ "$SC_HELP" = 1 ]; then
+        cl_read stat -L -c %a -- "$SC_ROOT$SC_HELPFILE"; mode=$CL_OUT
+        [[ $mode =~ ^[0-7]{3,4}$ ]] || { cl_note FAIL 'Not done' "The rights of $SC_HELPFILE could not be read, so nothing was changed."; return 0; }
+    fi
+    if [ "$SC_NEWS" = 1 ]; then cl_screen_news_value; news=$CL_OUT; fi
+    if ! { cl_undo_begin screenmotd "Text after signing in: $names taken out" && cl_undo_note help "$mode" && cl_undo_note news "$news" && cl_undo_note pro "$SC_PRO"; }; then
+        cl_undo_drop
+        cl_note FAIL 'Not done' 'The old state could not be written down for Put it back, so nothing was changed.'
+        return 0
+    fi
+    cl_undo_end
+    cl_busy 'Changing the text after signing in...'
+    if [ "$SC_HELP" = 1 ]; then cl_screen_set_help 0 || bad+=('the help links'); fi
+    if [ "$SC_NEWS" = 1 ]; then cl_screen_set_news 0 || bad+=('the news'); fi
+    rc=0
+    if [ "$SC_PRO" = 1 ]; then cl_screen_set_pro 0; rc=$?; [ "$rc" = 1 ] && bad+=('the lines about paid support'); fi
+    if [ "${#bad[@]}" -gt 0 ]; then
+        cl_screen_join "${bad[@]}"
+        cl_note FAIL 'Not everything is out' "This did not work: $CL_OUT. The reason is in the log (Toolbox > What the toolbox did)." 'What did work can be put back: Toolbox > Put it back.'
+    elif [ "$rc" = 2 ]; then
+        cl_note WARN 'Taken out, but one thing takes a while' 'The switches are set. The hint about updates could not be written again at once, so the old lines about paid support stay until Ubuntu looks for updates the next time.'
+    else cl_note OK 'Taken out' "After the next sign-in the text comes without $names." 'To bring them back: Toolbox > Put it back.'; fi
+}
+
+cl_job_screen() {
+    local foot keys
+    while :; do
+        cl_busy 'Looking at the text before and after signing in...'
+        cl_screen_read
+        cl_screen_page
+        cl_screen_mode
+        case $CL_OUT in
+            on) foot='A show the address' ;;
+            off) foot='A take the address off' ;;
+            *) foot='A write the text again' ;;
+        esac
+        foot+='   E your own line   V what it looks like'; keys='AEV'
+        if [ -n "$SC_HELP$SC_NEWS$SC_PRO" ]; then foot+='   T take links and news out'; keys+='T'; fi
+        cl_page_show "$foot   Esc back" "$keys"
+        case $CL_KEY in
+            A) cl_screen_switch ;;
+            E) cl_screen_edit ;;
+            V) cl_screen_preview ;;
+            T) [[ $keys == *T* ]] && cl_screen_tidy ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+# ======================================================================================
 # 55-network.sh - Network: the adapters with their addresses, "set up an adapter" (a fixed
 # address or automatic, DNS servers) and "rename the computer".
 #
@@ -9575,6 +14822,14 @@ cl_net_system_file() {
     return 1
 }
 
+cl_net_system_auto() {
+    # cl_net_system_auto ADAPTER -> 0 when the system's own settings alone give this adapter an automatic address and the DNS servers
+    # of the network. 1: they do not (a fixed address from the installation, for example, or DNS servers of their own), or there are none
+    cl_net_system_file "$1" || return 1
+    grep -Eqi '^DHCP=(yes|true|on|1|ipv4)[[:space:]]*$' "$CL_OUT" 2>/dev/null || return 1
+    ! grep -Eqi '^(Address|DNS)=.|^UseDNS=(no|false|off|0)[[:space:]]*$' "$CL_OUT" 2>/dev/null
+}
+
 cl_net_client_id() {
     # cl_net_client_id ADAPTER -> 0 when the system's own settings ask for the automatic address with the MAC address
     # as the adapter's name (then the toolbox's file must do the same, or the DHCP server gives another address)
@@ -9588,7 +14843,7 @@ cl_net_yaml() {
     # the first entry that fits an adapter is the one that counts.
     local dev=$1 mode=$2 addr=$3 gw=$4 dns=${5//,/ } search=$6 macid=${7:-0} word list=''
     local text="# Written by the CyberLAB toolbox for the adapter $dev.
-# Change it in the toolbox (Network), or take it away with Toolbox > Put it back.
+# Change it in the toolbox (Network and firewall > Network), or take it away with Toolbox > Put it back.
 network:
   version: 2
   ethernets:
@@ -9767,7 +15022,7 @@ cl_net_adapter() {
         search=${N_DOMAIN[i]}
         [ "$search" = 'localdomain' ] && search=''
         search=${search%% *}
-        cl_ask 'Search domain (the domain that is added to short names, like lab.example.com). Type none for no search domain' "$search" cl_net_is_domain 'Type a domain name like lab.example.com, or the word none.' || return 0
+        cl_ask 'Search domain (the domain that is added to short names, like lab.example.com). A domain that ends in .local, like lab.local, has to be typed here: without it Ubuntu does not ask the DNS servers for names in it. Type none for no search domain' "$search" cl_net_is_domain 'Type a domain name like lab.example.com, or the word none.' || return 0
         cl_net_none
         search=$CL_ANSWER
     fi
@@ -9799,8 +15054,8 @@ cl_net_adapter() {
                 plan+=("- $dev gets its address from the DHCP server of the network" "- but it asks these DNS servers instead of the ones the network gives: $dns${search:+, search domain $search}")
                 cl_net_yaml "$dev" auto '' '' "$dns" "$search" "$macid"
                 text=$CL_OUT
-            elif cl_net_system_file "$dev"; then
-                # the system itself has settings for this adapter: taking the toolbox's file away is all it needs
+            elif cl_net_system_auto "$dev"; then
+                # the system itself sets this adapter to automatic: taking the toolbox's file away is all it needs
                 if [ "${N_OURS[i]}" != 1 ]; then
                     cl_note INFO 'Nothing to change' "The toolbox has no settings of its own for $dev: the adapter is set up by the system's own settings. If it has no address, no DHCP server answers on its network: give it a fixed address."
                     return 0
@@ -9835,12 +15090,21 @@ cl_net_adapter() {
     return 0
 }
 
+cl_net_screen_name() {
+    # the text sign-in screen of the VM shows the name: without this it keeps the old one until the next restart
+    if cl_have agetty; then cl_run -t 20 agetty --reload; fi
+    # the program that writes and sends the log puts the old name into every line, too, until it is told
+    if cl_unit_active rsyslog.service; then cl_run -t 20 systemctl kill -s HUP rsyslog.service; fi
+    return 0
+}
+
 cl_undo_after_hostname() {
     # After /etc/hostname and /etc/hosts are back: tell the running system its old name.
     local old
     old=$(head -n 1 /etc/hostname 2>/dev/null)
     [ -n "$old" ] || { CL_OUT='the old name could not be read'; return 1; }
     cl_run hostnamectl set-hostname "$old" || { CL_OUT="the name could not be set back to $old"; return 1; }
+    cl_net_screen_name
     return 0
 }
 
@@ -9880,7 +15144,9 @@ cl_net_rename() {
     if [ "$new" = "$old" ]; then cl_note INFO 'Not changed' "This computer is already called $old."; return 0; fi
     if cl_have realm && [ -n "$(LC_ALL=C timeout 5 realm list 2>/dev/null)" ]; then joined=1; fi
     if [ -f /etc/cloud/cloud.cfg ] && [ ! -f /etc/cloud/cloud-init.disabled ] && cl_unit_enabled cloud-init.service && ! grep -Eqs '^[[:space:]]*preserve_hostname:[[:space:]]*true' /etc/cloud/cloud.cfg /etc/cloud/cloud.cfg.d/*.cfg; then cloud=1; fi
-    text="The name is changed at once. Programs that are running keep showing the old name until they are started again; your prompt shows the new name at the next sign-in. Other computers find this one under the new name only when the DNS server of the network knows it."
+    text="The name is changed at once. Programs that are running keep showing the old name until they are started again; your prompt shows the new name at the next sign-in."
+    if cl_unit_active rsyslog.service; then text+=' The program that writes the log files (rsyslog) is told at once.'; fi
+    text+=" Other computers find this one under the new name only when the DNS server of the network knows it."
     if [ "$joined" = 1 ]; then
         cl_confirm "Rename this computer from $old to $new?" "$text" 'Careful: this computer is a member of a domain. The domain keeps knowing it under the OLD name, and sign-in with domain accounts can stop working. Better leave the domain first, rename, and join again.' || return 0
     else
@@ -9893,6 +15159,7 @@ cl_net_rename() {
     cl_undo_end
     cl_busy 'Renaming...'
     if ! cl_run hostnamectl set-hostname "$new"; then cl_note FAIL 'Not renamed' "$CL_OUT"; return 0; fi
+    cl_net_screen_name
     if [ -r /etc/hosts ]; then
         cl_net_hosts_text "$old" "$new"
         cl_write_file /etc/hosts 0644 "$CL_OUT"
@@ -9935,6 +15202,9 @@ J_DOMAIN=''
 J_POLICY=''
 J_PERMITTED=''
 J_GUESS=''
+J_RESOLV='/etc/resolv.conf'
+J_ROOT=''
+J_REALMD_MARK='# only during a join by the CyberLAB toolbox: these two files stand for their packages'
 J_DC=''
 J_OFFSET=''
 J_PKGS=(realmd sssd-ad sssd-tools adcli libnss-sss libpam-sss)
@@ -9974,7 +15244,7 @@ cl_domain_is_account() {
 
 cl_domain_read() {
     # Reads whether this computer is a member, and what a join would need. Changes nothing.
-    local line key value pkg addr
+    local line key value pkg addr waited=0
     J_DOMAIN=''; J_POLICY=''; J_PERMITTED=''; J_GUESS=''; J_DC=''; J_OFFSET=''; J_MISSING=()
     if cl_have realm && cl_read -t 15 realm list; then
         while IFS= read -r line; do
@@ -9994,37 +15264,68 @@ cl_domain_read() {
         while IFS= read -r line; do
             value=${line#*): }
             [ "$value" = "$line" ] && continue
-            value=${value%% *}
-            value=${value#\~}
-            if cl_domain_is_name "$value" && [ "$value" != 'localdomain' ]; then J_GUESS=$value; break; fi
+            cl_domain_guess "$value" && break
         done <<<"$CL_OUT"
+    fi
+    if [ -z "$J_GUESS" ] && [ -r "$J_RESOLV" ]; then
+        # a system without Ubuntu's name service (Kali, Red Hat): the file that every program reads
+        while read -r key value || [ -n "$key" ]; do
+            case $key in search | domain) cl_domain_guess "$value" && break ;; esac
+        done <"$J_RESOLV"
     fi
     key=${J_DOMAIN:-$J_GUESS}
     J_DCNAME=''; J_DCGOOD=''; J_DCBAD=''; J_PINNED=0
     if [ -n "$key" ]; then
         # the name of a domain leads to its domain controllers; take the first address that answers
-        for addr in $(LC_ALL=C timeout 6 getent ahostsv4 "$key" 2>/dev/null | awk '{print $1}' | sort -u | head -n 8); do
+        value=$(LC_ALL=C timeout 6 getent ahostsv4 "$key" 2>/dev/null)
+        # 124: no DNS server answered within the 6 seconds
+        if [ $? -eq 124 ]; then waited=6; fi
+        for addr in $(awk '{print $1}' <<<"$value" | sort -u | head -n 8); do
             if cl_tcp_open "$addr" 389 2; then
                 J_DC=$addr
                 if cl_sntp_offset "$addr"; then J_OFFSET=$CL_OUT; fi
                 break
             fi
         done
-        cl_domain_controllers "$key"
+        cl_domain_controllers "$key" "$waited"
     fi
     return 0
 }
 
+cl_domain_guess() {
+    # cl_domain_guess 'WORDS' - the first word that can be the domain of a Windows network -> J_GUESS. 1 when there is none
+    local word
+    for word in $1; do
+        word=${word#\~}; word=${word%.}
+        if cl_domain_is_name "$word" && [ "$word" != 'localdomain' ]; then J_GUESS=$word; return 0; fi
+    done
+    return 1
+}
+
+cl_domain_dc_names() {
+    # cl_domain_dc_names DOMAIN [SECONDS] -> CL_OUT: the names of its domain controllers in DNS, one in a line. 1 when there are none.
+    # Which program can ask for them differs from system to system: resolvectl (Ubuntu), dig or host (Kali), and adcli as soon as
+    # the programs for a join are installed
+    # A DNS server that kept the first of them waiting is not asked again by the others: each would wait as long. SECONDS: what a
+    # look-up just before has waited for nothing counts too
+    local record="_ldap._tcp.dc._msdcs.$1" got='' start=$((SECONDS - ${2:-0}))
+    if cl_have resolvectl; then got=$(LC_ALL=C timeout 8 resolvectl query -t SRV "$record" 2>/dev/null | awk '$3 == "SRV" {print $7}'); fi
+    if [ -z "$got" ] && [ $((SECONDS - start)) -lt 3 ] && cl_have dig; then got=$(LC_ALL=C timeout 8 dig +short +time=2 +tries=2 -t SRV "$record" 2>/dev/null | awk 'NF == 4 && $1 ~ /^[0-9]+$/ {print $4}'); fi
+    if [ -z "$got" ] && [ $((SECONDS - start)) -lt 3 ] && cl_have host; then got=$(LC_ALL=C timeout 8 host -W 2 -t SRV "$record" 2>/dev/null | awk '/ has SRV record / {print $NF}'); fi
+    if [ -z "$got" ] && [ $((SECONDS - start)) -lt 3 ] && cl_have adcli; then got=$(LC_ALL=C timeout 12 adcli info --domain="$1" 2>/dev/null | sed -n 's/^domain-controllers = //p' | tr ' ' '\n'); fi
+    CL_OUT=$(sort -u <<<"$got" | grep . | head -n 6)
+    [ -n "$CL_OUT" ]
+}
+
 cl_domain_controllers() {
-    # cl_domain_controllers DOMAIN - the domain controllers that DNS names for the domain, and which of their
+    # cl_domain_controllers DOMAIN [SECONDS] - the domain controllers that DNS names for the domain, and which of their
     # addresses this computer can reach -> J_DCNAME (the first one with an address that does not answer, else the
     # first), J_DCGOOD / J_DCBAD (its addresses that answer / do not answer on port 389), J_PINNED (1 when the
     # hosts file already fixes its address)
     local domain=$1 name addr names='' good bad
     J_DCNAME=''; J_DCGOOD=''; J_DCBAD=''; J_PINNED=0
-    cl_have resolvectl || return 1
-    names=$(LC_ALL=C timeout 8 resolvectl query -t SRV "_ldap._tcp.dc._msdcs.$domain" 2>/dev/null | awk '$3 == "SRV" {print $7}' | sort -u | head -n 6)
-    [ -n "$names" ] || return 1
+    cl_domain_dc_names "$domain" "${2:-0}" || return 1
+    names=$CL_OUT
     for name in $names; do
         name=${name%.}
         cl_is_hostname "$name" || continue
@@ -10110,15 +15411,15 @@ cl_domain_page() {
         cl_head 'What a join needs'
         if [ -n "$J_GUESS" ]; then
             if [ -n "$J_DC" ]; then cl_line OK "The DNS settings of this computer point at the domain $J_GUESS, and a domain controller answers ($J_DC)."
-            else cl_line WARN "The DNS settings name the domain $J_GUESS, but no domain controller could be reached under that name. The DNS server of this computer must be a DNS server of the domain (usually the domain controller): Network > A."; fi
+            else cl_line WARN "The DNS settings name the domain $J_GUESS, but no domain controller could be reached under that name. The DNS server of this computer must be a DNS server of the domain (usually the domain controller): Network and firewall > Network > A."; fi
         else
-            cl_line INFO 'The DNS settings of this computer name no domain. For a join its DNS server must be a DNS server of the domain (usually the domain controller): Network > A, and give the domain as the search domain.'
+            cl_line INFO 'The DNS settings of this computer name no domain. For a join its DNS server must be a DNS server of the domain (usually the domain controller): Network and firewall > Network > A, and give the domain as the search domain.'
         fi
     fi
     if [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then
         cl_line WARN "DNS gives more than one address for the domain controller $J_DCNAME, and this computer cannot reach $J_DCBAD (it can reach $J_DCGOOD). Sign-in with domain accounts can fail because of that. F makes this computer always use the address that answers."
     elif [ -n "$J_DCBAD" ] && [ -z "$J_DCGOOD" ]; then
-        cl_line FAIL "This computer cannot reach the domain controller $J_DCNAME at any of its addresses ($J_DCBAD). See Connection test."
+        cl_line FAIL "This computer cannot reach the domain controller $J_DCNAME at any of its addresses ($J_DCBAD). See Network and firewall > Connection test."
     fi
     if [ -n "$J_OFFSET" ]; then
         cl_domain_time_text "$J_OFFSET"
@@ -10129,7 +15430,7 @@ cl_domain_page() {
         cl_line '??' 'The domain controller did not answer as a time server, so the clocks could not be compared. They must not differ by more than five minutes.'
     fi
     if [ -z "$J_DOMAIN" ]; then
-        if [ "$len" -gt 15 ]; then cl_line FAIL "The name of this computer ($name) has $len characters. A member of a Windows domain can have 15 at most: Network > H renames it."
+        if [ "$len" -gt 15 ]; then cl_line FAIL "The name of this computer ($name) has $len characters. A member of a Windows domain can have 15 at most: Network and firewall > Network > H renames it."
         else cl_line OK "The name of this computer ($name) fits a Windows domain (15 characters at most)."; fi
         if [ "$CL_FAMILY" = 'debian' ]; then
             if [ "${#J_MISSING[@]}" -eq 0 ]; then cl_line OK 'The programs for a join are installed.'
@@ -10158,7 +15459,7 @@ cl_domain_fail_text() {
         *'Insufficient permissions'* | *'Access denied'* | *'insufficient access'*)
             CL_OUT='That account may not add computers to the domain. Use an account that may, for example an administrator of the domain.' ;;
         *'No such realm found'* | *'Cannot resolve'* | *"Couldn't lookup"* | *'Name or service not known'*)
-            CL_OUT='The domain could not be found. The DNS server of this computer must be a DNS server of the domain (usually the domain controller): Network > A.' ;;
+            CL_OUT='The domain could not be found. The DNS server of this computer must be a DNS server of the domain (usually the domain controller): Network and firewall > Network > A.' ;;
         *'Already joined to this domain'*)
             CL_OUT='This computer is a member of that domain already.' ;;
         *'Necessary packages are not installed'* | *'realm: Couldn'"'"'t install'*)
@@ -10190,6 +15491,35 @@ cl_undo_after_dcpin() {
 
 cl_undo_warn_dcpin() {
     CL_OUT='After this, the computer asks DNS for the address of the domain controller again. If DNS still gives an address that cannot be reached from here, sign-in with domain accounts can fail again.'
+    return 0
+}
+
+cl_domain_realmd() {
+    # cl_domain_realmd on|off - the join tool asks the service PackageKit whether its programs are installed. Where that service is
+    # missing (Kali, a small Ubuntu) it calls every one of them missing and stops. The toolbox has just looked itself, so for the
+    # time of the join a file tells the tool which files to look for instead. off takes it away again, also one that an
+    # interrupted join left behind; settings of the owner in the same file are kept
+    local conf="$J_ROOT/etc/realmd.conf" keep="$J_ROOT/etc/realmd.conf.cyberlab-before" nss pam old=''
+    if [ "$1" = 'off' ]; then
+        if [ -f "$keep" ]; then cl_run mv -f -- "$keep" "$conf"
+        elif grep -qsxF -- "$J_REALMD_MARK" "$conf"; then cl_run rm -f -- "$conf"; fi
+        return 0
+    fi
+    [ ! -e "$J_ROOT/usr/share/dbus-1/system-services/org.freedesktop.PackageKit.service" ] || return 0
+    if [ -e "$conf" ]; then
+        if ! [ -f "$conf" ] || grep -Eqs '^[[:space:]]*\[sssd-packages\]' "$conf"; then return 0; fi
+        old="$(cat -- "$conf")"$'\n'
+    fi
+    nss=$(dpkg -L libnss-sss 2>/dev/null | grep -m1 '/libnss_sss\.so')
+    pam=$(dpkg -L libpam-sss 2>/dev/null | grep -m1 '/pam_sss\.so$')
+    if ! [ -e "$nss" ] || ! [ -e "$pam" ]; then cl_log WARN 'the files of libnss-sss and libpam-sss were not found: the join tool looks itself'; return 0; fi
+    if [ -n "$old" ]; then cl_run cp -p -- "$conf" "$keep" || return 0; fi
+    cl_write_file "$conf" 0644 "$old$J_REALMD_MARK
+[sssd-packages]
+libnss-sss = $nss
+libpam-sss = $pam"
+    # it reads this file when it starts, and it starts by itself with the next question to it
+    cl_run systemctl stop realmd.service
     return 0
 }
 
@@ -10243,7 +15573,7 @@ cl_domain_restore_sockets() {
 }
 
 cl_domain_join() {
-    local domain account password addr name text
+    local domain account password addr name text why
     cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ -n "$J_DOMAIN" ]; then cl_note INFO 'Already a member' "This computer is a member of $J_DOMAIN. To join another domain, leave this one first (L)."; return 0; fi
     cl_ask 'Name of the domain, like lab.example.com' "$J_GUESS" cl_domain_is_name 'Type the full name of the domain, with its dots, like lab.example.com (not the short name like LAB).' || return 0
@@ -10251,7 +15581,7 @@ cl_domain_join() {
     name=$(hostname 2>/dev/null)
     name=${name%%.*}
     if [ "${#name}" -gt 15 ]; then
-        cl_note FAIL 'The computer name is too long' "The name of this computer ($name) has ${#name} characters. A member of a Windows domain can have 15 at most. Rename it first: Network > H. Nothing was changed."
+        cl_note FAIL 'The computer name is too long' "The name of this computer ($name) has ${#name} characters. A member of a Windows domain can have 15 at most. Rename it first: Network and firewall > Network > H. Nothing was changed."
         return 0
     fi
     cl_busy "Looking for the domain $domain..."
@@ -10261,7 +15591,7 @@ cl_domain_join() {
         if cl_tcp_open "$text" 389 2; then addr=$text; break; fi
     done
     if [ -z "$addr" ]; then
-        cl_note FAIL 'Domain not found' "The name $domain could not be found. The DNS server of this computer must be a DNS server of the domain (usually the domain controller). Set it under Network > A, then come back. Nothing was changed."
+        cl_note FAIL 'Domain not found' "The name $domain could not be found. The DNS server of this computer must be a DNS server of the domain (usually the domain controller). Set it under Network and firewall > Network > A, then come back. Nothing was changed."
         return 0
     fi
     if ! cl_tcp_open "$addr" 389 4 || ! cl_tcp_open "$addr" 88 4; then
@@ -10294,8 +15624,13 @@ cl_domain_join() {
 - a home folder is made for each of them at their first sign-in
 - the local accounts of this computer keep working as before" 'This cannot be undone with "Put it back". L (leave the domain) is the way back.'; then password=''; return 0; fi
     cl_busy "Joining $domain... (this can take a minute)"
+    cl_domain_realmd off
+    cl_domain_realmd on
     cl_run_in "$password" realm join --verbose --user="$account" "$domain"
     password=''
+    text=$CL_OUT; why=$CL_RC
+    cl_domain_realmd off
+    CL_OUT=$text; CL_RC=$why
     if [ "$CL_RC" -ne 0 ]; then
         cl_log WARN "join output: $(printf '%s' "$CL_OUT" | tail -n 12 | tr '\n' '|')"
         cl_domain_fail_text "$CL_OUT"
@@ -10910,7 +16245,7 @@ cl_users_page() {
             cl_line WARN "Empty password: $empties. Anybody who gets to the sign-in screen of this computer can sign in under that name without typing a password. P sets one."
         fi
         if [ -n "$root_empty" ]; then
-            text="$root_empty, the account that may do everything, has an empty password: anybody at the sign-in screen gets in as $root_empty. The toolbox never changes that account, so somebody who knows Linux should lock it today"
+            text="$root_empty, the account that may do everything, has an empty password: anybody at the sign-in screen gets in as $root_empty. The toolbox never changes that account, so lock it by hand today"
             if cl_users_sane "$root_empty"; then text+=" (the command for it: sudo passwd -l $root_empty)"; fi
             cl_line WARN "$text."
         fi
@@ -11010,7 +16345,7 @@ cl_users_page() {
 
 cl_users_root_note() {
     cl_note INFO 'root is not changed here' \
-        'root is the built-in account that may do everything on this computer (like the built-in Administrator of Windows).' \
+        'root is the built-in account that may do everything on this computer.' \
         'The safe set-up is that root has no password of its own, so that nobody signs in as root directly: people sign in with their own account and use sudo, and the system log then shows who did what.' \
         'That is why the toolbox gives root no password and never locks, removes or changes root. Nothing was changed.'
 }
@@ -11247,7 +16582,7 @@ cl_users_add() {
     fi
 
     if cl_users_trial; then cl_users_trial_note; return 0; fi
-    if [ "$pw_set" = 1 ]; then text="$name signs in with the password you typed. Over SSH that only works while sign-in with a password is switched on: see Remote sign-in (SSH) in the menu."
+    if [ "$pw_set" = 1 ]; then text="$name signs in with the password you typed. Over SSH that only works while sign-in with a password is switched on: see Remote access > Remote sign-in (SSH)."
     else text="$name has no password yet: P sets one."; fi
     case $admin in
         yes)
@@ -11704,6 +17039,3973 @@ cl_job_users() {
             S) cl_users_admin ;;
             L) cl_users_lock ;;
             D) cl_users_remove ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+# ======================================================================================
+# 61-services.sh - Services: which service is switched on but does not run, and why.
+#   F make one service run (one question, then it is watched for 15 seconds)   R restart one
+#   U put back what the last F or R changed   A all services
+#
+# For other pages (it only reads, needs no root to come up, and asks nothing):
+#   cl_services_faults -> 0, or 1 when the list could not be read (then nothing is known: not "no faults")
+#     SV_BAD_UNIT[]   nginx.service
+#     SV_BAD_NAME[]   nginx
+#     SV_BAD_KIND[]   down (switched on, does not run, and nothing explains it) | failed (it ended with an error) | loop (starts again and again)
+#     SV_BAD_WHY[]    why, in plain words; went through the filter for passwords
+#     SV_BAD_SINCE[]  09:12, or 27 Dec 09:12, or ''
+#   It calls cl_listen_read (the CL_L_ arrays) when a program says that its port is taken.
+#
+# What is NOT a fault: a start condition that is not met, a program that ran once and ended well, a service that a
+# socket or a timer starts, one that nothing has asked for yet, one that is blocked.
+# Never done here: stopping or switching off another service, opening the firewall, F or R for the services in
+# cl_services_hands. Of a command line only the program file is shown, never its arguments: there are passwords in them.
+# ======================================================================================
+
+# ---- the names of a fresh system ------------------------------------------------------
+# How to make them again: on a fresh installation of the system
+#     systemctl list-unit-files --type=service --no-legend --plain | awk '{print $1}'
+# without ".service", and without everything that the patterns in cl_services_fresh cover. The lists below come from
+# docs/facts-1.2/fresh-systems.txt (Ubuntu Server 24.04.5 and Kali 2026.3, 28 Dec 2026). A name that ends in @ stands
+# for all services made from that template.
+SV_FRESH_BOTH='apparmor apt-daily apt-daily-upgrade console-setup cron cryptdisks cryptdisks-early dbus debug-shell dpkg-db-backup e2scrub@ e2scrub_all
+    e2scrub_fail@ e2scrub_reap emergency fstrim hwclock keyboard-setup kmod kmod-static-nodes ldconfig logrotate man-db ModemManager modprobe@ nftables
+    open-vm-tools pam_namespace polkit rescue rsync screen-cleanup ssh sudo sysstat sysstat-collect sysstat-summary system-update-cleanup tpm-udev udisks2
+    upower usb_modeswitch@ usbmuxd vgauth vmtoolsd x11-common'
+SV_FRESH_UBUNTU='apport apport-autoreport apport-coredump-hook@ apport-forward@ apt-news blk-availability bolt dm-event dmesg esm-cache finalrd
+    friendly-recovery fwupd fwupd-refresh gpu-manager grub-common grub-initrd-fallback iscsi iscsid lvm2-lvmpolld lvm2-monitor lxd-agent lxd-installer@
+    mdadm-grow-continue@ mdadm-last-resort@ mdcheck_continue mdcheck_start mdmon@ mdmonitor mdmonitor-oneshot motd-news multipath-tools
+    multipath-tools-boot multipathd networkd-dispatcher open-iscsi packagekit packagekit-offline-update pollinate procps rc-local rsyslog
+    secureboot-db setvtrgb snapd snapd.apparmor snapd.autoimport snapd.core-fixup snapd.failure snapd.recovery-chooser-trigger snapd.seeded
+    snapd.snap-repair snapd.system-shutdown sshd syslog thermald ua-reboot-cmds ua-timer ubuntu-advantage udev ufw unattended-upgrades
+    update-notifier-download update-notifier-motd uuidd xfs_scrub@ xfs_scrub_all xfs_scrub_fail@'
+SV_FRESH_KALI='accounts-daemon apache-htcacheclean apache-htcacheclean@ apache2 apache2@ atftpd auth-rpcgss-module avahi-daemon blueman-mechanism bluetooth
+    capsule@ colord configure-printer@ cups cups-browsed
+    display-manager dns2tcpd faraday geoclue gophish grub-install-devices grub2-common gvmd haveged httpd httpd@ ifup@ ifupdown-pre ifupdown-wait-online
+    iio-sensor-proxy inetsim iodined ipp-usb ipsec kismet lightdm lm-sensors mariadb mariadb@ miredo mosquitto mysql mysqld networking NetworkManager
+    NetworkManager-dispatcher NetworkManager-wait-online nfs-common nfs-idmapd nfs-utils nginx nm-priv-helper nmbd notus-scanner openvpn openvpn-client@
+    openvpn-server@ openvpn@ ospd-openvas pcscd pg_basebackup@ pg_compresswal@ pg_dump@ pg_receivewal@ phpsessionclean plocate-updatedb
+    polkit-agent-helper@ portmap postgresql postgresql@ powershell-empire ppp@ ptunnel redis-server redis-server@ redsocks
+    regenerate-ssh-host-keys rpc-gssd rpc-statd rpc-statd-notify rpc-svcgssd rpcbind rtkit-daemon samba-bgqd saned saned@ smartd smartmontools smbd snmpd
+    speech-dispatcher speech-dispatcherd sshd-keygen sshd-unix-local@ sshd-vsock@ sshd@ sslh strongswan-starter stunnel@ sysstat-rotate vpnc@
+    wacom-inputattach@ wpa_supplicant wpa_supplicant-nl80211@ wpa_supplicant-wired@ wpa_supplicant@ wtmpdb-update-boot'
+# start scripts in /etc/init.d that a fresh Kali has although no service of that name exists
+SV_FRESH_INITD='procps'
+
+SV_ROOT=''                                          # empty in real use. The tests set it to a folder with made-up files
+SV_WATCH=15                                         # seconds that F and R watch a service
+SV_BAD_UNIT=(); SV_BAD_NAME=(); SV_BAD_KIND=(); SV_BAD_WHY=(); SV_BAD_SINCE=()
+SV_BAD_CASE=(); SV_BAD_HELP=()                      # for this page only: the case in more detail, what a person does first
+SV_UNITS=(); SV_COUNT=0; SV_COUNT_ON=0; SV_ENDED=()
+declare -A SV_LOAD=() SV_ACT=() SV_SUB=() SV_FILE=() SV_TYPE=() SV_RES=() SV_COND=() SV_CONDAT=() SV_CODE=() SV_STAT=() SV_NR=() SV_TRIG=()
+declare -A SV_WANT=() SV_START=() SV_EXIT=() SV_END=() SV_JOB=() SV_STATE=() SV_N=()
+SV_ASK=''                                           # a service that F or R has just seen ending: one new start is enough then
+SV_FILES_READ=0
+SV_OLD=()
+SV_PAGE=''; SV_HELP=''; SV_TAG=''; SV_STOP=''
+SV_C_UNIT=(); SV_C_TEXT=(); SV_REC=''; SV_REAL=''
+SV_W=''; SV_W_SECS=0; SV_W_KEY=0; SV_W_NOTE=''
+SV_L_ANY=0; SV_L_OWN=''; SV_L_OWNPORT=''; SV_L_CHILD=''; SV_L_SYS=''; SV_L_MISTAKE=''; SV_L_COND=''
+SV_L_CTRL=''; SV_L_STOP=0; SV_L_DEP=0; SV_L_MANY=0; SV_L_LATE=0; SV_L_AGAIN=()
+
+# ---- names ----------------------------------------------------------------------------
+
+cl_services_name() {
+    # cl_services_name UNIT -> CL_OUT: the name as people write it (nginx.service -> nginx)
+    CL_OUT=${1%.service}
+    CL_OUT=${CL_OUT//\\x2d/-}
+}
+
+cl_services_valid() {
+    # 0 when UNIT can go on a command line as the name of a service
+    [[ ${1:-} =~ ^[A-Za-z0-9_][A-Za-z0-9:_.@\\-]{0,240}\.service$ ]]
+}
+
+cl_services_fresh() {
+    # cl_services_fresh UNIT - 0 when a fresh installation of this system has that service too
+    local name=${1%.service} list
+    case $name in
+        cyberlab-* | snap.* | user@* | user-runtime-dir@* | getty@* | serial-getty@* | console-getty | container-getty@* | getty-static | autovt@*) return 0 ;;
+        systemd-* | initrd-* | plymouth* | dbus-org.* | cloud-init* | cloud-config | cloud-final | netplan-* | breakpoint-* | quotaon*) return 0 ;;
+    esac
+    [[ $name == *@* ]] && name=${name%%@*}@
+    case ${CL_ID:-} in
+        ubuntu) list="$SV_FRESH_BOTH $SV_FRESH_UBUNTU" ;;
+        kali) list="$SV_FRESH_BOTH $SV_FRESH_KALI" ;;
+        *) list="$SV_FRESH_BOTH $SV_FRESH_UBUNTU $SV_FRESH_KALI" ;;
+    esac
+    [[ " ${list//[[:space:]]/ } " == *" $name "* ]]
+}
+
+cl_services_unasked() {
+    # 0 for the parts of a fresh system that are switched on and that nothing starts there: that is how it should be
+    cl_services_fresh "$1" || return 1
+    case $1 in cloud-* | gpu-manager.service | snapd*) return 0 ;; esac
+    cl_services_hands "$1"
+}
+
+cl_services_later() {
+    # 0 when UNIT was switched on after this computer came up: the link that switches it on is younger than the start
+    local link at came CL_OUT=''            # (CL_OUT of the caller stays as it is)
+    cl_started "$SV_ROOT" || return 1
+    came=$CL_OUT
+    for link in "$SV_ROOT"/etc/systemd/system/*.wants/"$1" "$SV_ROOT"/etc/systemd/system/*.requires/"$1"; do
+        [ -L "$link" ] || continue
+        at=$(stat -c %Y -- "$link" 2>/dev/null)
+        if [[ $at =~ ^[0-9]{1,12}$ ]] && [ "$at" -gt "$came" ]; then return 0; fi
+    done
+    return 1
+}
+
+cl_services_hands() {
+    # cl_services_hands UNIT - 0 when F and R are not offered for it -> CL_OUT: what it belongs to, SV_PAGE: the page of
+    # the toolbox that deals with it, or ''
+    local name=${1%.service}
+    SV_PAGE=''
+    case $name in
+        ssh | sshd | ssh@* | sshd@* | ssh-* | sshd-* | regenerate-ssh-host-keys) CL_OUT='remote sign-in (SSH)'; SV_PAGE='Remote access > Remote sign-in (SSH)' ;;
+        *vnc* | *VNC*) CL_OUT='the remote desktop (VNC)'; SV_PAGE='Remote access > Remote desktop (VNC)' ;;
+        cyberlab-*) CL_OUT='the toolbox itself' ;;
+        NetworkManager* | nm-* | networking | systemd-network* | networkd-dispatcher | netplan-* | wpa_supplicant* | dhcpcd* | dhclient* | ifup* | connman* | ModemManager)
+            CL_OUT='the network of this computer'; SV_PAGE='Network and firewall > Network' ;;
+        dnsmasq* | named* | bind9* | unbound*) CL_OUT='DNS (it turns names into addresses)' ;;
+        systemd-resolved | resolvconf* | nscd | avahi-daemon) CL_OUT='DNS (it turns names into addresses)'; SV_PAGE='Network and firewall > A name is not found' ;;
+        sssd* | realmd | winbind | nslcd | oddjobd) CL_OUT='the sign-in with accounts of a domain'; SV_PAGE='Windows domain, shared folder > Windows domain' ;;
+        systemd-logind | systemd-user* | user@* | user-runtime-dir@* | *getty* | autovt@* | lightdm* | gdm* | sddm* | lxdm | xdm | display-manager | polkit* | dbus | dbus-* | accounts-daemon | pam_namespace)
+            CL_OUT='the sign-in at this computer' ;;
+        systemd-timesyncd | systemd-timedated | systemd-time-wait-sync | chrony* | ntp | ntpd | ntp-* | ntpsec* | openntpd | hwclock) CL_OUT='the clock'; SV_PAGE='Time and time zone' ;;
+        ufw | nftables | firewalld | iptables* | ip6tables* | netfilter-persistent) CL_OUT='the firewall'; SV_PAGE='Network and firewall > Who can reach this program?' ;;
+        apparmor* | snapd.apparmor) CL_OUT='AppArmor (the protection that fences programs in)' ;;
+        systemd-journal* | auditd) CL_OUT='the system log' ;;
+        rsyslog* | syslog*) CL_OUT='the system log'; SV_PAGE='Services and logs > Send the logs to a SIEM' ;;
+        systemd-fsck* | systemd-growfs* | systemd-remount-fs | systemd-quotacheck* | quotaon* | lvm2-* | dm-event | blk-availability | multipath* | mdadm* | mdmon* | mdcheck* | iscsi* | open-iscsi | udisks2 | cryptdisks* | \
+            e2scrub* | xfs_scrub* | fstrim | finalrd | zfs* | zed | smartd | smartmontools) CL_OUT='the disks'; SV_PAGE='Disk space' ;;
+        systemd-* | initrd-* | plymouth* | emergency | rescue | debug-shell | modprobe@* | kmod* | udev | ldconfig | system-update-cleanup | breakpoint-*) CL_OUT='the innermost parts of Linux itself' ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
+cl_services_when() {
+    # cl_services_when "Mon 2026-12-28 03:30:55 UTC" -> CL_OUT: 03:30 for today, else 28 Dec 03:30; '' when it is no time
+    local today months='JanFebMarAprMayJunJulAugSepOctNovDec' m
+    CL_OUT=''
+    [[ ${1:-} =~ ([0-9]{4})-([0-9]{2})-([0-9]{2})[[:space:]]([0-9]{2}:[0-9]{2}) ]] || return 1
+    printf -v today '%(%Y-%m-%d)T' -1
+    CL_OUT=${BASH_REMATCH[4]}
+    if [ "$today" != "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]}" ]; then
+        m=$((10#${BASH_REMATCH[2]}))
+        CL_OUT="$((10#${BASH_REMATCH[3]})) ${months:(m - 1) * 3:3} $CL_OUT"
+    fi
+    return 0
+}
+
+cl_services_at() {
+    # cl_services_at SINCE -> CL_OUT: " at 09:12" or " on 27 Dec 09:12", '' for no time
+    CL_OUT=${1:-}
+    if [[ $CL_OUT == *' '* ]]; then CL_OUT=" on $CL_OUT"; elif [ -n "$CL_OUT" ]; then CL_OUT=" at $CL_OUT"; fi
+}
+
+# ---- reading --------------------------------------------------------------------------
+
+cl_services_alive() {
+    # 0 when systemd runs here (it does not in most containers)
+    [ -d "$SV_ROOT/run/systemd/system" ] && cl_have systemctl
+}
+
+cl_services_read() {
+    # What systemd knows, in one call -> the SV_ tables. The sockets, timers and targets are only read for their state: they say
+    # whether a service is started when it is needed, and whether something asked for it. -> 1 when it could not be read
+    local line id='' load='' act='' sub='' file='' type='' res='' cond='' condat='' code='' stat='' nr='' trig='' want='' run='' xit='' ended='' change='' job=''
+    SV_LOAD=(); SV_ACT=(); SV_SUB=(); SV_FILE=(); SV_TYPE=(); SV_RES=(); SV_COND=(); SV_CONDAT=(); SV_CODE=(); SV_STAT=(); SV_NR=(); SV_TRIG=()
+    SV_WANT=(); SV_START=(); SV_EXIT=(); SV_END=(); SV_JOB=(); SV_UNITS=()
+    cl_read systemctl show --all --type=service --type=socket --type=path --type=timer --type=target \
+        -p Id,LoadState,ActiveState,SubState,UnitFileState,Type,Result,ConditionResult,ConditionTimestampMonotonic,ExecMainCode,ExecMainStatus \
+        -p NRestarts,TriggeredBy,WantedBy,RequiredBy,ExecMainStartTimestamp,InactiveExitTimestamp,InactiveEnterTimestamp,StateChangeTimestamp,Job || return 1
+    while IFS= read -r line; do
+        case $line in
+            Id=*) id=${line#*=} ;;
+            LoadState=*) load=${line#*=} ;;
+            ActiveState=*) act=${line#*=} ;;
+            SubState=*) sub=${line#*=} ;;
+            UnitFileState=*) file=${line#*=} ;;
+            Type=*) type=${line#*=} ;;
+            Result=*) res=${line#*=} ;;
+            ConditionResult=*) cond=${line#*=} ;;
+            ConditionTimestampMonotonic=*) condat=${line#*=} ;;
+            ExecMainCode=*) code=${line#*=} ;;
+            ExecMainStatus=*) stat=${line#*=} ;;
+            NRestarts=*) nr=${line#*=} ;;
+            TriggeredBy=*) trig=${line#*=} ;;
+            WantedBy=* | RequiredBy=*) want+=" ${line#*=}" ;;
+            ExecMainStartTimestamp=*) run=${line#*=} ;;
+            InactiveExitTimestamp=*) xit=${line#*=} ;;
+            InactiveEnterTimestamp=*) ended=${line#*=} ;;
+            StateChangeTimestamp=*) change=${line#*=} ;;
+            Job=*) job=${line#*=} ;;
+            '')
+                if [ -n "$id" ]; then
+                    SV_ACT[$id]=$act
+                    if cl_services_valid "$id"; then
+                        SV_LOAD[$id]=$load; SV_SUB[$id]=$sub; SV_FILE[$id]=$file; SV_TYPE[$id]=$type; SV_RES[$id]=$res; SV_COND[$id]=$cond
+                        SV_CONDAT[$id]=${condat:-0}; SV_CODE[$id]=$code; SV_STAT[$id]=$stat; SV_NR[$id]=0; SV_TRIG[$id]=$trig; SV_WANT[$id]=$want
+                        if [[ $nr =~ ^[0-9]{1,9}$ ]]; then SV_NR[$id]=$((10#$nr)); fi
+                        SV_START[$id]=${run:-$xit}; SV_EXIT[$id]=$xit; SV_END[$id]=${ended:-$change}; SV_JOB[$id]=$job
+                    fi
+                fi
+                id=''; load=''; act=''; sub=''; file=''; type=''; res=''; cond=''; condat=''; code=''; stat=''; nr=''; trig=''; want=''; run=''; xit=''; ended=''; change=''; job=''
+                ;;
+        esac
+    done < <(printf '%s\n\n' "$CL_OUT")          # (not <<<: bash writes a long text into a file then, and with a full disk there is none)
+    [ "${#SV_LOAD[@]}" -gt 0 ] || return 1
+    mapfile -t SV_UNITS < <(printf '%s\n' "${!SV_LOAD[@]}" | LC_ALL=C sort -f)
+    return 0
+}
+
+cl_services_on() {
+    # 0 when the service UNIT is switched on: it starts with the computer (F and R ask about any service they have just started)
+    [ "$1" != "$SV_ASK" ] || return 0
+    case ${SV_FILE[$1]:-} in
+        enabled | enabled-runtime) return 0 ;;
+        generated) [[ ${SV_WANT[$1]:-} == *[![:space:]]* ]] && return 0 ;;     # an old start script with a start link
+    esac
+    return 1
+}
+
+cl_services_any_active() {
+    # cl_services_any_active UNIT... - 0 when one of them is active
+    local u
+    for u in "$@"; do [ "${SV_ACT[$u]:-}" = 'active' ] && return 0; done
+    return 1
+}
+
+cl_services_log() {
+    # cl_services_log UNIT RESTARTS - the last lines of a service since the computer came up, on standard output. For one that was
+    # started again three times or more also the moments of the last three (the number is systemd's own for that message)
+    cl_read -t 4 journalctl -b -q -u "$1" -n 40 -o short-iso --no-pager
+    # no line at all is only an answer when somebody asks who may read the log
+    if [ "$CL_RC" -gt 1 ] || { [ -z "$CL_OUT" ] && { [ "$CL_RC" -ne 0 ] || [ "$EUID" != 0 ]; }; }; then printf '#unread\n'; fi
+    printf '%s\n' "$CL_OUT"
+    if [ "$2" -ge 3 ]; then
+        cl_read -t 4 journalctl -b -q -u "$1" MESSAGE_ID=5eb03494b6584870a536b337290809b3 -n 3 -o short-unix --no-pager
+        printf '#restarts\n%s\n' "$CL_OUT"
+    fi
+}
+
+cl_services_hear() {
+    # cl_services_hear UNIT START TEXT - what the log says about the last run (pure) -> SV_L_*. START like 2026-12-28T03:30:55: older
+    # lines of the program are from an earlier run; '' = all runs count (a service that starts again and again).
+    # SV_L_OWNPORT: "tcp 8080", with " last" behind it when it stood in the very last line. SV_L_STOP: 2 = it was told to stop.
+    # "systemd[1]" is the system, "(name)[123]" the system on its way to start the program; everything else is the program itself.
+    local unit=$1 start=$2 line at rest who msg old cur='' weak='' prev='' pcur='' pprev='' after=0 inlist=0
+    local re='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8})[^ ]* [^ ]* (.*)$'
+    SV_L_ANY=0; SV_L_CHILD=''; SV_L_SYS=''; SV_L_MISTAKE=''; SV_L_COND=''; SV_L_CTRL=''; SV_L_STOP=0; SV_L_DEP=0; SV_L_MANY=0; SV_L_LATE=0; SV_L_AGAIN=()
+    while IFS= read -r line; do
+        case $line in '#restarts') inlist=1; continue ;; '#unread') SV_L_ANY=2; continue ;; esac
+        if [ "$inlist" = 1 ]; then
+            if [[ $line =~ ^([0-9]{9,11})\. ]]; then SV_L_AGAIN+=("${BASH_REMATCH[1]}"); fi
+            continue
+        fi
+        [[ $line =~ $re ]] || continue
+        at=${BASH_REMATCH[1]}; rest=${BASH_REMATCH[2]}
+        [[ $rest == *': '* ]] || continue
+        who=${rest%%: *}; msg=${rest#*: }
+        SV_L_ANY=1
+        old=0
+        if [ -n "$start" ] && [[ $at < $start ]]; then old=1; fi
+        case $who in
+            systemd | 'systemd['*)
+                case $msg in
+                    'Stopping '*) SV_L_STOP=2 ;;
+                    'Stopped '*) [ "$SV_L_STOP" = 2 ] || SV_L_STOP=1 ;;
+                    'Starting '* | 'Started '*) SV_L_STOP=0; SV_L_DEP=0; SV_L_MANY=0 ;;
+                    *'Scheduled restart job'*)
+                        SV_L_STOP=0
+                        if [ -n "$cur$weak" ]; then prev=${cur:-$weak}; pprev=$pcur; fi
+                        cur=''; weak=''; pcur=''
+                        ;;
+                    'Dependency failed for '* | *"failed with result 'dependency'"*) SV_L_DEP=1 ;;
+                    *'Start request repeated too quickly'*) SV_L_MANY=1 ;;
+                    *'was skipped because of'*'('*')'*) SV_L_COND=${msg##*'('}; SV_L_COND=${SV_L_COND%%')'*} ;;
+                    *', ignoring'*) ;;
+                    /*:[0-9]*': '*) SV_L_MISTAKE=$msg ;;
+                    "$unit: "*' Refusing.') SV_L_MISTAKE=${msg#"$unit: "}; SV_L_MISTAKE=${SV_L_MISTAKE%' Refusing.'} ;;
+                    *)
+                        [ "$old" = 0 ] || continue
+                        case $msg in
+                            *'Control process exited, code=exited, status='*) SV_L_CTRL=${msg##*status=}; SV_L_CTRL=${SV_L_CTRL%%/*} ;;
+                            *'start operation timed out'* | *'start-pre operation timed out'*) SV_L_LATE=1 ;;
+                            *"Failed to spawn "* | *'Failed with result'*) ;;
+                            "$unit: Failed to "*) SV_L_SYS=${msg#"$unit: "} ;;
+                        esac
+                        ;;
+                esac
+                ;;
+            '('*)
+                if [ "$old" = 0 ]; then SV_L_CHILD=${msg#"$unit: "}; fi
+                ;;
+            *)
+                [ "$old" = 0 ] && [[ $msg == *[![:space:]]* ]] || continue
+                # a line that begins with blanks belongs to the one above it: it only counts when there is no other
+                if [[ $msg == [[:space:]]* ]]; then weak=$msg; else cur=$msg; after=$((after + 1)); fi
+                # a port that was taken a long time before the end is not the reason for the end
+                if cl_services_port "$msg"; then pcur="$CL_OUT last"; after=0; elif [ "$after" -gt 6 ]; then pcur=''; elif [ "$after" -gt 0 ]; then pcur=${pcur% last}; fi
+                ;;
+        esac
+    done <<<"$3"
+    if [ -z "$start" ] && [ "${SV_SUB[$unit]:-}" != 'auto-restart' ] && [ "${SV_SUB[$unit]:-}" != 'auto-restart-queued' ]; then
+        # it runs at this moment: what it said last before its last end is the interesting line
+        SV_L_OWN=$prev; SV_L_OWNPORT=$pprev
+    else
+        SV_L_OWN=${cur:-${weak:-$prev}}; SV_L_OWNPORT=${pcur:-$pprev}
+    fi
+    return 0
+}
+
+cl_services_port() {
+    # cl_services_port LINE - 0 when the line says that a port is taken and names the port -> CL_OUT "tcp 8080"
+    local text=${1,,} port='' proto='tcp'
+    local addr='(([0-9]{1,3}\.){3}[0-9]{1,3}|\]|\*|::|>|localhost|[[:space:]]):([0-9]{1,5})([^0-9:]|:[^0-9]|$)'
+    case $text in *'already in use'* | *'address in use'* | *eaddrinuse* | *'already allocated'*) ;; *) return 1 ;; esac
+    if [[ $text =~ $addr ]]; then port=${BASH_REMATCH[3]}
+    elif [[ $text =~ (^|[^a-z])port[[:space:]:=#]{1,3}([0-9]{1,5})([^0-9]|$) ]]; then port=${BASH_REMATCH[2]}; fi
+    cl_is_port "$port" || return 1
+    [[ $text =~ (^|[^a-z])udp ]] && proto='udp'
+    CL_OUT="$proto $port"
+    return 0
+}
+
+# ---- what is wrong --------------------------------------------------------------------
+
+cl_services_faults() {
+    # -> SV_BAD_* (see the head of this file), and SV_STATE: how every service is, in one word. 1: could not be read
+    local u i n k state text now last gap most fd up='' one='@[0-9]+-[0-9a-fA-F.:]+(_[0-9]+)?-[0-9a-fA-F.:]+(_[0-9]+)?(-[0-9]+)?[.]service$'
+    local -a ask=() pre=() fds=() keep=() order=() lines=()
+    local -a l_own=() l_port=() l_child=() l_sys=() l_mis=() l_ctrl=() l_flag=()
+    SV_BAD_UNIT=(); SV_BAD_NAME=(); SV_BAD_KIND=(); SV_BAD_WHY=(); SV_BAD_SINCE=(); SV_BAD_CASE=(); SV_BAD_HELP=()
+    SV_STATE=(); SV_ENDED=(); SV_COUNT=0; SV_COUNT_ON=0
+    cl_services_alive || return 1
+    cl_services_read || return 1
+
+    # 1. the state of every service. A word with a ? needs a look into the log
+    for u in "${SV_UNITS[@]}"; do
+        state=''
+        # one of these is made for each connection to a socket and is gone with it (NAME@17-1201-1000, or with one more number): when it ended with an error, that
+        # was one try, for example a mistyped password (polkit-agent-helper on Kali), and no service that does not run
+        if [[ $u =~ $one ]]; then continue; fi
+        case ${SV_LOAD[$u]} in
+            masked) [ "${SV_ACT[$u]}" = 'active' ] || state='blocked' ;;     # (a block does not end what runs already)
+            not-found) if [ "${SV_ACT[$u]}" = 'failed' ]; then state='gone?'; else continue; fi ;;
+            loaded | merged) ;;
+            *) if [ "${SV_ACT[$u]}" = 'active' ]; then :; elif cl_services_on "$u"; then state='mistake?'; else state='off'; fi ;;
+        esac
+        SV_COUNT=$((SV_COUNT + 1))
+        if cl_services_on "$u"; then SV_COUNT_ON=$((SV_COUNT_ON + 1)); fi
+        if [ -z "$state" ]; then
+            case ${SV_ACT[$u]} in
+                failed) state='failed?' ;;
+                inactive)
+                    if ! cl_services_on "$u"; then state='off'
+                    elif [[ ${SV_JOB[$u]} == *[1-9]* ]]; then state='starting'
+                    # (word splitting on purpose: a list of unit names)
+                    elif cl_services_any_active ${SV_TRIG[$u]}; then state='onneed'
+                    elif [ "${SV_COND[$u]}" = 'no' ] && [ "${SV_CONDAT[$u]}" != 0 ]; then state='notmet'
+                    elif [ -z "${SV_EXIT[$u]}" ]; then
+                        if [ "$u" = "$SV_ASK" ] || cl_services_any_active ${SV_WANT[$u]}; then state='never?'; else state='unasked'; fi
+                    else
+                        case ${SV_TYPE[$u]} in oneshot | idle) state='did' ;; *) state='ended?' ;; esac
+                    fi
+                    ;;
+                deactivating) state='stopping' ;;
+                *)
+                    if [[ ${SV_SUB[$u]} == auto-restart* ]]; then state='loop?'
+                    elif [ "${SV_NR[$u]}" -ge 3 ] || { [ "$u" = "$SV_ASK" ] && [ "${SV_NR[$u]}" -ge 1 ]; }; then state='again?'
+                    elif [ "${SV_ACT[$u]}" = 'activating' ]; then state='starting'
+                    elif [ "${SV_SUB[$u]}" = 'exited' ]; then state='didstays'
+                    else state='runs'; fi
+                    ;;
+            esac
+        fi
+        SV_STATE[$u]=$state
+        if [[ $state == *'?' ]]; then ask+=("$u"); pre+=("${state%?}"); fi
+    done
+
+    # 2. their last lines in the system log, up to eight at the same time
+    printf -v now '%(%s)T' -1
+    for ((i = 0; i < ${#ask[@]}; i += 8)); do
+        fds=()
+        for ((k = i; k < i + 8 && k < ${#ask[@]}; k++)); do
+            exec {fd}< <(cl_services_log "${ask[k]}" "${SV_NR[${ask[k]}]}" 2>/dev/null)
+            fds+=("$fd")
+        done
+        for ((k = i; k < i + ${#fds[@]}; k++)); do
+            fd=${fds[k - i]}
+            text=$(cat <&"$fd" | tr -d '\000')
+            exec {fd}<&-
+            u=${ask[k]}; state=${pre[k]}
+            last=${SV_EXIT[$u]:-${SV_END[$u]}}
+            if [ "$state" != 'loop' ] && [ "$state" != 'again' ] && [[ $last =~ ([0-9-]{10})[[:space:]]([0-9:]{8}) ]]; then last="${BASH_REMATCH[1]}T${BASH_REMATCH[2]}"; else last=''; fi
+            cl_services_hear "$u" "$last" "$text"
+            case $state in
+                again)
+                    # it runs at this moment. It is a fault when it did not stay up longer than before: not when it needed some tries
+                    # at the start of the computer and runs since then, and not for a crash of last week
+                    n=${#SV_L_AGAIN[@]}
+                    state='runs'; most=7200
+                    # the prompt at the screen starts afresh each time somebody signs out
+                    [[ $u != *getty* ]] || most=10
+                    if [ "$u" = "$SV_ASK" ]; then state='loop'
+                    elif [ "$n" -ge 3 ]; then
+                        gap=$((SV_L_AGAIN[n - 1] - SV_L_AGAIN[n - 2]))
+                        if [ $((SV_L_AGAIN[n - 2] - SV_L_AGAIN[n - 3])) -gt "$gap" ]; then gap=$((SV_L_AGAIN[n - 2] - SV_L_AGAIN[n - 3])); fi
+                        last=$((now - SV_L_AGAIN[n - 1]))
+                        # (a moment in the future: the clock ran ahead then and was set back since, so it says nothing about now)
+                        if [ "$gap" -le "$most" ] && [ "$last" -ge -60 ] && { [ "$last" -le 60 ] || [ "$last" -le $((gap * 2)) ]; }; then state='loop'; fi
+                    elif [ "$SV_L_ANY" != 1 ] && [ "$most" = 7200 ]; then
+                        # the log could not be read: only a start less than a minute ago counts
+                        printf -v last '%(%Y-%m-%d %H:%M:%S)T' $((now - 60))
+                        printf -v gap '%(%Y-%m-%d %H:%M:%S)T' $((now + 60))
+                        if [[ ${SV_START[$u]} == *' '* && ! ${SV_START[$u]#* } < $last && ! ${SV_START[$u]#* } > $gap ]]; then state='loop'; fi
+                    fi
+                    ;;
+                failed) if [ "$SV_L_STOP" = 2 ]; then state='stopped'; fi ;;
+                ended)
+                    if [ "$SV_L_DEP" = 1 ]; then state='needs'
+                    elif [ "$SV_L_STOP" != 0 ] || [ "${SV_CODE[$u]}" = 2 ]; then state='stopped'
+                    elif [ "$SV_L_ANY" != 1 ]; then state='unsure'
+                    else
+                        case ${SV_TYPE[$u]} in
+                            notify | notify-reload | forking) state='quit' ;;
+                            *) SV_ENDED+=("$u") ;;
+                        esac
+                    fi
+                    ;;
+                never)
+                    if [ "$SV_L_DEP" = 1 ]; then state='needs'
+                    # (a VNC server that the toolbox switched on for the next start of the computer is no fault either)
+                    elif [ "$u" != "$SV_ASK" ] && { cl_services_unasked "$u" || { cl_services_hands "$u" && cl_services_later "$u"; }; }; then state='unasked'; fi
+                    ;;
+            esac
+            SV_STATE[$u]=$state
+            case $state in runs | ended | unasked) continue ;; esac
+            keep+=("$u")
+            l_own+=("${SV_L_OWN//[[:cntrl:]]/ }"); l_child+=("${SV_L_CHILD//[[:cntrl:]]/ }"); l_sys+=("${SV_L_SYS//[[:cntrl:]]/ }"); l_mis+=("${SV_L_MISTAKE//[[:cntrl:]]/ }")
+            l_port+=("$SV_L_OWNPORT"); l_ctrl+=("$SV_L_CTRL"); l_flag+=("$SV_L_ANY $SV_L_MANY $SV_L_LATE")
+        done
+    done
+    [ "${#keep[@]}" -gt 0 ] || return 0
+
+    # 3. all their lines go through the filter for passwords in one call; then the words
+    text=''
+    for i in "${!keep[@]}"; do text+="${l_own[i]}"$'\n'"${l_child[i]}"$'\n'"${l_sys[i]}"$'\n'"${l_mis[i]}"$'\n'; done
+    if cl_hide "$text"; then mapfile -t lines <<<"$CL_OUT"; fi
+    for k in new fresh; do
+        for i in "${!keep[@]}"; do if cl_services_fresh "${keep[i]}"; then up='fresh'; else up='new'; fi; if [ "$up" = "$k" ]; then order+=("$i"); fi; done
+    done
+    for i in "${order[@]}"; do
+        u=${keep[i]}; state=${SV_STATE[$u]}
+        SV_L_OWN='(its last line cannot be shown: the filter that hides passwords failed)'; SV_L_CHILD=''; SV_L_SYS=''; SV_L_MISTAKE=''
+        if [ "${#lines[@]}" -ge $((${#keep[@]} * 4)) ]; then SV_L_OWN=${lines[i * 4]}; SV_L_CHILD=${lines[i * 4 + 1]}; SV_L_SYS=${lines[i * 4 + 2]}; SV_L_MISTAKE=${lines[i * 4 + 3]}; fi
+        SV_L_OWNPORT=${l_port[i]}; SV_L_CTRL=${l_ctrl[i]}
+        read -r SV_L_ANY SV_L_MANY SV_L_LATE <<<"${l_flag[i]}"
+        cl_services_why "$u" "$state"
+        cl_clean "$CL_OUT"
+        # (a quoted line that has its own full stop, or ! or ?, gets no second one)
+        text=$CL_OUT
+        for k in . ! '?'; do text=${text//"$k\"."/"$k\""}; done
+        SV_BAD_WHY+=("$text"); SV_BAD_HELP+=("$SV_HELP"); SV_BAD_CASE+=("$state"); SV_BAD_UNIT+=("$u")
+        cl_services_name "$u"; SV_BAD_NAME+=("$CL_OUT")
+        if [ "$state" = 'loop' ]; then SV_BAD_KIND+=('loop'); elif [ "${SV_ACT[$u]}" = 'failed' ]; then SV_BAD_KIND+=('failed'); else SV_BAD_KIND+=('down'); fi
+        CL_OUT=''
+        case $state in failed | gone | stopped | unsure | quit) cl_services_when "${SV_END[$u]}" ;; esac
+        SV_BAD_SINCE+=("$CL_OUT")
+    done
+    return 0
+}
+
+cl_services_prop() {
+    # cl_services_prop UNIT PROPERTY -> CL_OUT: its value, one line for each when there are several (Environment files). A line of a
+    # value that has line breaks in it is left out
+    local line out=''
+    cl_read -t 5 systemctl show -p "$2" "$1" || { CL_OUT=''; return 1; }
+    while IFS= read -r line; do if [[ $line == "$2="* ]]; then out+="${out:+$'\n'}${line#*=}"; fi; done <<<"$CL_OUT"
+    CL_OUT=$out
+    [ -n "$out" ]
+}
+
+cl_services_last_words() {
+    # -> CL_OUT: a sentence with the last line of the program itself
+    local text
+    cl_trim "$SV_L_OWN"; text=$CL_OUT
+    if [ "${#text}" -gt 170 ]; then text="${text:0:168}.."; fi
+    if [ -n "$text" ]; then CL_OUT="Its last line says: \"$text\"."
+    elif [ "$SV_L_ANY" = 1 ]; then CL_OUT='It wrote no line of its own into the system log (some products keep a log file of their own).'
+    elif [ "$SV_L_ANY" = 2 ]; then CL_OUT='What it wrote last is not known: the system log could not be read.'
+    else CL_OUT='The system log has no line about it.'; fi
+}
+
+cl_services_why() {
+    # cl_services_why UNIT STATE -> CL_OUT: why, in plain words; SV_HELP: what a person has to do before F can help, or ''
+    local u=$1 state=$2 code text='' n
+    SV_HELP=''
+    if [ "$u $state" = 'systemd-networkd-wait-online.service failed' ]; then
+        # (the same sentence as in 40-overview.sh)
+        CL_OUT='This one waits at start-up until the network is ready; it fails when an adapter gets no address.'
+        return 0
+    fi
+    case $state in
+        gone)
+            CL_OUT='The file that describes this service is gone: the product was probably removed. Only the note of its last error is left, until the next restart of the computer.'
+            return 0 ;;
+        mistake)
+            CL_OUT='Its service file has a mistake, so the system does not start it.'
+            if [[ $SV_L_MISTAKE =~ ^(/[^:]+):([0-9]+):[[:space:]](.*)$ ]]; then CL_OUT="Its service file ${BASH_REMATCH[1]} has a mistake in line ${BASH_REMATCH[2]}, so the system does not start it: \"${BASH_REMATCH[3]:0:170}\"."
+            elif [ -n "$SV_L_MISTAKE" ]; then CL_OUT="Its service file has a mistake, so the system does not start it: \"${SV_L_MISTAKE:0:170}\"."; fi
+            SV_HELP='Correct that file.'
+            return 0 ;;
+        stopped)
+            CL_OUT='Somebody stopped it, or another program did: it did not end by itself.'
+            if [ "${SV_ACT[$u]}" = 'failed' ]; then CL_OUT='Somebody stopped it, or another program did, and it reported an error while it ended.'; fi
+            return 0 ;;
+        unsure)
+            CL_OUT='Whether somebody stopped it or it ended by itself is not known: the system log has no line about it.'
+            [ "$SV_L_ANY" != 2 ] || CL_OUT=${CL_OUT/has no line about it/could not be read}
+            return 0 ;;
+        never)
+            if cl_started "$SV_ROOT"; then
+                printf -v text '%(x %Y-%m-%d %H:%M:%S)T' "$CL_OUT"
+                cl_services_when "$text"
+                CL_OUT="It was not started since the computer came up ($CL_OUT)."
+            else CL_OUT='It was not started since the computer came up.'; fi
+            if cl_services_later "$u"; then CL_OUT='It was switched on after the computer came up, and nobody has started it since. It starts with the next start of the computer.'; fi
+            return 0 ;;
+        needs) cl_services_why_needs "$u"; return 0 ;;
+        quit) cl_services_last_words; CL_OUT="It ended by itself without an error, although it is made to keep running. $CL_OUT"; return 0 ;;
+        loop)
+            if [ "${SV_NR[$u]}" -eq 0 ]; then text='It ended a moment ago, and the system is about to start it again. '
+            else
+                text="The system started it again ${SV_NR[$u]} times"
+                [ "${SV_NR[$u]}" -ne 1 ] || text='The system had to start it again'
+                if [[ ${SV_SUB[$u]} == auto-restart* ]]; then cl_services_when "${SV_END[$u]}" ; cl_services_at "$CL_OUT"; text+=", it ended last$CL_OUT, and it will be started once more"
+                else cl_services_when "${SV_START[$u]}" ; cl_services_at "$CL_OUT"; text+="${CL_OUT:+, the last time$CL_OUT}"; fi
+                text+='. '
+            fi
+            ;;
+    esac
+    code=${SV_STAT[$u]:-0}
+    [[ $code =~ ^[0-9]{1,3}$ ]] || code=0
+    if [ "${SV_CODE[$u]}" != 1 ]; then code=0; fi
+    n=0
+    if [ "$code" = 0 ] && [ "${SV_RES[$u]}" = 'exit-code' ] && [[ $SV_L_CTRL =~ ^[0-9]{1,3}$ ]]; then code=$SV_L_CTRL; n=1; fi
+    cl_services_why_ended "$u" "$code" "$n"
+    if [ "$SV_L_MANY" = 1 ] && [ "$state" != 'loop' ]; then CL_OUT+=' The system tried it several times and then gave up.'; fi
+    CL_OUT=$text$CL_OUT
+}
+
+cl_services_why_ended() {
+    # cl_services_why_ended UNIT CODE CTRL - why the last run ended -> CL_OUT, SV_HELP. CTRL = 1: it was a step before the start
+    local u=$1 code=$2 ctrl=$3 file='' line who='' step='Its program reported an error (code '
+    if [ "$ctrl" = 1 ]; then step='A step before the start of the program failed (code '; fi
+    if [ -n "$SV_L_OWNPORT" ]; then cl_services_why_port "$u" "$SV_L_OWNPORT"; return 0; fi
+    case ${SV_RES[$u]} in
+        oom-kill)
+            CL_OUT='The memory ran out, for the whole computer or for the limit of this service, so the system ended it.'
+            SV_HELP='Give the VM more memory, or raise the limit of the service.'
+            return 0 ;;
+        timeout)
+            cl_services_last_words; line=$CL_OUT
+            if [ "$SV_L_LATE" = 1 ]; then CL_OUT='It took too long: it did not say in time that it was ready, so the system ended it.'
+            else CL_OUT='It took too long to start or to stop, so the system ended it.'; fi
+            if [ -n "$SV_L_OWN" ]; then CL_OUT+=" $line"; fi
+            return 0 ;;
+        watchdog) cl_services_last_words; CL_OUT="It gave no sign of life any more, so the system ended it. $CL_OUT"; return 0 ;;
+        core-dump) cl_services_last_words; CL_OUT="The program crashed. $CL_OUT"; return 0 ;;
+        signal)
+            cl_services_last_words; line=$CL_OUT
+            case ${SV_STAT[$u]} in
+                9 | 15 | 1 | 2) CL_OUT="It was ended from outside (signal ${SV_STAT[$u]}): by a person or by another program." ;;
+                4 | 6 | 7 | 8 | 11) CL_OUT="The program crashed (signal ${SV_STAT[$u]})." ;;
+                *) CL_OUT="It was ended by the signal ${SV_STAT[$u]}." ;;
+            esac
+            if [ -n "$SV_L_OWN" ]; then CL_OUT+=" $line"; fi
+            return 0 ;;
+        resources)
+            if cl_services_prop "$u" EnvironmentFiles; then
+                while IFS= read -r line; do
+                    file=${line% (ignore_errors=*}
+                    if [[ $line == *'(ignore_errors=no)' && $file == /* && $file != *[*?[]* && ! -e $SV_ROOT$file ]]; then
+                        CL_OUT="Its settings file $file is not there."; SV_HELP='Put that file back, or install the product again.'
+                        return 0
+                    fi
+                done <<<"$CL_OUT"
+            fi
+            CL_OUT="The system could not prepare its start${SV_L_SYS:+: \"${SV_L_SYS:0:170}\"}."
+            return 0 ;;
+        protocol) cl_services_last_words; CL_OUT="It started in another way than its service file promises, so the system ended it. $CL_OUT"; return 0 ;;
+        start-limit-hit) CL_OUT='It was started too often in a short time, so the system does not start it any more.'; SV_L_MANY=0; return 0 ;;
+    esac
+    case $code in
+        203) cl_services_program "$u" "$ctrl"; return 0 ;;
+        200)
+            if cl_services_prop "$u" WorkingDirectory; then file=${CL_OUT%%$'\n'*}; file=${file#!}; fi
+            if [[ $file == /* && ! -d $SV_ROOT$file ]] && cl_services_seen "$file"; then CL_OUT="Its working folder $file is not there."; SV_HELP='Make that folder, or install the product again.'
+            else CL_OUT="It could not open its working folder${file:+ $file}."; SV_HELP='If you have not repaired that since then, look at the rights of the folder.'; fi
+            return 0 ;;
+        216 | 217)
+            line='User'; [ "$code" = 217 ] || line='Group'
+            if cl_services_prop "$u" "$line"; then who=${CL_OUT%%$'\n'*}; fi
+            line='group'; [ "$code" = 216 ] || line='account'
+            CL_OUT="The system could not switch to the $line that it runs as${who:+ (\"$who\")}."
+            if [[ $who =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+                if [ "$line" = 'account' ]; then cl_read -t 5 getent passwd "$who"; else cl_read -t 5 getent group "$who"; fi
+                if [ "$CL_RC" = 2 ]; then CL_OUT="The $line \"$who\" that it runs as does not exist on this computer."; SV_HELP="Make that $line, or install the product again."
+                else CL_OUT="The system could not switch to the $line that it runs as (\"$who\")."; fi
+            fi
+            return 0 ;;
+        226)
+            CL_OUT='A folder that its service file names for its protection is not there.'
+            if [[ $SV_L_CHILD$SV_L_SYS =~ namespacing:[[:space:]](/[^:]+): ]]; then CL_OUT="A folder that its service file names for its protection is not there: ${BASH_REMATCH[1]#/run/systemd/unit-root}."; fi
+            SV_HELP='Make that folder, or install the product again.'
+            return 0 ;;
+        126 | 127)
+            # a script of the kind "#!/usr/bin/env python3" with Windows line ends ends like this
+            if cl_services_path "$u" "$ctrl" "$code" && file=$CL_OUT && cl_services_first "$file" && [[ $CL_OUT == '#!'*$'\r' ]]; then cl_services_winlines "$file"; return 0; fi ;;
+        2[0-4][0-9])
+            if [ -n "$SV_L_CHILD" ]; then CL_OUT="The system could not prepare its start (code $code): \"${SV_L_CHILD:0:170}\"."; return 0; fi ;;
+    esac
+    cl_services_last_words
+    if [ "$code" != 0 ]; then CL_OUT="$step$code). $CL_OUT"
+    elif [ "$ctrl" = 1 ]; then CL_OUT="A step before the start of the program failed. $CL_OUT"
+    elif [ "${SV_STATE[$u]:-}" = 'failed' ] && [ "${SV_RES[$u]}" != 'success' ]; then CL_OUT="It could not be started or ended with an error. $CL_OUT"; fi
+    return 0
+}
+
+cl_services_stop_line() {
+    # cl_services_stop_line UNIT... -> CL_OUT: the command that stops them, together with what would start them again (the
+    # socket that holds the port, for example). 1 when there is no such part or it could not be read; '' for a name that
+    # cannot be typed like that
+    local u all='' parts=1
+    for u in "$@"; do
+        if [[ ! $u =~ ^[A-Za-z0-9@:._-]+$ ]]; then CL_OUT=''; return 1; fi
+        if cl_read -t 3 systemctl show -p TriggeredBy --value -- "$u" && [[ $CL_OUT =~ ^[A-Za-z0-9@:._\ -]+$ ]]; then all+=" $CL_OUT"; parts=0; fi
+        all+=" $u"
+    done
+    CL_OUT="sudo systemctl stop$all"
+    return "$parts"
+}
+
+cl_services_why_port() {
+    # cl_services_why_port UNIT "PROTO PORT [last]" - the program itself says that this port is taken: who has it? -> CL_OUT, SV_HELP
+    local proto port last i who='' others=0 rc text stop=' ' unit
+    read -r proto port last <<<"$2"
+    cl_listen_read; rc=$?
+    if [ "$rc" = 0 ]; then
+        cl_listen_find "$proto" "$port"
+        for i in ${CL_L_HITS[@]+"${CL_L_HITS[@]}"}; do
+            unit=${CL_L_UNIT[i]}
+            if [ "$unit" = "$1" ]; then CL_OUT='an older run of the same service'; else others=1; cl_listen_who "$i"; fi
+            [[ ", $who, " == *", $CL_OUT, "* ]] && continue
+            who+="${who:+, }$CL_OUT"
+            # the command that stops it, only when stopping that service is what frees the port
+            if [ "$unit" = "$1" ]; then :
+            elif [[ $CL_OUT != 'the service '* || ${CL_L_PID[i]:-} == 1 || $unit == *'\'* ]] || cl_services_hands "$unit"; then stop=''
+            elif [ -n "$stop" ]; then stop+="$unit "; fi
+        done
+    fi
+    text="Its last line says that port $port is already in use; "
+    [ -n "$last" ] || text="One of its last lines says that port $port is already in use; "
+    if [ "$rc" != 0 ]; then text+='who has that port could not be read.'
+    elif [ -z "$who" ] && [ "$CL_L_BOXES" = 'unread' ]; then text+='it may be a container that has it, but their list could not be read.'
+    elif [ -z "$who" ]; then text+='at this moment nobody has that port any more.'
+    else
+        text+="$who has that port."
+        if [ "$others" = 1 ]; then
+            SV_HELP='Only one of them can have the port: give one of the two another port, or stop the other one.'
+            # shellcheck disable=SC2086
+            if [ -n "${stop// /}" ]; then cl_services_stop_line $stop; SV_HELP="${SV_HELP%.}${CL_OUT:+: $CL_OUT}"; [ -n "$CL_OUT" ] || SV_HELP+='.'; fi
+        fi
+    fi
+    CL_OUT=''
+    if [ -z "$last" ]; then cl_services_last_words; fi
+    CL_OUT="$text${CL_OUT:+ $CL_OUT}"
+}
+
+cl_services_why_needs() {
+    # cl_services_why_needs UNIT - it was not started because something it needs failed. What? -> CL_OUT, SV_HELP
+    local list='' line id='' act='' ran='' bad=''
+    cl_services_prop "$1" Requires && list+=" $CL_OUT"
+    cl_services_prop "$1" BindsTo && list+=" $CL_OUT"
+    cl_services_prop "$1" Requisite && list+=" $CL_OUT"
+    if [[ $list == *[![:space:]]* ]]; then
+        # (word splitting on purpose: a list of unit names)
+        # shellcheck disable=SC2086
+        cl_read -t 5 systemctl show -p Id -p ActiveState -p InactiveExitTimestamp -- $list
+        while IFS= read -r line; do
+            case $line in
+                Id=*) id=${line#*=} ;;
+                ActiveState=*) act=${line#*=} ;;
+                InactiveExitTimestamp=*) ran=${line#*=} ;;
+                '')
+                    # (one that ran and ended well is not the reason)
+                    if [ "$act" = 'failed' ] || { [ "$act" = 'inactive' ] && [ -z "$ran$bad" ]; }; then bad=$id; fi
+                    [ "$act" != 'failed' ] || break
+                    id=''; act=''; ran=''
+                    ;;
+            esac
+        done <<<"$CL_OUT"$'\n'
+    fi
+    if [ -z "$bad" ]; then CL_OUT='Something that it needs did not start, so the system did not start it either.'; return 0; fi
+    cl_services_name "$bad"
+    CL_OUT="It needs \"$CL_OUT\", and that did not start, so the system did not start it either."
+    SV_HELP='Repair that one first.'
+}
+
+# ---- code 203: the system could not start the program file. The file itself says why --------------
+
+cl_services_path() {
+    # cl_services_path UNIT CTRL CODE -> CL_OUT: the program file that ended with CODE. Only the file, never its arguments
+    local line first='' prop='ExecStart'
+    [ "$2" = 0 ] || prop='ExecStartPre'
+    cl_services_prop "$1" "$prop" || return 1
+    while IFS= read -r line; do
+        [[ $line == *'path='*' ; argv[]='* ]] || continue
+        CL_OUT=${line#*path=}; CL_OUT=${CL_OUT%%' ; argv[]='*}
+        [ -n "$first" ] || first=$CL_OUT
+        [[ $line == *" status=$3"* ]] && return 0
+    done <<<"$CL_OUT"
+    CL_OUT=$first
+    [ -n "$first" ]
+}
+
+cl_services_seen() {
+    # cl_services_seen PATH - 0 when the toolbox can look into every folder on the way, so that "not there" is certain
+    local dir=$SV_ROOT$1
+    while [[ $dir == */* ]]; do
+        dir=${dir%/*}
+        if [ -d "${dir:-/}" ]; then [ -x "${dir:-/}" ]; return; fi
+    done
+    return 1
+}
+
+cl_services_as() {
+    # cl_services_as FILE -> SV_REAL: the file itself, without links on the way; CL_AS: with whose rights its first bytes are read. The
+    # first folder on the way that is not root's decides: somebody could put a link to a file of the system there.
+    # When all of them are root's, nobody else can change what SV_REAL means
+    local part='' who group mode
+    local -a parts=() dirs=('/')
+    CL_AS=()
+    SV_REAL=$(readlink -f -- "$1" 2>/dev/null) || SV_REAL=$1
+    [ "$EUID" = 0 ] || return 0
+    IFS=/ read -ra parts <<<"${SV_REAL%/*}"
+    for who in ${parts[@]+"${parts[@]}"}; do if [ -n "$who" ]; then part+="/$who"; dirs+=("$part"); fi; done
+    cl_read -t 5 stat -c '%U %G %a' -- "${dirs[@]}" "$SV_REAL" || { cl_as nobody; return 0; }
+    while read -r who group mode; do
+        if [ "$who" != 'root' ]; then [ "$who" != 'UNKNOWN' ] || who='nobody'; cl_as "$who"; return 0; fi
+        if [[ $mode =~ [2367]$ ]] || { [ "$group" != 'root' ] && [[ $mode =~ [2367].$ ]]; }; then cl_as nobody; return 0; fi
+    done <<<"$CL_OUT"
+    return 0
+}
+
+cl_services_first() {
+    # cl_services_first PATH -> CL_OUT: the first line of a script (at most 200 bytes, with the \r of a Windows line end). 1 when it
+    # is no plain file, cannot be read, or does not begin with "#!"
+    CL_OUT=''
+    [ -f "$SV_ROOT$1" ] || return 1
+    cl_services_as "$SV_ROOT$1"
+    cl_read -t 3 ${CL_AS[@]+"${CL_AS[@]}"} sh -c 'head -c 200 -- "$1" | tr -d "\000"' sh "$SV_REAL" || return 1
+    CL_OUT=${CL_OUT%%$'\n'*}
+    [[ $CL_OUT == '#!'* ]]
+}
+
+cl_services_winlines() {
+    CL_OUT="Its script $1 has Windows line ends, so Linux does not find the program that the first line names."
+    SV_HELP='Save the script with Linux line ends.'
+    if [[ $1 =~ ^/[A-Za-z0-9_./-]+$ ]]; then SV_HELP="Give it Linux line ends: sudo sed -i 's/\\r\$//' $1"; fi
+}
+
+cl_services_program() {
+    # cl_services_program UNIT CTRL - code 203: the system could not start the program file -> CL_OUT, SV_HELP
+    local u=$1 file='' path='' mode='' changed='' hex='' line word arch='' here
+    if cl_services_path "$u" "$2" 203; then file=$CL_OUT; fi
+    if [[ $file != /* ]]; then CL_OUT="The system could not start its program file${file:+ $file}."; return 0; fi
+    path=$SV_ROOT$file
+    if [ ! -e "$path" ]; then
+        if ! cl_services_seen "$file"; then CL_OUT="The system could not start its program file $file, and the toolbox may not look into its folder."; return 0; fi
+        CL_OUT="Its program file $file is not there."
+        if [ -L "$path" ]; then CL_OUT="Its program file $file is a link to a file that is not there."; fi
+        SV_HELP='Put the file back, or install the product again.'
+        return 0
+    fi
+    if [ -d "$path" ]; then CL_OUT="Its service file names $file as the program, but that is a folder."; SV_HELP='Correct the service file.'; return 0; fi
+    if cl_read -t 3 stat -L -c '%a %Z' -- "$path"; then mode=${CL_OUT% *}; changed=${CL_OUT#* }; fi
+    if [[ $mode =~ ^[0-7]+$ ]] && [ $((8#$mode & 8#111)) -eq 0 ]; then
+        CL_OUT="Its program file $file is there, but it may not be run: the right to run it is missing."
+        SV_HELP='Give the file the right to run.'
+        if [[ $file =~ ^/[A-Za-z0-9_./-]+$ ]]; then SV_HELP="Give it that right: sudo chmod +x $file"; fi
+        return 0
+    fi
+    if cl_services_first "$file"; then
+        line=$CL_OUT
+        if [[ $line == *$'\r' ]]; then cl_services_winlines "$file"; return 0; fi
+        cl_trim "${line#'#!'}"; word=${CL_OUT%%[[:space:]]*}
+        if [[ $word == /* && ! -e $SV_ROOT$word ]] && cl_services_seen "$word"; then
+            CL_OUT="The first line of its script $file names the program $word, and that is not there."
+            SV_HELP='Install that program, or correct the first line of the script.'
+            return 0
+        fi
+    else
+        cl_services_as "$path"
+        if [ -f "$SV_REAL" ] && cl_read -t 3 ${CL_AS[@]+"${CL_AS[@]}"} od -An -v -tx1 -N20 -- "$SV_REAL"; then hex=${CL_OUT//[[:space:]]/}; fi
+        here=''
+        if cl_read -t 3 uname -m; then here=$CL_OUT; fi
+        case $hex in
+            7f454c46*)
+                # bytes 19 and 20 name the processor
+                case ${hex:36:4} in
+                    3e00) arch='x86_64' ;; 0300) arch='i386' ;; b700) arch='aarch64' ;; 2800) arch='arm' ;; *) arch='' ;;
+                esac
+                case "$arch $here" in
+                    'i386 x86_64') CL_OUT="Its program file $file is made for 32-bit systems, and the files that such programs need are missing here."; SV_HELP='Get the 64-bit version of the product.'; return 0 ;;
+                    ' '* | *' ' | 'arm aarch64' | 'arm armv'* | 'i386 i'[3-6]86) ;;
+                    *)
+                        if [ "$arch" != "$here" ]; then
+                            CL_OUT="Its program file $file is built for another kind of processor ($arch); this computer has $here."
+                            SV_HELP="Get the version of the product for $here."
+                            return 0
+                        fi ;;
+                esac
+                ;;
+            '') ;;
+            efbbbf2321*)
+                CL_OUT="Its script $file begins with an invisible mark (a BOM) that some editors on Windows write, so Linux does not see its first line."
+                SV_HELP='Save the script again as UTF-8 without a BOM.'
+                return 0 ;;
+            *)
+                CL_OUT="Its program file $file is no program: it is a text or data file without a first line like #!/bin/bash."
+                SV_HELP='Correct the file, or install the product again.'
+                return 0 ;;
+        esac
+    fi
+    CL_OUT="Its program file $file is there, but the system could not start it."
+    if [[ $changed =~ ^[0-9]+$ && ${SV_END[$u]} =~ ([0-9-]{10}\ [0-9:]{8}) ]] && line=$(date -d "${BASH_REMATCH[1]}" +%s 2>/dev/null) && [ "$changed" -gt "$line" ]; then
+        CL_OUT+=' The file was changed after that, so this may be repaired already.'
+        return 0
+    fi
+    case $SV_L_CHILD in
+        *'Permission denied'*) CL_OUT+=' The account that the service runs as may not run it or may not open one of its folders, or its disk is set to run no programs.'; SV_HELP='Look at the rights of the file and of its folders.' ;;
+        *'No such file'*) CL_OUT+=' A file that the program needs to start is missing.'; SV_HELP='Install the product again.' ;;
+        ?*) CL_OUT+=" The system says: \"${SV_L_CHILD:0:170}\"." ;;
+    esac
+    return 0
+}
+
+# ---- the page -------------------------------------------------------------------------
+
+cl_services_read_files() {
+    # The services that only have a file (they are switched off), and the products that only have an old start script
+    # -> more entries in SV_UNITS, SV_OLD. Without this list both stay out, and the page says so
+    local unit file rest name path known=' '
+    SV_FILES_READ=0; SV_OLD=()
+    cl_read systemctl list-unit-files --type=service --no-legend --plain || return 1
+    while read -r unit file rest; do
+        cl_services_valid "$unit" || continue
+        cl_services_name "$unit"; known+="$CL_OUT "
+        if [[ $unit == *@.service || $file == alias || -n ${SV_LOAD[$unit]+x} ]]; then continue; fi
+        SV_UNITS+=("$unit"); SV_FILE[$unit]=$file; SV_LOAD[$unit]='file'; SV_ACT[$unit]='inactive'; SV_WANT[$unit]=''; SV_EXIT[$unit]=''; SV_END[$unit]=''
+        SV_COUNT=$((SV_COUNT + 1))
+        case $file in enabled*) SV_COUNT_ON=$((SV_COUNT_ON + 1)) ;; esac
+        case $file in masked*) SV_STATE[$unit]='blocked' ;; enabled*) SV_STATE[$unit]='unasked' ;; *) SV_STATE[$unit]='off' ;; esac
+    done <<<"$CL_OUT"
+    [ "$known" != ' ' ] || return 1
+    mapfile -t SV_UNITS < <(printf '%s\n' "${SV_UNITS[@]}" | LC_ALL=C sort -f)
+    SV_FILES_READ=1
+    # systemd made a service out of an old start script with a helper of its own. Without that helper nobody starts them
+    for path in "$SV_ROOT"/usr/lib/systemd/system-generators/systemd-sysv-generator "$SV_ROOT"/lib/systemd/system-generators/systemd-sysv-generator; do [ -e "$path" ] && return 0; done
+    for path in "$SV_ROOT"/etc/init.d/*; do
+        if [ ! -f "$path" ] || [ ! -x "$path" ]; then continue; fi
+        name=${path##*/}
+        [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*$ && " $SV_FRESH_INITD " != *" $name "* ]] || continue
+        case $name in rc | rcS | skeleton | *.dpkg-*) continue ;; esac
+        if [[ $known != *" $name "* && $known != *" ${name%.sh} "* ]]; then SV_OLD+=("$name"); fi
+    done
+    return 0
+}
+
+cl_services_words() {
+    # cl_services_words UNIT -> CL_OUT: how it is now, at most 24 signs
+    local when=''
+    case ${SV_STATE[$1]:-} in
+        runs) cl_services_when "${SV_EXIT[$1]}"; CL_OUT="runs${CL_OUT:+ since $CL_OUT}" ;;
+        failed | gone) cl_services_when "${SV_END[$1]}"; CL_OUT="failed${CL_OUT:+, $CL_OUT}" ;;
+        stopped) cl_services_when "${SV_END[$1]}"; CL_OUT="stopped${CL_OUT:+, $CL_OUT}" ;;
+        ended | quit | unsure) cl_services_when "${SV_END[$1]}"; CL_OUT="ended${CL_OUT:+, $CL_OUT}" ;;
+        loop) CL_OUT='starts again and again' ;;
+        starting) CL_OUT='is starting' ;;
+        stopping) CL_OUT='is stopping' ;;
+        did | didstays) CL_OUT='did its work once' ;;
+        onneed) CL_OUT='starts when needed' ;;
+        notmet) CL_OUT='not needed here' ;;
+        unasked) CL_OUT='not asked for so far' ;;
+        blocked) CL_OUT='blocked' ;;
+        mistake) CL_OUT='mistake in its file' ;;
+        *) CL_OUT='does not run'; if [ "${SV_STATE[$1]:-}" = 'off' ] && cl_services_any_active ${SV_TRIG[$1]:-}; then CL_OUT='starts when needed'; fi ;;
+    esac
+}
+
+cl_services_row() {
+    # One line of a table: the name, how it is now, how it starts
+    local name now start row
+    cl_services_words "$1"; now=$CL_OUT
+    case ${SV_FILE[$1]:-} in
+        masked*) start='not allowed' ;;
+        static | indirect) start='when it is needed' ;;
+        disabled) start='by hand only'; if cl_services_any_active ${SV_TRIG[$1]:-}; then start='when it is needed'; fi ;;
+        transient) start='only this time' ;;
+        '') start='-' ;;
+        *) if cl_services_on "$1"; then start='with the computer'; else start='by hand only'; fi ;;
+    esac
+    cl_services_name "$1"; name=$CL_OUT
+    if [ "${#name}" -gt 29 ]; then name="${name:0:27}.."; fi
+    printf -v row '%-29s %-24s %s' "$name" "$now" "$start"
+    cl_row "$row"
+}
+
+cl_services_line() {
+    # cl_services_line I - fault I as one line of the page -> CL_OUT, SV_TAG
+    local u=${SV_BAD_UNIT[$1]} case=${SV_BAD_CASE[$1]} since=${SV_BAD_SINCE[$1]} help=${SV_BAD_HELP[$1]} text at
+    cl_services_at "$since"; at=$CL_OUT
+    text="\"${SV_BAD_NAME[$1]}\""
+    SV_TAG='FAIL'
+    case $case in
+        loop) text+=' starts again and again without staying up.' ;;
+        gone) SV_TAG='WARN'; text+=" ended with an error$at." ;;
+        failed | quit)
+            if cl_services_on "$u"; then text+=" is switched on but does not run${since:+: it ended$at}."
+            else text+=" ended with an error$at."; fi ;;
+        stopped | unsure)
+            SV_TAG='WARN'
+            if cl_services_on "$u"; then text+=' is switched on but'; fi
+            text+=" does not run${since:+, since $since}." ;;
+        *) text+=' is switched on but does not run.' ;;
+    esac
+    text+=" ${SV_BAD_WHY[$1]}"
+    [ "$u" != 'systemd-networkd-wait-online.service' ] || SV_TAG='WARN'
+    if cl_services_hands "$u"; then
+        text+=" F and R leave it alone, because it belongs to $CL_OUT.${SV_PAGE:+ See $SV_PAGE.}"
+        # the pages for these two show what they do, not that the service itself failed (a start does not help when its file is missing or wrong)
+        [ "$case" = 'gone' ] || [ "$case" = 'mistake' ] || case $CL_OUT in 'the system log' | DNS*) if [[ $u != *'\'* ]]; then text+=" To start it again yourself, type: sudo systemctl restart ${u%.service}"; fi ;; esac
+    elif [ "$case" = 'gone' ]; then :
+    elif [ -n "$help" ]; then
+        # (a command stands at the end of its sentence, without a full stop that somebody would copy)
+        if [[ $help == *. ]]; then text+=" $help Then press F."; else text+=" $help  - then press F."; fi
+    elif [ "$case" = 'loop' ]; then text+=' F starts it afresh and watches it.'
+    else text+=' F starts it and watches it.'; fi
+    CL_OUT=$text
+}
+
+cl_services_page() {
+    local i u n=${#SV_BAD_UNIT[@]} down=0 failed=0 loop=0 text='' tag='WARN' any=0 what='Ubuntu Server 24.04'
+    cl_page_begin 'Services'
+    for i in "${!SV_BAD_UNIT[@]}"; do
+        cl_services_line "$i"
+        [ "$SV_TAG" = 'FAIL' ] && tag='FAIL'
+        case ${SV_BAD_KIND[i]} in loop) loop=$((loop + 1)) ;; *) if cl_services_on "${SV_BAD_UNIT[i]}"; then down=$((down + 1)); else failed=$((failed + 1)); fi ;; esac
+    done
+    if [ "$n" -eq 0 ] && [ "${#SV_OLD[@]}" -gt 0 ]; then
+        cl_line WARN 'Something that was installed here cannot start by itself: see the next lines. No other service needs attention.'
+    elif [ "$n" -eq 0 ]; then
+        cl_line OK "No service needs attention. $SV_COUNT_ON services are switched on here, and each of them runs, is just starting, has done its work, or is not needed now."
+    elif [ "$n" -eq 1 ]; then cl_services_line 0; cl_line "$SV_TAG" "$CL_OUT"
+    else
+        [ "$down" = 0 ] || text="$down switched on but not running"
+        [ "$loop" = 0 ] || text+="${text:+, }$loop starting again and again"
+        [ "$failed" = 0 ] || text+="${text:+, }$failed ended with an error"
+        cl_line "$tag" "$n services need attention: $text."
+        for i in "${!SV_BAD_UNIT[@]}"; do cl_services_line "$i"; cl_line "$SV_TAG" "$CL_OUT"; done
+    fi
+    for u in ${SV_ENDED[@]+"${SV_ENDED[@]}"}; do
+        cl_services_when "${SV_END[$u]}"; cl_services_at "$CL_OUT"; text=$CL_OUT; cl_services_name "$u"
+        cl_line INFO "\"$CL_OUT\" ended by itself$text, without an error. That is right for a program that does its work once. If it should keep running, look into its own log; F starts it again."
+    done
+    for text in ${SV_OLD[@]+"${SV_OLD[@]}"}; do
+        cl_line WARN "\"$text\" brings only an old start script (/etc/init.d/$text). The system here does not use such scripts any more, so it does not start by itself. Ask its maker for a version with a service file. By hand, until the next restart: sudo /etc/init.d/$text start"
+    done
+    if [ "$SV_FILES_READ" = 0 ]; then cl_line '??' 'The list of the services that are switched off could not be read, so they are missing below.'; fi
+
+    case ${CL_ID:-} in ubuntu) ;; kali) what='Kali' ;; *) what='Ubuntu Server 24.04 or Kali' ;; esac
+    cl_head 'Added to this computer'
+    for u in "${SV_UNITS[@]}"; do
+        if [ "${SV_LOAD[$u]}" = 'not-found' ] || cl_services_fresh "$u"; then continue; fi
+        if [ "$any" = 0 ]; then cl_line '' "A fresh $what does not have these services:"; cl_services_head; any=1; fi
+        cl_services_row "$u"
+    done
+    if [ "$any" = 0 ] && [ "$SV_FILES_READ" = 0 ]; then cl_line '' 'None among the services that could be read.'
+    elif [ "$any" = 0 ]; then cl_line '' "None that the toolbox can see: this computer has only the services of a fresh $what."; fi
+    cl_blank
+    cl_line '' "A shows all $SV_COUNT services. A service that runs may still not do its work: this page only sees whether its program runs."
+    cl_line '' 'F and R leave some services alone: SSH, VNC, network, DNS, sign-in, clock, firewall, AppArmor, the system log, disks, the parts of Linux itself and the timers of this toolbox.'
+}
+
+cl_services_head() {
+    local row
+    printf -v row '%-29s %-24s %s' 'SERVICE' 'NOW' 'STARTS'
+    cl_row "$row"
+}
+
+cl_services_all() {
+    # A: every service
+    local u
+    cl_page_begin 'All services'
+    cl_line '' "$SV_COUNT services, $SV_COUNT_ON of them start with the computer."
+    cl_blank
+    cl_services_head
+    for u in "${SV_UNITS[@]}"; do [ "${SV_LOAD[$u]}" = 'not-found' ] && [ "${SV_STATE[$u]:-}" != 'gone' ] || cl_services_row "$u"; done
+    cl_head 'What the words mean'
+    cl_line '' 'did its work once: it is made to run once, and it ended without an error.'
+    cl_line '' 'starts when needed: a socket or a timer starts it.'
+    cl_line '' 'not needed here: its own condition for a start is not met on this computer.'
+    cl_line '' 'not asked for so far: nothing that needs it was started.'
+    cl_line '' 'blocked: somebody, or the system itself, forbade it to start ("masked").'
+    cl_page_show 'Up/Down scroll   Esc back'
+}
+
+# ---- F and R --------------------------------------------------------------------------
+
+cl_services_blocked() {
+    # cl_services_blocked UNIT - 0 when somebody blocked it and the block can be taken away: it is a link to /dev/null that hides a
+    # real service file -> CL_OUT that file. (Some packages bring services that are blocked for ever.)
+    local u=$1 dir base
+    CL_OUT=''
+    [ "$(readlink -- "$SV_ROOT/etc/systemd/system/$u" 2>/dev/null)" = '/dev/null' ] || [ "$(readlink -- "$SV_ROOT/run/systemd/system/$u" 2>/dev/null)" = '/dev/null' ] || return 1
+    base=$u
+    [[ $u == *@*.service ]] && base="${u%%@*}@.service"
+    for dir in /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system /run/systemd/generator /run/systemd/generator.late; do
+        if [ -f "$SV_ROOT$dir/$base" ] && [ -s "$SV_ROOT$dir/$base" ]; then CL_OUT="$SV_ROOT$dir/$base"; return 0; fi
+    done
+    return 1
+}
+
+cl_services_choices() {
+    # cl_services_choices F|R - what the list offers -> SV_C_UNIT, SV_C_TEXT. First what has a fault, then what was added
+    local how=$1 u i round
+    local -a list=()
+    local -A had=()
+    SV_C_UNIT=(); SV_C_TEXT=()
+    for i in "${!SV_BAD_UNIT[@]}"; do [ "${SV_BAD_CASE[i]}" = 'gone' ] || list+=("${SV_BAD_UNIT[i]}"); done
+    for round in new fresh; do
+        for u in "${SV_UNITS[@]}"; do
+            if cl_services_fresh "$u"; then [ "$round" = 'fresh' ] || continue; else [ "$round" = 'new' ] || continue; fi
+            if [ "$how" = 'R' ]; then case "${SV_STATE[$u]:-} ${SV_FILE[$u]:-}" in *' masked'*) ;; runs* | didstays*) list+=("$u") ;; esac; continue; fi
+            case "${SV_STATE[$u]:-} ${SV_FILE[$u]:-}" in
+                'blocked '* | 'runs masked'*) if cl_services_blocked "$u"; then list+=("$u"); fi ;;
+                'off disabled' | 'off generated' | 'ended '*) list+=("$u") ;;
+                'off static' | 'did '* | 'unasked '* | 'runs disabled') [ "$round" = 'fresh' ] || list+=("$u") ;;
+            esac
+        done
+    done
+    for u in ${list[@]+"${list[@]}"}; do
+        if [ -n "${had[$u]:-}" ] || cl_services_hands "$u"; then continue; fi
+        had[$u]=1
+        cl_services_words "$u"; round=${CL_OUT%%,*}; round=${round%% since*}
+        if [ "$how" = 'F' ] && [ "$round" != 'does not run' ] && [ "${SV_STATE[$u]}" = 'runs' ]; then
+            round='runs, but starts by hand only'; [[ ${SV_FILE[$u]} != masked* ]] || round='runs, but is blocked for the next start'
+        fi
+        cl_services_name "$u"
+        SV_C_UNIT+=("$u"); SV_C_TEXT+=("$CL_OUT  ($round)")
+    done
+}
+
+cl_services_pick() {
+    # cl_services_pick F|R TITLE -> CL_OUT: the service that was chosen. 1: none
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 1; }
+    cl_services_choices "$1"
+    if [ "${#SV_C_UNIT[@]}" -eq 0 ]; then cl_note INFO 'Nothing to choose' 'There is no service here that this key is meant for. The services that F and R leave alone are named at the end of the page.'; return 1; fi
+    cl_pick "$2" "${SV_C_TEXT[@]}" || return 1
+    CL_OUT=${SV_C_UNIT[CL_PICK]}
+}
+
+cl_services_now() {
+    # cl_services_now UNIT - reads one service again -> SV_N, a table with its properties. 1 when it could not be read
+    local line
+    SV_N=()
+    cl_read -t 5 systemctl show -p LoadState,ActiveState,SubState,UnitFileState,Type,Result,NRestarts,NeedDaemonReload,InvocationID,InactiveExitTimestamp,InactiveExitTimestampMonotonic,Job,ConditionResult,Conflicts,ConflictedBy "$1" || return 1
+    while IFS= read -r line; do [[ $line == *=* ]] && SV_N[${line%%=*}]=${line#*=}; done <<<"$CL_OUT"
+    [ -n "${SV_N[ActiveState]:-}" ]
+}
+
+cl_services_in_the_way() {
+    # -> 0 and CL_OUT = the names, when a start of the service just read (SV_N) would stop another one that runs. SV_STOP: the
+    # command that stops it, '' when it belongs to a part of the system that better runs on
+    local u names='' stop='' units=''
+    SV_STOP=''
+    for u in ${SV_N[Conflicts]:-} ${SV_N[ConflictedBy]:-}; do
+        [[ $u == *.service ]] && [ "${SV_ACT[$u]:-}" = 'active' ] || continue
+        cl_services_name "$u"; names+="${names:+, }$CL_OUT"
+        if [[ $u == *'\'* ]] || cl_services_hands "$u"; then stop='no'; fi
+        units+=" $u"
+    done
+    # shellcheck disable=SC2086
+    if [ -z "$stop" ] && [ -n "$names" ]; then cl_services_stop_line $units; SV_STOP=$CL_OUT; fi
+    CL_OUT=$names
+    [ -n "$names" ]
+}
+
+cl_services_record() {
+    # cl_services_record UNIT TEXT UNMASK ENABLE - notes how the service just read (SV_N) is, for U and Put it back
+    # UNMASK, ENABLE: what F is going to do ('' = not). -> SV_REC, the record; 1 when it could not be written down
+    local act=0
+    case ${SV_N[ActiveState]} in active | activating | reloading) act=1 ;; esac
+    SV_REC=''
+    cl_undo_begin svc "$2" || return 1
+    SV_REC=$CL_UNDO_DIR
+    cl_undo_note unit "$1" && cl_undo_note active "$act" && cl_undo_note unmasked "$3" && cl_undo_note enabled "$4" && cl_undo_end && return 0
+    cl_undo_drop
+    return 1
+}
+
+cl_services_make() {
+    # F: makes one service run. Exactly the steps that are needed, after one question
+    local u name state file blocked='' enable='' reload='' reset='' start='' text i n=0 list='' did='' rec='' real=''
+    local -a kali=()
+    cl_services_pick F 'Which service shall run?' || return 0
+    u=$CL_OUT
+    cl_services_name "$u"; name=$CL_OUT
+    if ! cl_services_now "$u"; then cl_note FAIL 'Nothing was changed' "The system gave no answer about \"$name\"."; return 0; fi
+    state=${SV_N[ActiveState]}; file=${SV_N[UnitFileState]:-}
+    if cl_services_in_the_way; then
+        cl_note INFO 'Not started' "\"$name\" cannot run beside this: $CL_OUT. The system would stop that to start \"$name\", and this page never stops another service." "Nothing was changed. Decide which of the two shall run, and switch the other one off first.${SV_STOP:+ This does it until the next start of the computer: $SV_STOP}"
+        return 0
+    fi
+    case $file in
+        masked*)
+            if ! cl_services_blocked "$u"; then cl_note INFO 'Not started' "\"$name\" is blocked, and there is no service file behind the block that could be started. Nothing was changed."; return 0; fi
+            real=$CL_OUT
+            blocked='yes'; [ "$file" = 'masked' ] || blocked='runtime'
+            # the block hides whether it is switched on
+            if ! cl_unit_linked "$u" && grep -q '^\[Install\]' -- "$real" 2>/dev/null; then enable='yes'; fi
+            ;;
+        disabled) enable='yes' ;;
+    esac
+    [ "$state" = 'failed' ] && reset='yes'
+    case $state in
+        active | reloading) if [ "${SV_STATE[$u]:-}" = 'loop' ]; then start='restart'; fi ;;
+        activating) start='restart' ;;
+        *) start='start' ;;
+    esac
+    if [ -n "$start" ] && [ "${SV_N[NeedDaemonReload]:-}" = 'yes' ]; then reload='yes'; fi
+    for i in "${blocked:+Take the block away: somebody forbade this service to start.}" \
+        "${enable:+Switch it on, so that it starts with the computer.}" \
+        "${reload:+Let the system read the service files again: this one was changed since it was read.}" \
+        "${reset:+Clear the error counter of the service.}"; do
+        if [ -n "$i" ]; then n=$((n + 1)); list+="$n. $i"$'\n'; fi
+    done
+    case $start in start) n=$((n + 1)); list+="$n. Start it, with everything it needs itself." ;; restart) n=$((n + 1)); list+="$n. End its present run and start it afresh." ;; esac
+    if [ "$n" -eq 0 ]; then cl_note INFO 'Nothing to do' "\"$name\" runs and is switched on already."; return 0; fi
+    [ "${CL_ID:-}" = 'kali' ] && kali=("On Kali, a network service that starts by itself is an exception to Kali's own policy: Kali leaves such services off, so that nobody can reach the computer unasked.")
+    text='U puts the start state back.'
+    [ "$blocked$enable" != '' ] || [ "$start" = 'start' ] || text='There is nothing that U could put back.'
+    cl_confirm "Make \"$name\" run?" "${list%$'\n'}" "The page then watches it for $SV_WATCH seconds. No other service is stopped, and the firewall is not opened." \
+        "$text These cannot come back: what the service does while it runs, the error counter, and start links that somebody made by hand." ${kali[@]+"${kali[@]}"} || return 0
+
+    if [ -n "$blocked$enable" ] || [ "$start" = 'start' ]; then
+        did=''
+        [ -z "$blocked" ] || did+=', unblocked'
+        [ -z "$enable" ] || did+=', switched on'
+        [ -z "$start" ] || did+=', started'
+        if ! cl_services_record "$u" "Services: $name ${did#, }" "$blocked" "$enable"; then cl_note FAIL 'Nothing was changed' "The note for U could not be saved in $CL_STATE_DIR, so the toolbox did not go on."; return 0; fi
+        rec=$SV_REC
+    fi
+    cl_busy "Making \"$name\" run..."
+    if [ "$blocked" = 'yes' ]; then cl_run systemctl unmask "$u" || { cl_services_not "$name" 'The block could not be taken away.'; return 0; }
+    elif [ -n "$blocked" ]; then cl_run systemctl unmask --runtime "$u" || { cl_services_not "$name" 'The block could not be taken away.'; return 0; }; fi
+    if [ -n "$enable" ]; then cl_run systemctl enable "$u" || { cl_services_not "$name" 'It could not be switched on.'; return 0; }; fi
+    if [ -n "$reload" ]; then cl_run systemctl daemon-reload || { cl_services_not "$name" 'The service files could not be read again.'; return 0; }; fi
+    if [ -n "$reset" ]; then cl_run systemctl reset-failed "$u"; fi
+    cl_services_run "$u" "$name" "$start" "$enable" "$rec" "$blocked$enable"
+}
+
+cl_services_not() {
+    # cl_services_not NAME WHAT - a step did not work: say so, with what the system said (CL_OUT)
+    cl_hide "${CL_OUT:0:600}"
+    cl_note FAIL 'Not done' "$2" "${CL_OUT:+The system said: $CL_OUT}" "\"$1\" was not started. U puts back what was changed before that."
+}
+
+cl_services_run() {
+    # cl_services_run UNIT NAME start|restart|'' ENABLED RECORD LASTING - starts it, watches it, and says how it went
+    local u=$1 name=$2 how=$3 enabled=$4 rec=$5 lasting=$6 before='' count=0 text='' also='' i back=''
+    if [ -n "$rec" ]; then back='U puts back what was changed.'; fi
+    if [ -n "$enabled" ]; then also='It also starts with the computer from now on.'; fi
+    if cl_services_now "$u"; then before=${SV_N[InactiveExitTimestampMonotonic]:-}; count=${SV_N[NRestarts]:-0}; fi
+    if [ -n "$how" ] && ! cl_run systemctl --no-block "$how" "$u"; then
+        cl_hide "${CL_OUT:0:600}"
+        cl_note FAIL 'Not started' "The system did not start \"$name\"." "${CL_OUT:+It said: $CL_OUT}" "${lasting:+$back}"
+        [ -n "$lasting" ] || cl_services_forget "$u" "$rec"
+        return 0
+    fi
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    cl_services_watch "$u" "$name" "$before" "$count"
+    cl_log INFO "services: $u after $SV_W_SECS seconds: $SV_W"
+    text="$SV_W_SECS seconds"; [ "$SV_W_SECS" -ne 1 ] || text='1 second'
+    case $SV_W in
+        up)
+            cl_note OK 'It runs' "\"$name\" was still up after $text. $also" 'Whether it also does its work is something only the service itself shows.' ;;
+        did) cl_note OK 'It did its work' "\"$name\" ran and ended without an error. If it is made to run once, all is well. If it should keep running, its own log says more. $also" ;;
+        starting) cl_note WARN 'Still starting' "\"$name\" is still starting after $text: it has not said yet that it is ready. Some products need several minutes. Look at this page again later. $also" ;;
+        stopping) cl_note WARN 'Still stopping' "\"$name\" is still ending its old run after $text. The system starts it again when that is done. Look at this page again later." ;;
+        unread) cl_note '??' 'Not known' "The system gave no answer about \"$name\" while the toolbox watched it. Look at this page again." ;;
+        *)
+            cl_busy 'Reading why...'
+            SV_ASK=$u; cl_services_faults; SV_ASK=''
+            text=''
+            for i in "${!SV_BAD_UNIT[@]}"; do if [ "${SV_BAD_UNIT[i]}" = "$u" ]; then text="${SV_BAD_WHY[i]}${SV_BAD_HELP[i]:+ ${SV_BAD_HELP[i]}}"; fi; done
+            if [ -z "$lasting" ] && cl_services_forget "$u" "$rec"; then back=''; fi
+            if [ "$SV_W" = 'not' ]; then
+                # (how an earlier run ended is no answer to why it did not start now)
+                case ${SV_STATE[$u]:-} in needs | mistake) ;; *) text='' ;; esac
+                [ -n "$text" ] || text='The system log does not say why.'
+                if [ -n "$SV_W_NOTE" ]; then text="Its service file has a condition for the start, and that is not met on this computer: $SV_W_NOTE"; fi
+                cl_note FAIL 'Not started' "\"$name\" was not started. $text" "$back"
+            else cl_note FAIL 'It ended again' "\"$name\" ended again. ${text:-The page says more about it.}" "$back"; fi
+            ;;
+    esac
+    return 0
+}
+
+cl_services_forget() {
+    # cl_services_forget UNIT RECORD - throws the record away again: the start did not work, so there is nothing to put back
+    [[ ${2:-} == "$CL_STATE_DIR/undo/"?* ]] || return 1
+    # (a service that starts again and again does run now and then: stopping it is something to put back)
+    case ${SV_STATE[$1]:-} in runs | loop | starting) return 1 ;; esac
+    CL_UNDO_DIR=$2
+    cl_undo_drop
+}
+
+cl_services_watch() {
+    # cl_services_watch UNIT NAME BEFORE COUNT - looks every second, up to SV_WATCH seconds or until a key. BEFORE: the moment of its
+    # last start before this one, COUNT: its counter of new starts then. -> SV_W: up | did (ended well) | ended | not (never started) | starting | stopping | unread; SV_W_SECS
+    # "active" alone proves nothing: a service that starts again and again is active now and then. So the run (InvocationID) and the
+    # counter of new starts must stay the same (a start by hand sets the counter back to 0).
+    local u=$1 name=$2 before=$3 nr=${4:-0} began=$SECONDS left id='' busy=0 lost=0 now key='Any key'
+    [ "$CL_MODE" = 'tui' ] || key='Enter'
+    [[ $nr =~ ^[0-9]{1,9}$ ]] || nr=0
+    SV_W='unread'; SV_W_SECS=0; SV_W_NOTE=''
+    cl_drain_keys
+    while :; do
+        left=$((SV_WATCH - (SECONDS - began)))
+        if cl_services_now "$u"; then
+            lost=0; busy=0
+            now=${SV_N[NRestarts]:-0}
+            [[ $now =~ ^[0-9]{1,9}$ ]] || now=$nr
+            if [ "$now" -gt "$nr" ]; then SV_W='ended'; break; fi
+            nr=$now
+            [[ ${SV_N[Job]:-} == *[1-9]* ]] && busy=1
+            case ${SV_N[ActiveState]} in
+                failed) SV_W='ended'; break ;;
+                inactive)
+                    SV_W='starting'
+                    if [ "$busy" = 0 ]; then
+                        if [ "${SV_N[InactiveExitTimestampMonotonic]:-}" = "$before" ]; then
+                            SV_W='not'
+                            if [ "${SV_N[ConditionResult]:-}" = 'no' ] && cl_read -t 4 journalctl -b -q -u "$u" -n 5 -o short-iso --no-pager; then
+                                cl_services_hear "$u" '' "$CL_OUT"; cl_hide "$SV_L_COND" && SV_W_NOTE=$CL_OUT
+                            fi
+                        elif [ "${SV_N[Result]:-}" = 'success' ]; then SV_W='did'
+                        else SV_W='ended'; fi
+                        break
+                    fi
+                    ;;
+                deactivating) if [ "$busy" = 1 ]; then SV_W='stopping'; else SV_W='ended'; fi ;;       # (nobody asked for this end)
+                activating)
+                    SV_W='starting'
+                    if [[ ${SV_N[SubState]:-} == auto-restart* ]]; then SV_W='ended'; break; fi
+                    ;;
+                *)
+                    if [ "$busy" = 1 ]; then SV_W='starting'
+                    else
+                        SV_W='up'
+                        if [ "${SV_N[SubState]:-}" = 'exited' ]; then SV_W='did'; break; fi
+                        if [ -z "$id" ]; then id=${SV_N[InvocationID]:-}; fi
+                        if [ "${SV_N[InvocationID]:-}" != "$id" ]; then SV_W='ended'; break; fi
+                    fi
+                    ;;
+            esac
+        else
+            lost=$((lost + 1)); SV_W='unread'
+            [ "$lost" -lt 3 ] || break
+        fi
+        [ "$left" -gt 0 ] || break
+        if [ "$CL_MODE" = 'tui' ] || [ "$left" -ge "$SV_WATCH" ]; then cl_busy "Watching \"$name\": $left seconds left. $key ends the look."; fi
+        if [ "$CL_TESTMODE" = 1 ]; then sleep 1; elif cl_key 1; then break; fi
+        [ "$CL_GONE" = 1 ] && break
+    done
+    SV_W_SECS=$((SECONDS - began))
+    [ "$SV_W_SECS" -le "$SV_WATCH" ] || SV_W_SECS=$SV_WATCH
+    return 0
+}
+
+cl_services_restart() {
+    # R: restarts one service that runs, or tries one with a fault again
+    local u name rec='' box='' reset=''
+    cl_services_pick R 'Which service shall be restarted?' || return 0
+    u=$CL_OUT
+    cl_services_name "$u"; name=$CL_OUT
+    if ! cl_services_now "$u"; then cl_note FAIL 'Nothing was changed' "The system gave no answer about \"$name\"."; return 0; fi
+    case ${SV_N[ActiveState]} in
+        active | activating | reloading)
+            case $name in docker | containerd | podman) box='The containers may end with it. Only those that are set to start again come back by themselves.' ;; esac
+            cl_confirm "Restart \"$name\"?" 'It is away for a moment: who is connected to it loses the connection, and work it has not finished is lost. Services that need it may be restarted with it.' "$box" \
+                "The page then watches it for $SV_WATCH seconds. A restart cannot be taken back." || return 0
+            ;;
+        *)
+            if cl_services_in_the_way; then cl_note INFO 'Not started' "\"$name\" cannot run beside this: $CL_OUT. The system would stop that, and this page never stops another service. Nothing was changed."; return 0; fi
+            [ "${SV_N[ActiveState]}" = 'failed' ] && reset='yes'
+            cl_confirm "Try to start \"$name\" again?" "It does not run now. The toolbox ${reset:+clears its error counter and }starts it. Whether it starts with the computer stays as it is; F changes that too." \
+                "The page then watches it for $SV_WATCH seconds. U stops it again. What it does while it runs and the error counter cannot come back." || return 0
+            if ! cl_services_record "$u" "Services: $name started" '' ''; then cl_note FAIL 'Nothing was changed' "The note for U could not be saved in $CL_STATE_DIR, so the toolbox did not go on."; return 0; fi
+            rec=$SV_REC
+            ;;
+    esac
+    cl_busy "Starting \"$name\" again..."
+    if [ -n "$reset" ]; then cl_run systemctl reset-failed "$u"; fi
+    cl_services_run "$u" "$name" restart '' "$rec" ''
+}
+
+# ---- U: put it back -------------------------------------------------------------------
+
+cl_undo_warn_svc() {
+    # What a put-back of this record does -> CL_OUT
+    local dir=$1 name text=''
+    cl_undo_get "$dir" unit; cl_services_name "$CL_OUT"; name=$CL_OUT
+    cl_undo_get "$dir" active; [ "$CL_OUT" = 1 ] || text+='; it is stopped'
+    cl_undo_get "$dir" enabled; [ -z "$CL_OUT" ] || text+='; it does not start with the computer any more'
+    cl_undo_get "$dir" unmasked; [ -z "$CL_OUT" ] || text+='; it is blocked again'
+    CL_OUT="\"$name\" goes back to how it was before${text:+: ${text#; }}. What it did while it ran, and its error counter, do not come back."
+}
+
+cl_undo_after_svc() {
+    # Puts the start state of a service back. Works from the record alone and asks nothing (it may run in a new process)
+    local dir=$1 u act en mask bad=''
+    cl_undo_get "$dir" unit; u=$CL_OUT
+    cl_services_valid "$u" || { CL_OUT='the record names no service'; return 1; }
+    cl_undo_get "$dir" active; act=$CL_OUT
+    cl_undo_get "$dir" enabled; en=$CL_OUT
+    cl_undo_get "$dir" unmasked; mask=$CL_OUT
+    cl_services_name "$u"
+    cl_services_now "$u" || { CL_OUT="the system gave no answer about $CL_OUT"; return 1; }
+    # a service that is gone since then: nothing to put back
+    [ "${SV_N[LoadState]:-}" != 'not-found' ] || { CL_OUT=''; return 0; }
+    if [ "$act" != 1 ]; then
+        case ${SV_N[ActiveState]} in inactive | failed) ;; *) cl_run systemctl stop "$u" || bad='it could not be stopped' ;; esac
+    fi
+    if [ -n "$en" ]; then cl_run systemctl disable "$u" || bad+="${bad:+, }it could not be switched off"; fi
+    case $mask in
+        yes) cl_run systemctl mask "$u" || bad+="${bad:+, }it could not be blocked again" ;;
+        runtime) cl_run systemctl mask --runtime "$u" || bad+="${bad:+, }it could not be blocked again" ;;
+    esac
+    if [ "$act" = 1 ] && [ -z "$mask" ]; then
+        case ${SV_N[ActiveState]} in inactive | failed) cl_run systemctl start "$u" || bad+="${bad:+, }it could not be started" ;; esac
+    fi
+    if [ -n "$bad" ]; then cl_services_name "$u"; CL_OUT="$CL_OUT: $bad"; return 1; fi
+    CL_OUT=''
+    return 0
+}
+
+cl_services_putback() {
+    # U: brings back what the last F or R of this page changed
+    local i dir='' text=''
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_undo_list
+    for i in "${!CL_U_DIR[@]}"; do if [ "${CL_U_TAG[i]}" = 'svc' ]; then dir=${CL_U_DIR[i]}; text="${CL_U_TEXT[i]}  (${CL_U_WHEN[i]})"; break; fi; done
+    if [ -z "$dir" ]; then cl_note INFO 'Nothing to put back' 'F and R have not changed anything here that can be put back, or all of it is back already. The restart of a service that was running cannot be taken back.'; return 0; fi
+    cl_undo_warn_svc "$dir"
+    cl_confirm "Put this back?  $text" "$CL_OUT" 'Only this last change is put back. The ones before it: U again.' || return 0
+    cl_busy 'Putting it back...'
+    if cl_put_back "$dir"; then
+        if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; else cl_note OK 'Put back' "$text"; fi
+    else cl_hide "$CL_OUT"; cl_note FAIL 'Not everything is back' "$CL_OUT"; fi
+}
+
+# ---- the job --------------------------------------------------------------------------
+
+cl_job_services() {
+    local rc
+    while :; do
+        if ! cl_services_alive; then
+            cl_page_begin 'Services'
+            cl_line INFO 'The part of Linux that starts and watches the services (systemd) does not run here. That is usual in a container and in some set-ups of WSL.'
+            cl_line '' 'So there is nothing that this page could show or change.'
+            cl_page_show 'Esc back'
+            return 0
+        fi
+        cl_busy 'Looking at the services of this computer...'
+        cl_services_faults; rc=$?
+        if [ "$rc" -ne 0 ]; then
+            cl_page_begin 'Services'
+            cl_line '??' 'The list of services could not be read: the system gave no answer. So the toolbox cannot say whether one of them has a fault.'
+            cl_line '' 'Try it again in a minute. If it stays like this, restart the computer.'
+            cl_page_show 'Esc back'
+            return 0
+        fi
+        cl_services_read_files
+        cl_services_page
+        cl_page_show 'F make a service run   R restart one   U put it back   A all services   Esc back' 'FRUA'
+        case $CL_KEY in
+            F) cl_services_make ;;
+            R) cl_services_restart ;;
+            U) cl_services_putback ;;
+            A) cl_services_all ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+# ======================================================================================
+# 62-events.sh - "What happened on this VM": sign-ins, refused sign-ins, administrator commands, services, accounts,
+# memory and starts of the computer, out of the system log (the journal), newest first, in plain words.
+#
+# The page only reads. How it works:
+#   cl_events_log     the one call of journalctl: only the programs that write such lines, only the chosen time
+#   CL_EV_AWK         one awk program (mawk and gawk) that turns the lines into events and hands back checked parts only
+#   cl_events_read    both together -> EV_* below
+# What must never be shown: of a command line only the name of
+# the program, of a unit only its name (its description can be a command line), and never a name that was typed at a
+# sign-in and does not exist here: people type their password there. The awk program takes a name only from lines that
+# prove that the account exists, and lets only names, addresses and units of a harmless shape out.
+# ======================================================================================
+
+EV_ROOT="${CL_EV_ROOT:-}"      # (the tests point it at a folder of their own)
+EV_SPAN='15'                   # the chosen time: 15 (minutes), today, 7 (days)
+EV_FILTER=''                   # what N narrows the list to: a name or a kind, '' = everything
+EV_MAX=200                     # so many events are listed
+EV_CAP=300000                  # so many lines of the log are read at most (7 days)
+EV_STATE=''                    # ok | part (not all of the log may be read) | cut (stopped by the time limit) | none
+EV_HEAD=''                     # "2 sign-ins, 1 refused sign-in"
+EV_MORE=0                      # events that are not listed
+EV_FULL=0                      # 1 = EV_CAP was reached
+EV_FIRST=''                    # the time of the first line that was read
+EV_LOCKS=()                    # local accounts whose password was refused
+EV_R_TIME=(); EV_R_DAY=(); EV_R_KIND=(); EV_R_TEXT=()
+EV_BOOTS=''                    # first=last,first=last ... of every start of the computer that is in the log
+EV_BEGIN=''; EV_END=''         # the first and the newest line of the whole log
+EV_F_AUTH=''; EV_F_SYS=''; EV_F_KERN=''; EV_F_LIVE=0
+
+# shellcheck disable=SC2016
+CL_EV_AWK='
+function daynum(y, m, d) { if (m < 3) { y--; m += 12 } return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * m - 457) / 5) + d }
+function secs(s) {
+    if (substr(s, 1, 10) != dayof) { dayof = substr(s, 1, 10); daysof = daynum(substr(s, 1, 4) + 0, substr(s, 6, 2) + 0, substr(s, 9, 2) + 0) - 730000 }
+    return daysof * 86400 + substr(s, 12, 2) * 3600 + substr(s, 15, 2) * 60 + substr(s, 18, 2)
+}
+function shortday(s) { return (substr(s, 9, 2) + 0) " " MON[substr(s, 6, 2) + 0] }
+function longday(s) { secs(s); return WD[(daysof + 730000) % 7] " " shortday(s) " " substr(s, 1, 4) }
+# names, addresses and units: only a harmless shape goes out
+function user(s) { return (length(s) <= 64 && s ~ /^[A-Za-z0-9_][A-Za-z0-9_.@\\+$-]*$/) ? s : "" }
+function who(s) { return s == "" ? "an account" : s }
+function addr(s) { sub(/^::ffff:/, "", s); return (length(s) <= 64 && s ~ /^[0-9A-Za-z][0-9A-Za-z.:%_-]*$/) ? s : (s ~ /^::[0-9a-f:.]*$/ ? s : "") }
+function fromaddr(s) { return s == "" ? "" : " from " s }
+function unitname(u) { sub(/\.service$/, "", u); return u }
+# the word in front of the last "port N": what somebody typed as a name stands further left and cannot take its place
+function lastaddr(s,   i, k, Q) { k = split(s, Q, " "); for (i = k - 1; i > 1; i--) if (Q[i] == "port" && Q[i + 1] ~ /^[0-9]+:?$/) return addr(Q[i - 1]); return "" }
+function quoted(s, i,   Q) { split(s, Q, "\047"); return Q[2 * i] }
+
+function kill(i) { if (i) DEAD[i] = 1 }
+function topslot() { while (last > 0 && (last in DEAD)) last--; return last }
+# one event. The same thing again at once (or, with win, within that many seconds, whatever came in between) is
+# counted on the line that is there: it moves to its new place
+function add(kind, bucket, key, names, text, win,   i, cnt, since) {
+    i = win ? KEYAT[key] : topslot()
+    cnt = 1; since = now
+    if (i && !(i in DEAD) && EKEY[i] == key && T - ET[i] <= (win ? win : 600) && (EW[i] < FROM) == (now < FROM)) { cnt = EN[i] + 1; since = ES[i]; kill(i) }
+    n++; last = n
+    ET[n] = T; EW[n] = now; EKIND[n] = kind; EB[n] = bucket; EKEY[n] = key; ENAMES[n] = tolower(names); TX[n] = text; EN[n] = cnt; ES[n] = since
+    KEYAT[key] = n
+    return n
+}
+
+# ---- commands: the name of the program and nothing behind it -----------------------------
+function program(cmd,   Q, k, w) {
+    k = split(cmd, Q, " "); w = Q[1]
+    if (w == "sudoedit") return w
+    if (w == "list" || w == "validate") return "sudo"
+    w = base(w)
+    if (w == "") return "a program"
+    # helpers that only start another program: that one, when it stands directly behind and leaves no doubt
+    if (w ~ /^(env|nohup|setsid|nice|ionice|timeout|stdbuf|time|sudo|doas|runuser|setpriv|chroot|systemd-run|xargs|watch|strace|script|unshare|nsenter|flock|chrt|taskset)$/) {
+        w = (k > 1 && w ~ /^(env|nohup|setsid|sudo|doas)$/ && Q[2] ~ /^\//) ? base(Q[2]) : ""
+        if (w == "" || w ~ /^(env|nohup|setsid|sudo|doas)$/) return "a program"
+    }
+    return w
+}
+function base(w) {
+    if (w !~ /^\/[A-Za-z0-9_.+@\/-]*$/) return ""
+    sub(/^.*\//, "", w)
+    return (length(w) <= 64 && w ~ /^[A-Za-z0-9_\[][A-Za-z0-9_.+@-]*$/) ? w : ""
+}
+function admin(name, prog, as, no) {
+    name = user(name)
+    if (no != "") { add("admin", "adminno", "no " name " " prog " " no, name " " prog, who(name) " tried to use " prog " as administrator and was refused: " no); return }
+    as = (as == "root") ? "as administrator" : (user(as) == "" ? "with the rights of another account" : "with the rights of " as)
+    add("admin", "admin", "ad " name " " prog " " as, name " " prog, who(name) " used " prog " " as)
+}
+function sudo(m,   name, p, r, c, as) {
+    sub(/^ +/, "", m)
+    p = index(m, " : "); if (!p) return
+    name = substr(m, 1, p - 1); m = substr(m, p + 3)
+    if (name ~ / /) return                                        # ("(command continued) ..." fits nothing below)
+    r = m; if (p = index(m, " ; ")) r = substr(m, 1, p - 1)
+    p = index(m, "COMMAND="); c = p ? program(substr(m, p + 8)) : "a program"
+    if (r ~ /^[A-Z]+=/) {
+        if (!p) return
+        as = ""; m = substr(m, 1, p - 1)
+        if (match(m, /USER=[^ ]+ ;/)) as = substr(m, RSTART + 5, RLENGTH - 7)
+        admin(name, c, as, ""); return
+    }
+    if (r ~ /^user NOT in sudoers/ || r ~ /^user NOT authorized/) r = "this account is not an administrator"
+    else if (r ~ /^command not allowed/) r = "the rules for administrators (sudo) do not allow this program to the account"
+    else if (r ~ /^[0-9]+ incorrect password attempt/) r = "wrong password"
+    else if (r ~ /^a password is required/) r = "no password was given"
+    else return
+    admin(name, c, "", r)
+}
+
+# ---- sign-ins -----------------------------------------------------------------------------
+function islocal(name) { return name != "" && index(LOCAL, " " name " ") > 0 }
+function why(name, r, where) {
+    if (r == "closed") return "the account is closed, its end date has passed"
+    if (r == "old") return "the password has run out"
+    if (r == "held") return "the account is held for a while after too many wrong passwords"
+    if (r == "allow") return "kept out by a rule of the SSH service, which says who may sign in"
+    if (r == "shell") return "the program the account starts with (its shell) cannot be used"
+    if (r == "locked") return "the account is locked"
+    if (r == "access") return "kept out by a rule that says who may sign in here"
+    if (r == "nologin") return "only administrators may sign in at the moment (the file /etc/nologin is there)"
+    if (r == "gone") return "no password or key was accepted"
+    if (islocal(name) || r == "") return "wrong or locked password" (name == "root" && where == "over SSH" ? ", or this VM lets nobody in as root with a password over SSH" : "")
+    if (r == 7) return "wrong password"
+    if (r == 6) return "the account is switched off or locked in the domain (the log does not say which)"
+    if (r == 13) return "the account has expired in the domain"
+    if (r == 12) return "the password has run out in the domain"
+    if (r == 9) return "the domain could not be asked"
+    return "the domain did not let it in"
+}
+function refuse(name, where, a, r,   i, t) {
+    name = user(name); t = why(name, r, where)
+    i = add("refused", "refused", "re " name " " where " " a " " t, name " " a, who(name) " was refused " where fromaddr(a) ": " t, 600)
+    if (t ~ /^wrong or locked password/ && islocal(name)) EL[i] = name
+    return i
+}
+function unknown(where, a) { return add("refused", "refused", "un " where " " a, a, "a name that does not exist here was refused " where fromaddr(a), 600) }
+function signin(name, how, extra) { name = user(name); add("sign-in", "signin", "in " name " " how, name " " extra, who(name) " signed in " how) }
+function forget() { delete R[pid]; delete RN[pid]; delete INV[pid]; delete DONE[pid]; delete PERR[pid] }
+
+function sshd(m,   Q, k, a, w, name) {
+    if (m ~ /^pam_/) { pamreason(m); return }                 # (never a try by itself: "authentication failure" stands also in front of a good sign-in of a domain account)
+    k = split(m, Q, " ")
+    if (Q[1] == "Accepted" && Q[3] == "for") {
+        w = Q[2]; a = lastaddr(m)
+        w = (w == "password" || w ~ /^keyboard/) ? " with a password" : (w == "publickey" ? " with a key" : "")
+        if (R[pid] == 12 || R[pid] == "old") w = w "; the password has run out and must be changed"
+        signin(Q[5] == "from" ? Q[4] : "", "over SSH" fromaddr(a) w, a); forget(); return
+    }
+    if (Q[1] == "Invalid" && Q[2] == "user") { INV[pid] = 1; return }
+    if (Q[1] == "Failed" && Q[3] == "for") {
+        if (Q[2] !~ /^(password|keyboard)/) return                       # a program offers its keys one after the other: the last line of the connection counts
+        if (Q[2] ~ /^keyboard/ && PERR[pid] > 0) { PERR[pid]--; return }
+        # (a name with a blank in it, as a domain can have, is not shown, but it does exist)
+        tried((Q[4] == "invalid" && Q[5] == "user") || INV[pid], Q[5] == "from" ? Q[4] : "", lastaddr(m)); return
+    }
+    if (m ~ /^error: PAM: .* from [^ ]+$/) {
+        PERR[pid]++; w = (Q[k - 3] != "for" || m ~ / for illegal user /) ? 1 : INV[pid]
+        tried(w, Q[k - 2], addr(Q[k])); return
+    }
+    if (Q[1] == "User" && m ~ /^User [^ ]+ (from [^ ]+ )?not allowed because /) {
+        RN[pid] = Q[2]; R[pid] = (m ~ /account is locked/) ? "locked" : (m ~ /because shell /) ? "shell" : "allow"; return
+    }
+    if (m ~ /^ROOT LOGIN REFUSED FROM /) { RN[pid] = "root"; R[pid] = "allow"; return }
+    if (m ~ /^(fatal: )?Access denied for user [^ ]+ by PAM account configuration/) {
+        if (!DONE[pid]) tried(INV[pid], Q[1] == "fatal:" ? Q[6] : Q[5], ""); return
+    }
+    if (m ~ /^(Connection (closed|reset) by|Disconnected from|Disconnecting) (authenticating|invalid) user /) {
+        a = lastaddr(m); w = (m ~ /^[A-Z][a-z]+ [a-z ]*invalid user /) || INV[pid]
+        name = Q[1] == "Connection" ? Q[6] : (Q[1] == "Disconnected" ? Q[5] : Q[4])
+        if (!DONE[pid]) { if (R[pid] == "") R[pid] = "gone"; tried(w, name, a) }
+        forget(); return
+    }
+    if (m ~ /^drop connection #[0-9]+ from \[[^]]+\]:[0-9]+ /) {
+        a = m; sub(/^[^[]*\[/, "", a); sub(/\].*$/, "", a); a = addr(a)
+        w = (m ~ /penalty/) ? "kept out for a while after failed tries" : "too many unfinished connections at the same time"
+        add("refused", "refused", "do " a " " w, a, "a connection over SSH" fromaddr(a) " was turned away at the door: " w, 600); return
+    }
+    if (m ~ /^refused connect from /) { a = addr(Q[4]); add("refused", "refused", "do " a, a, "a connection over SSH" fromaddr(a) " was turned away at the door by a rule (/etc/hosts.deny)", 600) }
+}
+# one refused try over SSH. bad = the name does not exist here - unless a rule kept a real account out: SSH calls that one invalid too
+function tried(bad, name, a) {
+    DONE[pid] = 1
+    if (RN[pid] != "") refuse(RN[pid], "over SSH", a, R[pid])
+    else if (bad) unknown("over SSH", a)
+    else { refuse(name, "over SSH", a, R[pid]); delete R[pid] }
+}
+# lines of the sign-in modules that say why; the name in them is only taken from pam_unix
+function pamreason(m,   r) {
+    r = ""
+    if (m ~ /^pam_sss\([^)]*:auth\): received for user /) { r = m; sub(/^.*: /, "", r); r += 0 }
+    else if (m ~ /^pam_sss\([^)]*:account\): Access denied for user /) r = "access"
+    else if (m ~ /^pam_unix\([^)]*:account\): account [^ ]+ has expired/) r = "closed"
+    else if (m ~ /^pam_unix\([^)]*:account\): expired password for user /) r = "old"
+    else if (m ~ /^pam_faillock\(/ && m ~ /(locked|Consecutive login failures)/) r = "held"
+    else if (m ~ /^pam_access\(/ && m ~ /denied/) r = "access"
+    else if (m ~ /^pam_nologin\(/) r = "nologin"
+    if (r != "") R[pid] = r
+    return r
+}
+# the VM itself: its console, its desktop, and remote desktop
+function place(m,   s) {
+    s = m; sub(/^pam_[a-z0-9_]+\(/, "", s); sub(/[:)].*$/, "", s)
+    if (s == "login" || s == "remote") return "at the console"
+    if (s == "xrdp-sesman") return "over remote desktop (RDP)"
+    if (s ~ /^(gdm-password|gdm-autologin|gdm-fingerprint|gdm-smartcard|lightdm|lightdm-autologin|sddm|sddm-autologin|xfce4-screensaver|light-locker)$/) return "at the desktop"
+    return ""
+}
+function local_(m,   w, name, i, r, more) {
+    if (m !~ /^pam_/ || (w = place(m)) == "") return
+    if (m ~ /^pam_unix\([^)]*:session\): session opened for user /) {
+        name = m; sub(/^.*session opened for user /, "", name); sub(/[( ].*$/, "", name)
+        signin(name, w (m ~ /autologin/ ? " by the automatic sign-in" : ""), ""); delete SLOT[pid]; return
+    }
+    if (m ~ /^pam_unix\([^)]*:auth\): check pass; user .*unknown/) { NOBODY[pid] = 1; return }
+    if (m ~ /^pam_unix\([^)]*:auth\): authentication failure;/) {
+        name = ""; if (match(m, / user=[^ ]+/)) name = substr(m, RSTART + 6, RLENGTH - 6)
+        if (NOBODY[pid]) name = ""; delete NOBODY[pid]
+        i = (name == "") ? unknown(w, "") : refuse(name, w, "", ""); SLOT[pid] = i; NAME[pid] = name; return
+    }
+    i = SLOT[pid]
+    if (m ~ /^pam_unix\([^)]*:auth\): [0-9]+ more authentication failure/) {
+        more = m; sub(/^.*\): /, "", more); if (i && !(i in DEAD)) EN[i] += more + 0
+        return
+    }
+    if (m ~ /^pam_(sss|winbind|krb5|ldap)\([^)]*:auth\): .*(authentication success|granted access|authenticated as)/) { if (EN[i] > 1) EN[i]--; else kill(i); delete SLOT[pid]; return }
+    r = pamreason(m)
+    if (r == "") return
+    if (i && !(i in DEAD) && NAME[pid] != "") {
+        # the same try, now with its reason
+        if (EN[i] == 1) { kill(i); SLOT[pid] = refuse(NAME[pid], w, "", r) }
+    } else if (!i && (r == "closed" || r == "old" || r == "held") && match(m, /(account|user) [^ ]+/)) {
+        name = substr(m, RSTART, RLENGTH); sub(/^.* /, "", name)
+        if (r == "closed") SLOT[pid] = refuse(name, w, "", r)
+    }
+}
+function su(m,   no, to, by) {
+    no = sub(/^FAILED SU /, "", m)
+    if (m !~ /^\(to [^ ]+\) /) return
+    to = m; sub(/^\(to /, "", to); sub(/\).*$/, "", to); to = user(to)
+    by = m; sub(/^\([^)]*\) /, "", by); by = (by ~ /^[^ ]+ on /) ? user(substr(by, 1, index(by, " ") - 1)) : ""
+    if (no) { no = add("refused", "refused", "su " by " " to, by " " to, who(by) " was refused the change to the account " who(to) " (su)"); if (islocal(to)) EL[no] = to }
+    else add("sign-in", "signin", "sw " by " " to, by " " to, who(by) " changed to the account " who(to) " (su)")
+}
+
+# ---- accounts -----------------------------------------------------------------------------
+function acc(bucket, name, text, grp) { add("account", bucket, "ac " text, name " " grp, text) }
+function group(name, g, into) {
+    name = user(name); g = user(g)
+    acc("chgacc", name, who(name) (into ? " was put into the group " : " was taken out of the group ") who(g) (g ~ /^(sudo|wheel|admin)$/ ? " (administrators)" : ""), g)
+}
+function account(m,   name, u) {
+    if (m ~ /^pam_unix\([a-z]+:chauthtok\): password changed for /) { name = m; sub(/^.* for /, "", name); name = user(name); acc("chgacc", name, "the password of " who(name) " was set"); return }
+    if (m ~ /^new user: name=/) {
+        name = m; sub(/^new user: name=/, "", name); sub(/,.*$/, "", name); name = user(name)
+        u = 1000; if (match(m, /UID=[0-9]+/)) u = substr(m, RSTART + 4, RLENGTH - 4) + 0
+        acc("newacc", name, "new account " who(name) (u < 1000 ? " (for a program, not for a person)" : "")); return
+    }
+    if (m ~ /^password for \047[^\047]*\047 changed by /) { name = user(quoted(m, 1)); acc("chgacc", name, "the password of " who(name) " was locked, unlocked or taken away, or its end date was set"); return }     # passwd -l, -u, -d, -e, -x
+    if (prog == "userdel") { if (m ~ /^delete user \047/) { name = user(quoted(m, 1)); acc("delacc", name, "the account " who(name) " was removed") } return }
+    if (prog == "groupadd") { if (m ~ /^new group: name=/) { name = m; sub(/^new group: name=/, "", name); sub(/,.*$/, "", name); name = user(name); acc("chgacc", name, "new group " who(name)) } return }
+    if (prog == "groupdel") { if (m ~ /^group \047[^\047]*\047 removed$/) { name = user(quoted(m, 1)); acc("chgacc", name, "the group " who(name) " was removed") } return }
+    if (m ~ /^(add|delete) \047[^\047]*\047 (to|from) group \047/) { group(quoted(m, 1), quoted(m, 2), m ~ /^add/); return }
+    if (m ~ /^user [^ ]+ (added|removed) by [^ ]+ (to|from) group /) {
+        name = m; sub(/^user /, "", name); sub(/ .*$/, "", name); u = m; sub(/^.* group /, "", u); sub(/ .*$/, "", u); group(name, u, m ~ / added by /); return
+    }
+    if (m ~ /^members of group [^ ]+ set by /) { name = m; sub(/^members of group /, "", name); sub(/ .*$/, "", name); name = user(name); acc("chgacc", name, "the members of the group " who(name) " were set"); return }
+    if (m ~ /^(lock|unlock) user \047/) { name = user(quoted(m, 1)); acc("chgacc", name, "the password of " who(name) " was " (m ~ /^lock/ ? "locked" : "unlocked")); return }
+    if (m ~ /^change user name \047/) { name = user(quoted(m, 1)); u = user(quoted(m, 2)); acc("chgacc", name " " u, "the account " who(name) " was renamed to " who(u)); return }
+    if (m ~ /^change user \047[^\047]*\047 password/) { name = user(quoted(m, 1)); acc("chgacc", name, "the password of " who(name) " was set"); return }
+    if (m ~ /^change user \047/) { name = user(quoted(m, 1)); acc("chgacc", name, "the account " who(name) " was changed"); return }
+    if (m ~ /^changed password expiry for /) { name = m; sub(/^.* for /, "", name); name = user(name); acc("chgacc", name, "the end date of the account or password of " who(name) " was changed") }
+}
+
+# ---- services -----------------------------------------------------------------------------
+function noise(u) {
+    # parts of the system that come and go by themselves: only a failure of one is an event
+    return u ~ /^(systemd-|apt-|snapd|apport|cloud-(init|config|final)|ua-|ubuntu-|update-notifier|getty|serial-getty|console-(setup|getty)|keyboard-setup|plymouth|grub-|initrd|dm-event|lvm2-|e2scrub|fwupd|motd-|sssd-|NetworkManager-|polkit|phpsessionclean|sysstat)/ ||
+        index(" ModemManager udisks2 upower multipathd vgauth packagekit accounts-daemon rtkit-daemon colord haveged dbus dbus-broker bolt thermald switcheroo-control power-profiles-daemon wpa_supplicant geoclue anacron dmesg esm-cache man-db logrotate fstrim plocate-updatedb dpkg-db-backup gpu-manager secureboot-db setvtrgb finalrd iio-sensor-proxy low-memory-monitor pcscd ", " " unitname(u) " ")
+}
+function service(bucket, u, text, win) { return add("service", bucket, bucket " " u, unitname(u), "the service " unitname(u) " " text, win) }
+function keep(u, i) { if (T - LSAT[u] > AGAIN) LS[u] = ""; LSAT[u] = T; LS[u] = LS[u] " " i }
+# while the computer starts or stops, services come and go without anybody asking for it
+function resting() { return booting || down || (quiet && T - quiet < 300) }
+function unit(m,   Q, k, i, u, w, r) {
+    k = split(m, Q, " "); w = Q[1]
+    if (w == "Startup") { if (m ~ /^Startup finished in /) booting = 0; return }
+    if (w == "Reached") {
+        if (Q[3] ~ /^(shutdown|reboot|poweroff|halt|kexec)\.target$/) goesdown(Q[3] ~ /^(reboot|kexec)/)
+        else if (Q[3] ~ /^(multi-user|graphical)\.target$/) quiet = 0
+        return
+    }
+    if (w == "Stopped" && Q[2] == "target") { if (Q[3] ~ /^(multi-user|graphical)\.target$/) quiet = T; return }
+    if (w ~ /^(Started|Stopped|Starting|Stopping|Finished)$/) u = Q[2]
+    else if (w ~ /\.service:$/) { u = substr(w, 1, length(w) - 1); w = "" }
+    else return
+    # (the last one: made for a single connection to a socket, like polkit-agent-helper@17-1201-1000)
+    if (u !~ /^[A-Za-z0-9:_.@\\-]+\.service$/ || length(u) > 120 || u ~ /^(run-|user@|user-runtime-dir@|cyberlab-)/ || u ~ /@[0-9]+-[0-9a-fA-F.:]+(_[0-9]+)?-[0-9a-fA-F.:]+(_[0-9]+)?(-[0-9]+)?\.service$/) return
+    if (w == "Starting") { BEGUN[u] = 1; BEGT[u] = T; if (AUTO[u]) AUTO[u] = 2; return }
+    if (w == "Stopping") { ENDING[u] = 1; return }
+    if (w == "Finished") { BEGUN[u] = 0; return }
+    if (w == "Started") {
+        r = AUTO[u]; AUTO[u] = 0; BEGUN[u] = 0; ENDING[u] = 0; i = 0
+        if (resting() || noise(u)) { UP[u] = T; UPS[u] = 0; return }
+        if (r && LOOP[u]) return
+        LOOP[u] = 0
+        if (r) { i = service("started", u, "was started again by the system"); keep(u, i) }
+        else if ((k = OFF[u]) && !(k in DEAD) && (BEGT[u] ? BEGT[u] : T) - ET[k] <= 1) { kill(k); i = service("restarted", u, "was restarted") }
+        else i = service("started", u, "was started")
+        OFF[u] = 0; BEGT[u] = 0; UP[u] = T; UPS[u] = i
+        return
+    }
+    if (w == "Stopped") {
+        ENDING[u] = 0
+        r = AUTO[u]; AUTO[u] = 0
+        if (r == 1) { AUTO[u] = 1; return }                          # older systemd says that between two starts of its own
+        if (resting() || noise(u)) return
+        LOOP[u] = 0; OFF[u] = service("stopped", u, "was stopped"); return
+    }
+    if (m ~ /: (Deactivated successfully|Succeeded)\.$/) {
+        if (ENDING[u] || BEGUN[u] || resting() || noise(u)) return
+        if ((u in UP) && T - UP[u] <= 60) { if (UPS[u] && EB[UPS[u]] == "started") kill(UPS[u]); return }     # it ran once and ended
+        if (LOOP[u] && T - RCAT[u] <= AGAIN) return
+        if ((u in UP) || T - T0 > 120) { i = service("stopped", u, "ended by itself, without an error"); keep(u, i) }
+        return
+    }
+    if (m ~ /: Start request repeated too quickly/) { GAVEUP[u] = 1; return }
+    if (match(m, /restart counter is at [0-9]+/)) {
+        r = substr(m, RSTART + 22, RLENGTH - 22) + 0; AUTO[u] = 1
+        k = (u in RCAT) && T - RCAT[u] <= AGAIN; RC[u] = k ? RC[u] + 1 : 1
+        if (!k) LOOP[u] = 0
+        if (LOOP[u] || (r >= 3 && (RC[u] > 1 || !(u in RCAT)))) {
+            k = split(LS[u], Q, " "); for (i = 1; i <= k; i++) kill(Q[i])
+            LS[u] = ""; if (LOOP[u]) kill(LOOP[u])
+            LOOP[u] = add("service", "loop", "loop " u " " NR, unitname(u), "the service " unitname(u) " starts again and again (restart number " r ")")
+        }
+        RCAT[u] = T; return
+    }
+    if (m ~ /: Job [^ ]+\/start failed with result \047dependency\047/) {
+        if (!resting() || booting) service("failed", u, "did not start, because something it needs did not start", 90000)
+        return
+    }
+    if (m ~ /: Failed with result /) {
+        ENDING[u] = 0; BEGUN[u] = 0
+        if (resting() && !booting) return
+        if (GAVEUP[u]) { GAVEUP[u] = 0; LOOP[u] = 0; service("failed", u, "failed: the system gave up after several starts"); return }
+        if (LOOP[u] && T - RCAT[u] <= AGAIN) return
+        r = quoted(m, 1)
+        if (r == "exit-code") r = "it ended with an error"
+        else if (r == "signal") r = (OOMT && T - OOMT <= 2) ? "it was ended just when the memory ran out" : "it was ended from outside, or it crashed"
+        else if (r == "core-dump") r = "it crashed"
+        else if (r == "oom-kill") r = "the memory ran out"
+        else if (r == "timeout") r = "it did not get ready, or did not stop, in time"
+        else if (r == "watchdog") r = "it did not answer any more"
+        else if (r == "resources") r = "it could not be started"
+        else r = "it could not go on"
+        i = service("failed", u, "failed: " r, 90000); keep(u, i)
+    }
+}
+
+# ---- the computer --------------------------------------------------------------------------
+function goesdown(again) {
+    if (!down) { down = 1; DS = add("computer", "down", "down " NR, "", "the computer was shut down") }
+    if (again) TX[DS] = "the computer was shut down for a restart"
+}
+function boot(   i, end, t, s) {
+    end = ""
+    if (NB) {
+        for (i = 1; i <= NB && BF[i] != now; i++) ;
+        if (i > NB) for (i = NB; i > 1 && BF[i] > now; i--) ;
+        if (i > 1) end = BL[i - 1]
+    }
+    else end = before
+    if (!down && end != "" && end >= START && secs(end) - T0 > 120) {       # (nearer to START the words of a shutdown may stand before it)
+        t = T; s = now; now = end; T = secs(end)
+        add("computer", "cut", "cut " NR, "", "the log ends here without a shutdown (a power cut looks like this, a reset, and a copy of the VM that was saved while it ran)")
+        T = t; now = s
+    }
+    add("computer", "boot", "boot " NR, "", "the computer started")
+    down = 0; quiet = 0; alone = 0; booting = 1; bootat = T
+}
+function kernel(m,   p, name) {
+    if (m ~ /^Linux version /) { boot(); return }
+    if (!(p = index(m, "Killed process ")) || m !~ /^(Memory cgroup out|Out) of memory/) return
+    name = substr(m, p); p = index(name, "("); name = substr(name, p + 1); p = index(name, ")"); name = p ? substr(name, 1, p - 1) : ""
+    if (name !~ /^[A-Za-z0-9_][A-Za-z0-9_.+:@\/-]*$/) name = "a program"
+    OOMT = T
+    add("memory", "oom", "oom " name, name, "Linux ended " name " because the memory ran out" (m ~ /^Memory cgroup/ ? " (more than its service or container may use)" : ""))
+}
+
+# N: a whole name (10.0.0.1 is not 10.0.0.12). "anna" also finds anna@lab.test and LAB\\anna, "postgresql" finds postgresql@16-main
+function fits(names,   Q, k, i, w) {
+    k = split(names, Q, " ")
+    for (i = 1; i <= k; i++) { w = Q[i]; if (w == FILTER || index(w, FILTER "@") == 1 || substr(w, length(w) - length(FILTER)) == "\\" FILTER) return 1 }
+    return 0
+}
+BEGIN {
+    FROM = ENVIRON["EV_FROM"]; START = ENVIRON["EV_START"]; FILTER = tolower(ENVIRON["EV_NARROW"]); MAX = ENVIRON["EV_LIST"] + 0; SEC = ENVIRON["EV_SECONDS"] + 0
+    LOCAL = " " ENVIRON["EV_LOCAL"] " "; CAP = ENVIRON["EV_LIMIT"] + 0
+    split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", MON, " ")
+    split("Monday Tuesday Wednesday Thursday Friday Saturday Sunday", Q0, " ")
+    for (i = 1; i <= 7; i++) WD[daynum(2026, 12, 27 + i) % 7] = Q0[i]        # (28 December 2026 was a Monday)
+    NB = split(ENVIRON["EV_BOOTLIST"], Q0, ","); for (i = 1; i <= NB; i++) { BF[i] = substr(Q0[i], 1, 19); BL[i] = substr(Q0[i], 21, 19) }
+    T0 = secs(START); n = 0; last = 0
+    AGAIN = 7200                                                      # restarts that are at most so far apart belong together
+}
+/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ {
+    prog = $3; if (prog ~ /\]:$/) { pid = prog; sub(/^.*\[/, "", pid); sub(/\]:$/, "", pid); sub(/\[[0-9]+\]:$/, "", prog) } else { pid = 0; sub(/:$/, "", prog) }
+    if (prog == "kernel" && $0 !~ /(Killed process|Linux version)/) next
+    now = substr($0, 1, 19); if (first == "") first = now
+    if (now < START) next                                             # (only with the limit on the number of lines)
+    T = secs(now); m = substr($0, length($1) + length($2) + length($3) + 4)
+    if (booting && T - bootat > 300) booting = 0
+    if (prog == "systemd") { if (pid == 1) unit(m) }
+    else if (prog == "kernel") kernel(m)
+    else if (prog ~ /^sshd/) { SSHD = prog; sshd(m) }
+    else if (prog == "sudo") { if (m !~ /^pam_/) sudo(m) }
+    else if (prog == "pkexec") {
+        p = index(m, ": "); c = index(m, "[COMMAND=")
+        if (p && c) {
+            w = substr(m, p + 2); c = program(substr(m, c + 9, length(m) - c - 9)); u = ""
+            if (match(m, /\[USER=[^]]+\]/)) u = substr(m, RSTART + 6, RLENGTH - 7)
+            if (w ~ /^Executing command /) admin(substr(m, 1, p - 1), c, u, "")
+            else if (w ~ /^Error executing command as another user: /) admin(substr(m, 1, p - 1), c, "", w ~ /Request dismissed/ ? "the question for the password was closed" : "no permission")
+        }
+    }
+    else if (prog == "su") su(m)
+    else if (prog == "systemd-logind") {
+        if (m ~ /^(System is rebooting|The system will reboot now)/) goesdown(1)
+        else if (m ~ /^(System is (powering down|halting)|The system will (power off|halt) now)/) goesdown(0)
+    }
+    else if (prog == "systemd-journald") {
+        # the log service alone can be started again too: then it starts without a start of the computer in front of it
+        if (m == "Journal stopped" && !down) { goesdown(0); alone = 1 }
+        else if (m == "Journal started" && alone) { kill(DS); down = 0; alone = 0 }
+    }
+    else if (prog ~ /^(useradd|userdel|usermod|groupadd|groupdel|gpasswd|passwd|chpasswd|chage|newusers)$/) account(m)
+    else local_(m)
+    before = now
+}
+function tell(b, one, many) { if (CNT[b]) { if (CNT[b] != 1) { one = many; sub(/#/, CNT[b], one) } head = head (head == "" ? "" : ", ") one } }
+END {
+    shown = 0; more = 0; locks = 0
+    for (i = n; i > 0; i--) {
+        if ((i in DEAD) || EW[i] < FROM) continue
+        if (EB[i] == "cut" && CAP && NR >= CAP && ET[i] - secs(first) <= 120) continue        # the words of a shutdown can stand in front of what was read
+        if (FILTER != "" && substr(FILTER, 1, 1) == "=") { if (FILTER != "=" EKIND[i] && !(FILTER == "=refused" && EB[i] == "adminno")) continue }
+        else if (FILTER != "" && !fits(ENAMES[i])) continue
+        CNT[EB[i]] += EN[i]
+        if ((i in EL) && !(EL[i] in SEEN) && locks < 6) { SEEN[EL[i]] = 1; locks++; print "L|" EL[i] }
+        if (shown >= MAX) { more++; continue }
+        shown++; t = TX[i]
+        if (EN[i] > 1) t = t " (" EN[i] " times since " (substr(ES[i], 1, 10) == substr(EW[i], 1, 10) ? "" : shortday(ES[i]) " ") substr(ES[i], 12, SEC ? 8 : 5) ")"
+        print "E|" substr(EW[i], 12, SEC ? 8 : 5) "|" longday(EW[i]) "|" EKIND[i] "|" t
+    }
+    head = ""
+    tell("signin", "1 sign-in", "# sign-ins"); tell("refused", "1 refused sign-in", "# refused sign-ins")
+    tell("admin", "1 administrator command", "# administrator commands"); tell("adminno", "1 refused administrator command", "# refused administrator commands")
+    tell("stopped", "1 service stopped", "services stopped # times"); tell("failed", "1 service failed", "services failed # times")
+    tell("loop", "1 service that starts again and again", "# services that start again and again")
+    tell("restarted", "1 service restarted", "services restarted # times"); tell("started", "1 service started", "services started # times")
+    tell("newacc", "1 new account", "# new accounts"); tell("delacc", "1 account removed", "# accounts removed"); tell("chgacc", "1 other change of an account", "# other changes of accounts")
+    tell("oom", "1 program ended because the memory ran out", "# programs ended because the memory ran out")
+    tell("cut", "1 end of the log without a shutdown", "# ends of the log without a shutdown"); tell("down", "1 shutdown", "# shutdowns"); tell("boot", "1 start of the computer", "# starts of the computer")
+    print "H|" head; print "M|" more; print "F|" first; print "S|" SSHD; print "N|" NR
+}
+'
+
+# ---- reading ---------------------------------------------------------------------------------
+
+cl_events_log() {
+    # cl_events_log SINCE [SECONDS] [LINES] - the lines of the journal the page is about, oldest first, on standard
+    # output: the programs by their names, of systemd only its first process (each person has one too). -> as journalctl
+    local since=$1 limit=${2:-20} p
+    local -a ask=() most=()
+    [ -n "${3:-}" ] && most=(-n "$3")
+    for p in sshd sshd-session sshd-auth login su sudo pkexec useradd userdel usermod groupadd groupdel gpasswd passwd chpasswd chage newusers \
+        kernel systemd-logind systemd-journald lightdm sddm-helper 'gdm-password]' gdm-password 'gdm-autologin]' 'gdm-fingerprint]' 'gdm-smartcard]' \
+        xrdp-sesman xfce4-screensaver-dialog light-locker; do ask+=("SYSLOG_IDENTIFIER=$p"); done
+    LC_ALL=C timeout "$limit" journalctl -o short-iso --no-pager -q --since "$since" ${most[@]+"${most[@]}"} "${ask[@]}" + SYSLOG_IDENTIFIER=systemd _PID=1 2>/dev/null </dev/null
+}
+
+cl_events_times() {
+    # The starts of the computer the log knows -> EV_BOOTS, EV_BEGIN, EV_END ('' when it cannot be read)
+    local line re='([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9]{2}:[0-9]{2}:[0-9]{2})'
+    local a b
+    EV_BOOTS=''; EV_BEGIN=''; EV_END=''
+    cl_read journalctl --list-boots --no-pager -q || return 0
+    while IFS= read -r line; do
+        [[ $line =~ $re ]] || continue
+        a="${BASH_REMATCH[1]}T${BASH_REMATCH[2]}"
+        line=${line#*"${BASH_REMATCH[0]}"}
+        [[ $line =~ $re ]] || continue
+        b="${BASH_REMATCH[1]}T${BASH_REMATCH[2]}"
+        EV_BOOTS+="${EV_BOOTS:+,}$a=$b"
+        [ -n "$EV_BEGIN" ] || EV_BEGIN=$a
+        EV_END=$b
+    done <<<"$CL_OUT"
+    return 0
+}
+
+cl_events_all() {
+    # 0 when this account may read the whole journal (without that journalctl shows only a person's own lines)
+    [ "$EUID" = 0 ] && return 0
+    cl_read id -nG || return 1
+    [[ " $CL_OUT " == *' systemd-journal '* || " $CL_OUT " == *' adm '* || " $CL_OUT " == *' wheel '* ]]
+}
+
+cl_events_read() {
+    # cl_events_read START FROM [MAX] [SECONDS] [CAP] - reads the log from START on and lists the events from FROM on (both
+    # like 2026-12-28T14:05:00; what comes before FROM only helps to understand the rest) -> EV_STATE, EV_HEAD, EV_MORE ...
+    local start=$1 from=$2 max=${3:-$EV_MAX} limit=${4:-20} cap=${5:-} out rc='' line name rest names=''
+    EV_STATE='none'; EV_HEAD=''; EV_MORE=0; EV_FULL=0; EV_FIRST=''; EV_LOCKS=()
+    EV_R_TIME=(); EV_R_DAY=(); EV_R_KIND=(); EV_R_TEXT=()
+    cl_have journalctl && cl_have awk || return 1
+    if [ -r "$EV_ROOT/etc/passwd" ]; then
+        while IFS=: read -r name rest; do names+="$name "; done <"$EV_ROOT/etc/passwd"
+    fi
+    out=$(cl_events_log "${start/T/ }" "$limit" "$cap" | LC_ALL=C EV_START="$start" EV_FROM="$from" EV_NARROW="$EV_FILTER" EV_LIST="$max" \
+        EV_SECONDS="${EV_WATCHES:-0}" EV_LIMIT="$cap" EV_LOCAL="$names" EV_BOOTLIST="$EV_BOOTS" timeout 30 awk "$CL_EV_AWK" 2>/dev/null
+        printf 'X|%s %s\n' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}")
+    # nothing but checked parts comes out of the awk program; the filter for passwords sees it all the same
+    cl_hide "$out" || return 1
+    while IFS= read -r line; do
+        rest=${line#?|}
+        case $line in
+            'E|'*)
+                EV_R_TIME+=("${rest%%|*}"); rest=${rest#*|}
+                EV_R_DAY+=("${rest%%|*}"); rest=${rest#*|}
+                EV_R_KIND+=("${rest%%|*}"); EV_R_TEXT+=("${rest#*|}")
+                ;;
+            'L|'*) EV_LOCKS+=("$rest") ;;
+            'H|'*) EV_HEAD=$rest ;;
+            'M|'*) EV_MORE=$rest ;;
+            'F|'*) EV_FIRST=$rest ;;
+            'S|'*) EV_SSHD=$rest ;;
+            'N|'*) if [ -n "$cap" ] && [ "$rest" -ge "$cap" ]; then EV_FULL=1; fi ;;
+            'X|'*) rc=$rest ;;
+        esac
+    done <<<"$CL_OUT"
+    case $rc in
+        '0 0') EV_STATE='ok' ;;
+        '124 0') EV_STATE='cut' ;;
+        *) return 1 ;;
+    esac
+    if ! cl_events_all; then EV_STATE='part'; fi
+    return 0
+}
+
+cl_events_since() {
+    # The chosen time -> CL_OUT its beginning, like 2026-12-28T14:05:00; EV_SINCE the same in seconds; EV_WORDS "the last 15 minutes"
+    local now h m s
+    printf -v now '%(%s)T' -1
+    case $EV_SPAN in
+        today) printf -v h '%(%H %M %S)T' "$now"; read -r h m s <<<"$h"; EV_SINCE=$((now - 10#$h * 3600 - 10#$m * 60 - 10#$s)); EV_WORDS='today' ;;
+        7) EV_SINCE=$((now - 604800)); EV_WORDS='in the last 7 days' ;;
+        *) EV_SINCE=$((now - 900)); EV_WORDS='in the last 15 minutes' ;;
+    esac
+    printf -v CL_OUT '%(%Y-%m-%dT%H:%M:%S)T' "$EV_SINCE"
+    if [ "$EV_SPAN" = today ]; then printf -v CL_OUT '%(%Y-%m-%dT00:00:00)T' "$now"; fi          # (also on a day when the clocks change)
+}
+EV_SINCE=0
+EV_WORDS=''
+EV_SSHD=''
+EV_WATCHES=0
+
+cl_events_when() {
+    # cl_events_when 2026-12-28T14:05:33 -> CL_OUT: "14:05" when that is today, else "27 Dec 14:05"
+    local today mon
+    local -a months=(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+    printf -v today '%(%Y-%m-%d)T' -1
+    CL_OUT=${1:11:5}
+    [[ $1 =~ ^[0-9]{4}-([0-9]{2})-([0-9]{2})T ]] || { CL_OUT='an unknown time'; return 0; }
+    if [ "${1:0:10}" != "$today" ]; then mon=${months[$((10#${BASH_REMATCH[1]} - 1))]:-?}; CL_OUT="$((10#${BASH_REMATCH[2]})) $mon $CL_OUT"; fi
+}
+
+# ---- the page ----------------------------------------------------------------------------------
+
+cl_events_filter_text() {
+    # What the list is narrowed to, in words -> CL_OUT ('' = nothing)
+    CL_OUT=''
+    case $EV_FILTER in
+        '') ;;
+        =sign-in) CL_OUT='sign-ins' ;; =refused) CL_OUT='what was refused' ;; =admin) CL_OUT='administrator commands' ;; =service) CL_OUT='services' ;;
+        =account) CL_OUT='accounts' ;; =memory) CL_OUT='memory' ;; =computer) CL_OUT='starts and stops of the computer' ;;
+        *) CL_OUT="the name \"$EV_FILTER\"" ;;
+    esac
+}
+
+cl_events_locks() {
+    # A wrong and a locked password leave the same line in the log: how do the accounts stand now? Once for each account
+    local name
+    for name in ${EV_LOCKS[@]+"${EV_LOCKS[@]}"}; do
+        cl_password_state "$name"
+        case $CL_OUT:$name in
+            locked:root) cl_line INFO "The password of root is locked, as on a freshly installed system: no password is accepted for root. That is how it should be. Sign in with your own account and use sudo." ;;
+            has:root) cl_line INFO "The password of root is not locked now. A wrong password was typed, or it was a try over SSH: there the usual settings refuse every password of root, the right one too. Sign in with your own account and use sudo." ;;
+            locked:*) cl_line WARN "The password of $name is locked now, or the account never had one: no password is accepted for it, the right one neither. The page Users and passwords unlocks it or sets a new one." ;;
+            none:*) cl_line WARN "The account $name has no password now, so nobody can sign in with one. The page Users and passwords sets one." ;;
+            has:*) cl_line INFO "The password of $name is not locked now. If that was so at the time as well, a wrong password was typed." ;;
+            *) cl_line '??' "How the password of $name stands now (locked or not) could not be read." ;;
+        esac
+    done
+}
+
+cl_events_page() {
+    # The page, from EV_*. $1 = the beginning of the chosen time
+    local start=$1 i day='' narrow='' newest now=0 old=''
+    cl_events_filter_text
+    [ -n "$CL_OUT" ] && narrow=" (only $CL_OUT)"
+    cl_page_begin 'What happened on this VM'
+    if [ "$EV_STATE" = 'none' ]; then
+        cl_line '??' 'The system log (the journal) could not be read, so this page cannot say what happened.'
+        if [ "$EUID" != 0 ]; then cl_line '' 'The toolbox runs without administrator rights. Start it with: sudo bash cyberlab-toolbox.sh'; fi
+        return 0
+    fi
+    if [ "${#EV_R_TEXT[@]}" -gt 0 ]; then
+        newest=${EV_R_TIME[0]}
+        printf -v day '%(%-d)T' -1
+        # (the day is only named when it is not today)
+        if [[ ${EV_R_DAY[0]} != *" $day "* ]]; then i=${EV_R_DAY[0]#* }; newest="${i% *} $newest"; fi
+        cl_line INFO "Recorded $EV_WORDS$narrow: $EV_HEAD. Newest, $newest: ${EV_R_TEXT[0]}."
+    elif [ "$EV_STATE" = 'part' ]; then cl_line '??' "Nothing was found $EV_WORDS$narrow, but only a part of the log could be read."
+    elif [ "$EV_STATE" = 'cut' ] || [ "$EV_FULL" = 1 ]; then cl_line '??' "Nothing was found $EV_WORDS$narrow, but not all of that time could be read."
+    else
+        if [ -n "$EV_END" ]; then
+            # does the log still get new lines? On a VM that runs a timed job writes one at least every hour
+            printf -v old '%(%Y-%m-%dT%H:%M:%S)T' $(($(printf '%(%s)T' -1) - 7200))
+            cl_events_when "$EV_END"
+            if [[ $EV_END < $old ]]; then
+                cl_line WARN "Nothing recorded $EV_WORDS$narrow. The newest line of the log is from $CL_OUT: that is long ago, so the log may not work any more. The page Services and logs > Services shows whether systemd-journald runs."
+            else cl_line INFO "Nothing recorded $EV_WORDS$narrow. The log works: its newest line is from $CL_OUT."; fi
+        else cl_line '??' "Nothing was found $EV_WORDS$narrow. When the newest line of the log was written could not be read, so it is not certain that the log works."; fi
+    fi
+    case $EV_STATE in
+        part) cl_line '??' 'Not all of the log could be read, because the toolbox runs without administrator rights: lines of other people and of the system are missing. Start it with: sudo bash cyberlab-toolbox.sh' ;;
+        cut) cl_line '??' 'The log is so long that reading it was stopped after 20 seconds: the newest events are missing here. T chooses a shorter time.' ;;
+    esac
+    if [ "$EV_FULL" = 1 ]; then
+        cl_events_when "$EV_FIRST"
+        cl_line INFO "The log is very busy: only its newest $EV_CAP lines of this kind were read. They go back to $CL_OUT."
+    elif [ -n "$EV_BEGIN" ] && [[ $EV_BEGIN > $start ]]; then
+        cl_events_when "$EV_BEGIN"
+        cl_line INFO "The log of this VM begins only at $CL_OUT. What was before that is not known here."
+    fi
+    if [ -n "$narrow" ]; then cl_line INFO "N shows everything again (leave the field empty)."; fi
+    cl_events_locks
+    day=''
+    for ((i = 0; i < ${#EV_R_TEXT[@]}; i++)); do
+        if [ "${EV_R_DAY[i]}" != "$day" ]; then day=${EV_R_DAY[i]}; cl_head "$day, newest first"; fi
+        cl_kv "${EV_R_TIME[i]}  ${EV_R_KIND[i]}" "${EV_R_TEXT[i]}"
+    done
+    if [ "$EV_MORE" -gt 0 ]; then
+        cl_blank
+        cl_line INFO "$EV_MORE older ones are not listed: the page shows the newest $EV_MAX. N narrows the list, T chooses a shorter time."
+    fi
+}
+
+cl_events_time() {
+    # T: which time
+    cl_pick 'Which time?' 'The last 15 minutes' 'Today' 'The last 7 days' || return 0
+    case $CL_PICK in 0) EV_SPAN='15' ;; 1) EV_SPAN='today' ;; 2) EV_SPAN='7' ;; esac
+}
+
+cl_events_word() {
+    # What can be typed at N: letters, digits and the signs of names and addresses. Empty is an answer too
+    [[ ${1:-} =~ ^[A-Za-z0-9_.@:%\\+-]{0,64}$ ]]
+}
+
+cl_events_narrow() {
+    # N: a name or a kind
+    local now=${EV_FILTER#=}
+    cl_ask 'Show only what? A name (an account, a service, an address), or one of these kinds: sign-in, refused, admin, service, account, memory, computer. Empty shows everything.' \
+        "$([ "$CL_MODE" = 'tui' ] && printf '%s' "$now")" cl_events_word 'One word, please: letters, digits and the signs . _ - @ : only.' || return 0
+    case ${CL_ANSWER,,} in
+        '') EV_FILTER='' ;;
+        sign-in | sign-ins | signin) EV_FILTER='=sign-in' ;;
+        refused) EV_FILTER='=refused' ;;
+        admin | administrator) EV_FILTER='=admin' ;;
+        service | services) EV_FILTER='=service' ;;
+        account | accounts) EV_FILTER='=account' ;;
+        memory) EV_FILTER='=memory' ;;
+        computer) EV_FILTER='=computer' ;;
+        *) EV_FILTER=${CL_ANSWER%.service} ;;
+    esac
+}
+
+cl_events_watch() {
+    # W: for a minute, or until a key: what comes in. The log is read again every 2 seconds, from 15 minutes before the
+    # beginning on (so that a line is understood that belongs to an earlier one). Nothing is left running.
+    local secs=60 now start from end left shown='' text='' old='-' i narrow='' stop=0 bad=0 began
+    if [[ ${CL_EV_WAIT:-} =~ ^[0-9]{1,3}$ ]] && [ "$((10#$CL_EV_WAIT))" -gt 0 ]; then secs=$((10#$CL_EV_WAIT)); fi
+    cl_events_filter_text
+    [ -n "$CL_OUT" ] && narrow=" Only $CL_OUT is shown (N changes that)."
+    cl_drain_keys
+    cl_log INFO "events: W, watching the log for $secs seconds"
+    printf -v now '%(%s)T' -1
+    printf -v start '%(%Y-%m-%dT%H:%M:%S)T' $((now - 900))
+    printf -v from '%(%Y-%m-%dT%H:%M:%S)T' $((now + 1))         # what was written in this very second was before the key
+    began=$SECONDS; end=$((SECONDS + secs)); EV_WATCHES=1
+    while :; do
+        left=$((end - SECONDS))
+        [ "$left" -lt 0 ] && left=0
+        if cl_events_read "$start" "$from" 200 8 && [ "$EV_STATE" != 'cut' ]; then
+            bad=0; text=''
+            for ((i = (${#EV_R_TEXT[@]} < 6 ? ${#EV_R_TEXT[@]} : 6) - 1; i >= 0; i--)); do text+="${EV_R_TIME[i]}  ${EV_R_TEXT[i]}"$'\n'; done
+        else bad=$((bad + 1)); fi
+        if [ "$bad" -ge 3 ] || [ "$left" -eq 0 ]; then break; fi
+        shown="Watching the log: $left seconds left. Do the step now. Any key stops.$narrow"
+        if [ "$CL_MODE" = 'tui' ]; then cl_busy "$shown${text:+
+$text}"
+        elif [ "$text" != "$old" ]; then cl_busy "$shown${text:+
+$text}"; fi
+        old=$text
+        for i in 1 2 3 4; do
+            if [ "$CL_TESTMODE" = 1 ]; then sleep 0.5
+            elif cl_key 0.5; then stop=1; break; fi
+            [ "$CL_GONE" = 1 ] && stop=1
+            [ "$stop" = 1 ] && break
+        done
+        if [ "$stop" = 1 ]; then cl_events_read "$start" "$from" 200 8 && [ "$EV_STATE" != 'cut' ] && bad=0 || bad=3; break; fi
+    done
+    EV_WATCHES=0
+    secs=$((SECONDS - began))
+    [ "$secs" -lt 1 ] && secs=1
+    if [ "$bad" -gt 0 ]; then
+        cl_note WARN 'The log could not be read' 'The system log (the journal) gave no answer in time at the end, so the toolbox cannot say what came in.' ${text:+"Seen before that:
+$text"}
+        return 0
+    fi
+    if [ "$EV_STATE" = 'part' ]; then narrow+=' Not all of the log could be read, because the toolbox runs without administrator rights.'; fi
+    if [ "${#EV_R_TEXT[@]}" -eq 0 ]; then
+        cl_note INFO 'Nothing recorded' "Nothing of the kinds this page knows was written to the log in these $secs seconds.$narrow" 'H on the page says what this VM does not record.'
+        return 0
+    fi
+    text=''
+    for ((i = (${#EV_R_TEXT[@]} < 12 ? ${#EV_R_TEXT[@]} : 12) - 1; i >= 0; i--)); do text+="${EV_R_TIME[i]}  ${EV_R_TEXT[i]}"$'\n'; done
+    if [ "${#EV_R_TEXT[@]}" -gt 12 ]; then text="The last 12 of $((${#EV_R_TEXT[@]} + EV_MORE)):"$'\n'"$text"; fi
+    cl_note OK 'This came in' "In $secs seconds: $EV_HEAD.$narrow" "$text" 'H on the page says where a SIEM finds each kind.'
+}
+
+# ---- H: where a SIEM finds it -------------------------------------------------------------------
+
+cl_events_files() {
+    # The text files of the log on Ubuntu and Debian -> EV_F_AUTH, EV_F_SYS, EV_F_KERN ('' = not there), EV_F_LIVE 1 = the
+    # program that fills them (rsyslog) runs
+    EV_F_AUTH=''; EV_F_SYS=''; EV_F_KERN=''; EV_F_LIVE=0
+    [ -f "$EV_ROOT/var/log/auth.log" ] && EV_F_AUTH='/var/log/auth.log'
+    [ -f "$EV_ROOT/var/log/syslog" ] && EV_F_SYS='/var/log/syslog'
+    [ -f "$EV_ROOT/var/log/kern.log" ] && EV_F_KERN='/var/log/kern.log'
+    cl_unit_active rsyslog.service && EV_F_LIVE=1
+    return 0
+}
+
+cl_events_where() {
+    # cl_events_where TITLE FILE PROGRAM WORDS [PROGRAM WORDS ...] - one kind
+    local file=$2
+    cl_head "$1"
+    shift 2
+    if [ -n "$file" ]; then cl_kv 'Where' "the journal, and the file $file"; else cl_kv 'Where' 'the journal'; fi
+    while [ $# -ge 2 ]; do
+        cl_kv 'Program' "$1"
+        cl_kv 'Words' "$2"
+        shift 2
+    done
+}
+
+cl_events_audit() {
+    # Opened files and started programs: only the audit service writes them down, and only with rules
+    local rules=''
+    cl_head 'What this VM does not record'
+    if ! cl_have auditctl && [ ! -e "$EV_ROOT/usr/sbin/auditctl" ]; then
+        cl_line INFO 'Which files were opened and which programs were started is not in the log of this VM: the audit service, which records that, is not installed. Its package is called auditd. It also needs rules that say what to watch.'
+        cl_line '' 'This page does not install it. Exceptions: a command that was started with sudo is recorded (see above), but not what is typed after "sudo -i" or "sudo su". And a security product may keep a record of its own that this page does not know.'
+        return 0
+    fi
+    if ! cl_unit_active auditd.service; then
+        cl_line WARN 'The audit service (package auditd) is installed, but it is not running. So opened files and started programs are not recorded in its log. To start it, type: sudo systemctl start auditd'
+        return 0
+    fi
+    if ! cl_read auditctl -l; then
+        cl_line '??' 'The audit service (package auditd) runs. Which files and programs it watches could not be read.'
+    else
+        rules=$CL_OUT
+        if [[ -z $rules || $rules == *'No rules'* ]]; then
+            cl_line WARN 'The audit service (package auditd) runs, but it has no rules. So opened files and started programs are still not recorded. The rules belong into the folder /etc/audit/rules.d.'
+            return 0
+        fi
+        rules=$(grep -c '^-' <<<"$rules")
+        cl_line OK "The audit service (package auditd) runs and has $rules rule(s). It records what its rules name, and only that: which files were opened, which programs were started."
+    fi
+    cl_kv 'Where' 'the file /var/log/audit/audit.log'
+    cl_kv 'Words' 'type=PATH for opened files, type=EXECVE for started programs'
+}
+
+cl_events_siem() {
+    # H: for each kind the place, the program and the words. Never a line of the log itself
+    local ssh=$EV_SSHD
+    cl_events_files
+    if [ -z "$ssh" ] || [ "$ssh" = 'sshd' ]; then
+        ssh='sshd'
+        [ -e "$EV_ROOT/usr/lib/openssh/sshd-session" ] && ssh='sshd-session'
+    fi
+    cl_page_begin 'Where a SIEM finds these events'
+    if [ -z "$EV_F_AUTH$EV_F_SYS" ]; then
+        cl_line WARN 'On this VM these events are only in the journal, the log of the system itself. The text files /var/log/auth.log and /var/log/syslog are not there.'
+        cl_line '' 'A SIEM agent that reads text files finds nothing here, and its console stays empty. Let the agent read the journal, or let this VM send its log: Services and logs > Send the logs to a SIEM.'
+    elif [ "$EV_F_LIVE" = 0 ]; then
+        cl_line WARN 'The text files of the log are there, but the program that fills them (rsyslog) is not running or could not be asked. An agent that reads the files may get no new lines. The journal has them. Services and logs > Services shows the service rsyslog.'
+    else cl_line OK 'On this VM a SIEM agent finds these events in two places: in the journal, the log of the system itself, and in text files.'; fi
+    cl_line INFO 'Look for the name of the program and for the words. The words are exactly as they stand in the log.'
+    cl_events_where 'Sign-ins' "$EV_F_AUTH" "$ssh (SSH)" 'Accepted password for, Accepted publickey for' 'login (console), lightdm or gdm-password (desktop)' 'session opened for user' 'su (change to another account)' '(to NAME)'
+    cl_events_where 'Refused sign-ins' "$EV_F_AUTH" "$ssh (SSH)" 'Failed password for, Invalid user, not allowed because' 'login (console), lightdm or gdm-password (desktop)' 'authentication failure' 'su (change to another account)' 'FAILED SU'
+    cl_line '' 'Accounts of a Windows domain: every sign-in, a good one too, begins with a line "pam_unix ... authentication failure". Do not count that one. Count "Failed password for", or "received for user".'
+    cl_events_where 'Administrator commands' "$EV_F_AUTH" 'sudo' 'COMMAND=   (refused: NOT in sudoers, incorrect password attempt, command not allowed)' 'pkexec (from a desktop)' 'Executing command'
+    cl_line '' 'These lines hold the whole command. A password that was typed behind a command stands in them, and goes to the SIEM as well.'
+    cl_events_where 'Services' "$EV_F_SYS" 'systemd' 'Started, Stopped, Failed with result, Scheduled restart job'
+    cl_events_where 'Accounts' "$EV_F_AUTH" 'useradd' 'new user: name=' 'userdel' 'delete user' 'usermod' 'to group, from group, lock user, unlock user' 'gpasswd' 'to group, from group' 'passwd or chpasswd' 'password changed for, password for'
+    cl_events_where 'The memory ran out' "${EV_F_KERN:-$EV_F_SYS}" 'kernel' 'Killed process'
+    cl_events_where 'Starts and stops of the computer' "$EV_F_SYS" 'kernel (start)' 'Linux version' 'systemd-logind (stop)' 'System is rebooting, System is powering down'
+    cl_line '' 'A log that ends without a shutdown leaves no line of its own: only the words of a stop are missing in front of the next start.'
+    if [ -n "$EV_F_AUTH" ]; then cl_line '' 'The lines of systemd-logind are in /var/log/auth.log.'; fi
+    cl_events_audit
+    cl_page_show 'Up/Down scroll   Esc back'
+}
+
+cl_job_events() {
+    local start lead cap
+    while :; do
+        cl_busy 'Reading the log ...'
+        cl_events_since
+        start=$CL_OUT
+        cap=''; [ "$EV_SPAN" = 7 ] && cap=$EV_CAP
+        cl_events_times
+        # a quarter of an hour more is read than is shown: the first lines of the chosen time can belong to something older
+        printf -v lead '%(%Y-%m-%dT%H:%M:%S)T' $((EV_SINCE - 900))
+        cl_events_read "$lead" "$start" "$EV_MAX" 20 "$cap"
+        cl_events_page "$start"
+        if [ "$EV_STATE" = 'none' ]; then cl_page_show 'H where a SIEM finds it   Esc back' 'H'
+        else cl_page_show 'T time   N narrow   W watch live   H where a SIEM finds it   Esc back' 'TNWH'; fi
+        # (the prepared answers of a test can name a key that the page does not offer)
+        if [ "$EV_STATE" = 'none' ] && [ "$CL_KEY" != 'H' ]; then return 0; fi
+        case $CL_KEY in
+            T) cl_events_time ;;
+            N) cl_events_narrow ;;
+            W) cl_events_watch ;;
+            H) cl_events_siem ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+# ======================================================================================
+# 63-siem.sh - Send the logs to a SIEM: rsyslog, the program that writes the log files, also
+# sends every line to another computer. One settings file of our own; a test line with a code;
+# and what can be seen here of its arrival.
+#
+# The settings are not to be made simpler: with the short form (*.* @@host) the log of this
+# computer itself stood still while the other computer did not answer (docs/facts-1.2/siem.txt).
+# "Confirmed" is read on rsyslog's own connection: nothing unsent, nothing unconfirmed, and the
+# last sending fits. It means the other computer, not the SIEM program.
+#
+# Never done here: encryption, auditd, filters, changing settings that somebody else made.
+# ======================================================================================
+
+SM_FILE='/etc/rsyslog.d/90-cyberlab-siem.conf'
+SM_CONF='/etc/rsyslog.conf'
+SM_CONF_DIR='/etc/rsyslog.d'
+SM_SPOOL='/var/spool/rsyslog'
+SM_PATIENCE=8
+SM_SVC='none'; SM_SVC_NAME=''; SM_BOOT=0
+SM_SET=0; SM_HAND=0; SM_ADDR=''; SM_PORT=''; SM_PROTO=''
+SM_OTHER=(); SM_OTHER_READ=1
+SM_LINK='none'; SM_SENT=''; SM_MARK=''; SM_SYN=0
+SM_HEARD=0; SM_CAUSE=''; SM_SINCE=''; SM_SURE=1
+SM_WAIT=''; SM_ME=''; SM_NAME=''; SM_STATE='unread'
+SM_TRY=''; SM_CODE=''; SM_LINE=''; SM_ANSWER=''; SM_LOAD=''
+SM_NEW_ADDR=''; SM_NEW_IP=''; SM_NEW_PORT=''; SM_NEW_PROTO=''
+
+# ---- small helpers --------------------------------------------------------------------
+
+cl_siem_is_addr() {
+    # CHECK of cl_ask: an IPv4 address of one computer, or a name. Digits and dots only must be a whole address
+    # (10.0.0.555 is a slip of the finger, not a name). Nothing else may get into the settings file.
+    local LC_ALL=C text=${1:-}
+    if [[ $text =~ ^[0-9.]+$ ]]; then
+        cl_is_ipv4 "$text" || return 1
+        [ "${text%%.*}" -ge 1 ] && [ "${text%%.*}" -le 223 ]
+        return
+    fi
+    cl_is_hostname "$text"
+}
+
+cl_siem_text() {
+    # cl_siem_text ADDRESS PORT tcp|udp -> CL_OUT: the settings file (tried as it is on Ubuntu 24.04)
+    CL_OUT="# Written by CyberLAB Toolbox for Linux (Services and logs > Send the logs to a SIEM). Change it there: F new address, U ends the sending.
+*.* action(type=\"omfwd\" name=\"cyberlab_siem\" target=\"$1\" port=\"$2\" protocol=\"$3\" template=\"RSYSLOG_SyslogProtocol23Format\" KeepAlive=\"on\"
+    action.resumeRetryCount=\"-1\" action.resumeInterval=\"10\" action.resumeIntervalMax=\"60\"
+    queue.type=\"LinkedList\" queue.size=\"10000\" queue.filename=\"cyberlab_siem\" queue.maxDiskSpace=\"100m\" queue.saveOnShutdown=\"on\" queue.timeoutEnqueue=\"0\")"
+}
+
+cl_siem_flat() {
+    # cl_siem_flat TEXT -> CL_OUT: the settings alone: no comment lines, one blank between two words
+    local line='' all=''
+    local -a words=()
+    while IFS= read -r line; do
+        cl_trim "$line"
+        [[ $CL_OUT == '#'* ]] || all+=" $CL_OUT"
+    done <<<"$1"
+    read -ra words <<<"$all"
+    CL_OUT=${words[*]:-}
+}
+
+cl_siem_where() {
+    # cl_siem_where ADDRESS PORT tcp|udp -> CL_OUT '10.0.0.20, port 514 (TCP)'
+    CL_OUT="$1, port $2 (${3^^})"
+}
+
+cl_siem_ago() {
+    # cl_siem_ago MILLISECONDS -> CL_OUT '4 seconds ago'
+    local s=$(($1 / 1000))
+    if [ "$s" -lt 2 ]; then CL_OUT='a second ago'
+    elif [ "$s" -lt 120 ]; then CL_OUT="$s seconds ago"
+    elif [ "$s" -lt 7200 ]; then CL_OUT="$((s / 60)) minutes ago"
+    elif [ "$s" -lt 172800 ]; then CL_OUT="$((s / 3600)) hours ago"
+    else CL_OUT="$((s / 86400)) days ago"; fi
+}
+
+cl_siem_reason() {
+    # cl_siem_reason TEXT -> CL_OUT: what rsyslog's check or systemd said, short and without secrets
+    local line='' out=''
+    cl_hide "$1"
+    while IFS= read -r line; do
+        case $line in '' | *'config validation run'*) continue ;; esac
+        out+="${out:+ / }${line#rsyslogd: }"
+    done <<<"$CL_OUT"
+    cl_clean "$out"
+    [ "${#CL_OUT}" -le 300 ] || CL_OUT="${CL_OUT:0:297}..."
+}
+
+cl_siem_new_code() {
+    # -> SM_CODE: a new code like CYBERLAB-7F3A, without the signs that look alike (0 O 1 I); SM_LINE: the test line with it
+    local signs='ABCDEFGHJKLMNPQRSTUVWXYZ23456789' i
+    SM_CODE='CYBERLAB-'
+    for i in 1 2 3 4; do SM_CODE+=${signs:RANDOM % 32:1}; done
+    SM_LINE="$SM_CODE test line from the CyberLAB Toolbox for Linux"
+}
+
+# ---- reading (changes nothing) --------------------------------------------------------
+
+cl_siem_read_service() {
+    # Who writes the log files here? SM_SVC: run | off | masked (rsyslog) | other (SM_SVC_NAME does it) | none |
+    # unread. SM_BOOT 1 = rsyslog starts by itself with the computer
+    SM_SVC='unread'; SM_SVC_NAME=''; SM_BOOT=0
+    cl_have systemctl || return 0
+    if cl_unit_enabled rsyslog.service; then SM_BOOT=1; fi
+    if cl_unit_active rsyslog.service; then SM_SVC='run'; return 0; fi
+    # "syslog.service" is the second name of the program that does this work
+    if cl_unit_active syslog.service; then
+        cl_read -t 5 systemctl show -p Id --value syslog.service
+        case $CL_OUT in '' | rsyslog.service) ;; *) SM_SVC='other'; SM_SVC_NAME=${CL_OUT%.service} ;; esac
+    fi
+    if [ "$SM_SVC" != 'other' ] && cl_unit_active syslog-ng.service; then SM_SVC='other'; SM_SVC_NAME='syslog-ng'; fi
+    [ "$SM_SVC" = 'other' ] && return 0
+    if cl_unit_masked rsyslog.service; then SM_SVC='masked'
+    elif cl_unit_exists rsyslog.service; then SM_SVC='off'
+    elif ! cl_have rsyslogd; then SM_SVC='none'; fi
+    return 0
+}
+
+cl_siem_read_own() {
+    # Our own settings file: SM_SET 1 = it is there, SM_ADDR SM_PORT SM_PROTO = where to ('' when that cannot be
+    # used), SM_HAND 1 = it is not what this page writes, 2 = it cannot be read
+    local text='' flat=''
+    SM_SET=0; SM_HAND=0; SM_ADDR=''; SM_PORT=''; SM_PROTO=''
+    [ -e "$SM_FILE" ] || return 0
+    SM_SET=1
+    if ! cl_read cat -- "$SM_FILE"; then SM_HAND=2; return 0; fi
+    text=$CL_OUT
+    SM_HAND=1
+    cl_siem_flat "$text"
+    flat=$CL_OUT
+    [[ $flat =~ target=\"([^\"]*)\"\ port=\"([^\"]*)\"\ protocol=\"(tcp|udp)\" ]] || return 0
+    SM_ADDR=${BASH_REMATCH[1]}; SM_PORT=${BASH_REMATCH[2]}; SM_PROTO=${BASH_REMATCH[3]}
+    # from here on they are used in commands: only what this page would have written itself
+    if ! cl_siem_is_addr "$SM_ADDR" || ! cl_is_port "$SM_PORT"; then SM_ADDR=''; SM_PORT=''; SM_PROTO=''; return 0; fi
+    cl_siem_text "$SM_ADDR" "$SM_PORT" "$SM_PROTO"
+    cl_siem_flat "$CL_OUT"
+    if [ "$CL_OUT" = "$flat" ]; then SM_HAND=0; fi
+    return 0
+}
+
+cl_siem_scan() {
+    # cl_siem_scan FILE - settings of somebody else that send the log -> SM_OTHER+=('ADDRESS|FILE'). Knows the short
+    # form (@host, @@host), :omrelp:host and action(type="omfwd" ...). 1 when FILE (or a line of it) cannot be read
+    local file=$1 line='' part='' rest='' all='' rc=0
+    local short='[[:space:]]@@?(\([^)]*\))?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)' relp=':omrelp:([A-Za-z0-9._-]+)'
+    local action='action[[:space:]]*\(([^)]*)\)' target='target[[:space:]]*=[[:space:]]*"([a-z0-9._:-]+)"'
+    cl_read cat -- "$file" || return 1
+    while IFS= read -r line; do
+        cl_trim "$line"
+        line=$CL_OUT
+        case $line in '' | '#'*) continue ;; esac
+        if [ "${#line}" -gt 4000 ]; then rc=1; continue; fi     # no line of settings is that long
+        all+=" $line"
+        part=${line%%[[:space:]]#*}
+        while [[ $part == *\"*\"* ]]; do rest=${part#*\"}; part="${part%%\"*}${rest#*\"}"; done
+        if [[ $part =~ $short ]]; then SM_OTHER+=("${BASH_REMATCH[2]}|$file")
+        elif [[ $part =~ $relp ]]; then SM_OTHER+=("${BASH_REMATCH[1]}|$file"); fi
+    done <<<"$CL_OUT"
+    rest=${all,,}
+    while [[ $rest =~ $action ]]; do
+        part=${BASH_REMATCH[1]}
+        rest=${rest#*"${BASH_REMATCH[0]}"}
+        case $part in *'"omfwd"'* | *'"omrelp"'*) ;; *) continue ;; esac
+        if [[ $part =~ $target ]]; then SM_OTHER+=("${BASH_REMATCH[1]}|$file")
+        else SM_OTHER+=("an address that this page cannot read|$file"); fi
+    done
+    return "$rc"
+}
+
+cl_siem_read_other() {
+    # Do settings that this page did not make send the log already?
+    local file
+    SM_OTHER=(); SM_OTHER_READ=1
+    for file in "$SM_CONF" "$SM_CONF_DIR"/*.conf; do
+        [ -e "$file" ] && [ "$file" != "$SM_FILE" ] || continue
+        cl_siem_scan "$file" || SM_OTHER_READ=0
+    done
+    return 0
+}
+
+cl_siem_read_link() {
+    # rsyslog's own connection to the other computer (TCP) -> SM_LINK: good (it stands, nothing is unsent or
+    # unconfirmed) | held (it stands, but something is not confirmed) | fresh (nothing was sent on it yet) |
+    # none | unread (also when it cannot be told from the connection of somebody else's settings). SM_SENT = milliseconds since the last sending; SM_MARK = connections/bytes confirmed;
+    # SM_SYN 1 = it is trying to connect right now, and nothing has come back so far.
+    # rsyslog can have two connections (two of its workers send): what counts is all of them together.
+    local line='' mine=0 n=0 unseen=0 open=0 queue=0 acked=0 out='' here='' peer=''
+    local ends='^[0-9]+[[:space:]]+([0-9]+)[[:space:]]+([^[:space:]]+):[0-9]+[[:space:]]+([^[:space:]]+):[0-9]+'
+    SM_LINK='unread'; SM_SENT=''; SM_MARK=''; SM_SYN=0
+    if ! cl_is_ipv4 "$SM_ADDR"; then
+        [ "$SM_OTHER_READ" = 1 ] || return 0
+        for line in ${SM_OTHER[@]+"${SM_OTHER[@]}"}; do cl_is_ipv4 "${line%%|*}" || return 0; done
+    fi
+    cl_read -t 5 ss -Htnpi state established dport = ":$SM_PORT" || return 0
+    out=$CL_OUT
+    while IFS= read -r line; do
+        if [[ $line =~ $ends ]]; then
+            queue=$((10#${BASH_REMATCH[1]})); here=${BASH_REMATCH[2]}; peer=${BASH_REMATCH[3]}
+            mine=0
+            # somebody else's connection to the same port does not count
+            if [[ $line != *'users:('* ]]; then unseen=1
+            elif [[ $line == *'"rsyslogd"'* ]] && cl_siem_is_peer "$peer"; then mine=1; fi
+            [ "$mine" = 1 ] || continue
+            n=$((n + 1)); open=$((open + queue))
+            if cl_is_ipv4 "$here"; then SM_ME=$here; fi
+        elif [ "$mine" = 1 ]; then
+            if [[ $line =~ \ unacked:([0-9]+) ]]; then open=$((open + 10#${BASH_REMATCH[1]})); fi
+            if [[ $line =~ \ bytes_acked:([0-9]+) ]]; then acked=$((acked + 10#${BASH_REMATCH[1]} - 1)); fi
+            if [[ $line =~ \ lastsnd:([0-9]+) ]]; then
+                if [ -z "$SM_SENT" ] || [ "$((10#${BASH_REMATCH[1]}))" -lt "$SM_SENT" ]; then SM_SENT=$((10#${BASH_REMATCH[1]})); fi
+            fi
+        fi
+    done <<<"$out"
+    if [ "$n" -eq 0 ]; then
+        [ "$unseen" = 1 ] && return 0
+        SM_LINK='none'
+        if cl_read -t 5 ss -Htnp state syn-sent dport = ":$SM_PORT"; then
+            while IFS= read -r line; do
+                [[ $line =~ $ends ]] || continue
+                peer=${BASH_REMATCH[3]}
+                if [[ $line == *'"rsyslogd"'* ]] && cl_siem_is_peer "$peer"; then SM_SYN=1; fi
+            done <<<"$CL_OUT"
+        fi
+        return 0
+    fi
+    SM_MARK="$n/$acked"
+    if [ "$open" -gt 0 ]; then SM_LINK='held'
+    elif [ -z "$SM_SENT" ]; then SM_LINK='unread'
+    elif [ "$acked" -le 0 ]; then SM_LINK='fresh'
+    else SM_LINK='good'; fi
+    return 0
+}
+
+cl_siem_is_peer() {
+    # cl_siem_is_peer ADDRESS - can this be the other end of our own sending? An address must be the same. For a
+    # name: any address but those that somebody else's settings send to (no question to the DNS servers here)
+    local peer=$1 entry
+    peer=${peer#\[}; peer=${peer%\]}; peer=${peer#::ffff:}
+    if cl_is_ipv4 "$SM_ADDR"; then [ "$peer" = "$SM_ADDR" ]; return; fi
+    for entry in ${SM_OTHER[@]+"${SM_OTHER[@]}"}; do
+        [ "${entry%%|*}" = "$peer" ] && return 1
+    done
+    return 0
+}
+
+cl_siem_read_why() {
+    # What the rsyslog that runs now wrote about our sending -> SM_HEARD 1 = its messages could be read; SM_CAUSE refused |
+    # silent | noname | noway | ''; SM_SINCE (seconds since 1970, '' = it has not reported a problem); SM_SURE 0 = the
+    # trouble is older than that. While it lasts there is a line every 10 seconds, so the beginning is asked for by itself.
+    local line='' pid='' when='' ours="action 'cyberlab_siem'" n=0
+    SM_CAUSE=''; SM_SINCE=''; SM_SURE=0; SM_HEARD=0
+    cl_read -t 5 systemctl show -p MainPID --value rsyslog.service
+    pid=$CL_OUT
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 0
+    cl_read -t 5 journalctl "_PID=$pid" -b -n 100 -o short-unix --no-pager -q && [ -n "$CL_OUT" ] || return 0
+    SM_HEARD=1
+    while IFS= read -r line; do
+        when=${line%%[. ]*}
+        [[ $when =~ ^[0-9]{9,11}$ ]] || continue
+        n=$((n + 1))
+        case $line in
+            *"$ours resumed"*) SM_CAUSE=''; SM_SINCE=''; SM_SURE=1; continue ;;
+            *"$ours suspended"*) SM_SURE=1 ;;
+            *'sending via udp'*unreachable*) SM_CAUSE='noway'; continue ;;    # counts only when ours is suspended then
+            *"connect to $SM_ADDR:$SM_PORT"[:\ ]*)
+                case $line in
+                    *refused*) SM_CAUSE='refused' ;;
+                    *'Network is unreachable'*) SM_CAUSE='noway' ;;
+                    *'timed out'* | *'No route'*) SM_CAUSE='silent' ;;
+                    *) SM_CAUSE='' ;;
+                esac
+                ;;
+            *resolve*"'$SM_ADDR'"* | *addrinfo*"'$SM_ADDR'"*) SM_CAUSE='noname' ;;
+            *) continue ;;
+        esac
+        [ -n "$SM_SINCE" ] || SM_SINCE=$when
+    done <<<"$CL_OUT"
+    if [ "$n" -lt 100 ]; then SM_SURE=1; fi
+    if [ -n "$SM_SINCE" ] && [ "$SM_SURE" = 0 ]; then
+        cl_read -t 5 journalctl "_PID=$pid" -b -n 1 -g "$ours (suspended|resumed)" -o short-unix --no-pager -q
+        when=${CL_OUT%%[. ]*}
+        if [[ $CL_OUT == *"$ours suspended"* && $when =~ ^[0-9]{9,11}$ ]]; then SM_SINCE=$when; SM_SURE=1; fi
+    fi
+    return 0
+}
+
+cl_siem_read_waiting() {
+    # -> SM_WAIT: bytes in the waiting files of this page ('' = could not be read). Lines wait in the memory of
+    # rsyslog first, so 0 does NOT mean that nothing waits.
+    local line sum=0
+    SM_WAIT=''
+    if [ ! -d "$SM_SPOOL" ]; then SM_WAIT=0; return 0; fi
+    cl_read -t 5 find "$SM_SPOOL" -maxdepth 1 -type f -name 'cyberlab_siem*' -printf '%s\n' || return 0
+    while IFS= read -r line; do
+        [[ $line =~ ^[0-9]{1,15}$ ]] && sum=$((sum + 10#$line))
+    done <<<"$CL_OUT"
+    SM_WAIT=$sum
+}
+
+cl_siem_read_me() {
+    # The address (when the connection did not name it already) and the name under which the other computer sees us.
+    # With several adapters only the address of the SIEM decides which one it is: without it all are shown.
+    local dev='' addr='' n=0
+    if [ -z "$SM_ME" ] && cl_is_ipv4 "$SM_ADDR"; then
+        cl_read -t 2 ip -4 route get "$SM_ADDR"
+        if [[ $CL_OUT =~ \ src\ ([0-9.]+) ]]; then SM_ME=${BASH_REMATCH[1]}; fi
+    fi
+    if [ -z "$SM_ME" ]; then
+        cl_read -t 2 ip -o -4 addr show scope global
+        while read -r _ dev _ addr _; do
+            case $dev in '' | docker* | br-* | veth* | virbr* | podman* | cni*) continue ;; esac
+            n=$((n + 1))
+            [ "$n" -gt 4 ] || SM_ME+="${SM_ME:+ or }${addr%%/*}"
+        done <<<"$CL_OUT"
+        [ "$n" -lt 2 ] || SM_ME+=' (the one in the network of the SIEM)'
+    fi
+    cl_read uname -n
+    cl_clean "${CL_OUT%%.*}"
+    SM_NAME=$CL_OUT
+}
+
+cl_siem_judge() {
+    # -> SM_STATE, one word for the first line of the page
+    if [ "$SM_SVC" = 'unread' ]; then SM_STATE='unread'
+    elif [ "$SM_SVC" = 'other' ]; then SM_STATE='other'
+    elif [ "$SM_SET" = 0 ]; then
+        if [ "${#SM_OTHER[@]}" -gt 0 ] && [ "$SM_SVC" != 'none' ]; then SM_STATE='foreign'
+        elif [ "$SM_OTHER_READ" = 0 ]; then SM_STATE='unread'
+        else SM_STATE='unset'; fi
+    elif [ "$SM_SVC" != 'run' ]; then SM_STATE='down'
+    elif [ "$SM_HAND" != 0 ]; then SM_STATE='hand'
+    elif [ "$SM_PROTO" = 'udp' ]; then
+        SM_STATE='udp'
+        if [ -n "$SM_SINCE" ]; then SM_STATE='wait'; fi
+    else
+        case $SM_LINK in
+            good) SM_STATE='ok' ;;
+            held | busy | fresh) SM_STATE=$SM_LINK ;;
+            none)
+                SM_STATE='idle'
+                if [ "$SM_SYN" = 1 ] || [ -n "$SM_SINCE" ]; then SM_STATE='wait'; fi
+                ;;
+            *) SM_STATE='unseen' ;;
+        esac
+    fi
+}
+
+cl_siem_read() {
+    # Everything the page shows. Changes nothing, asks no other computer anything.
+    local i first=''
+    SM_ME=''; SM_LINK='none'; SM_SENT=''; SM_SYN=0; SM_CAUSE=''; SM_SINCE=''; SM_WAIT=''
+    cl_siem_read_service
+    cl_siem_read_own
+    cl_siem_read_other
+    if [ "$SM_SET" = 1 ]; then cl_siem_read_waiting; fi
+    if [ "$SM_SET" = 1 ] && [ "$SM_SVC" = 'run' ] && [ "$SM_PROTO" = 'tcp' ]; then
+        # a line that is on its way this very moment is not confirmed yet: look again before it counts
+        for i in 1 2 3; do
+            cl_siem_read_link
+            [ "$SM_LINK" = 'held' ] || break
+            if [ "$i" = 1 ]; then first=$SM_MARK
+            elif [ "${SM_MARK#*/}" -gt "${first#*/}" ]; then SM_LINK='busy'; fi    # more was confirmed meanwhile: it does answer
+            [ "$i" = 3 ] || sleep 0.5
+        done
+        if [ "$SM_LINK" = 'none' ]; then cl_siem_read_why; fi
+    elif [ "$SM_SVC" = 'run' ] && [ "$SM_PROTO" = 'udp' ]; then cl_siem_read_why; fi
+    cl_siem_read_me
+    cl_siem_judge
+}
+
+# ---- the page -------------------------------------------------------------------------
+
+cl_siem_cause_text() {
+    # cl_siem_cause_text WORD -> CL_OUT: what is wrong and what the lines wait for (goes on after "but"). With UDP
+    # nothing is said about waiting or a connection
+    case $SM_PROTO-$1 in
+        udp-noname) CL_OUT="the name $SM_ADDR is not found, so nothing can be sent."; return 0 ;;
+        udp-noway) CL_OUT='this computer has no way to that network, so nothing can be sent.'; return 0 ;;
+        udp-*) CL_OUT='the logging program (rsyslog) reports that it cannot send.'; return 0 ;;
+    esac
+    case $1 in
+        refused) CL_OUT='the other computer refuses the connection: nothing listens on that port. The lines wait here until something does.' ;;
+        silent) CL_OUT='the other computer does not answer. The lines wait here until it does.' ;;
+        noname) CL_OUT="the name $SM_ADDR is not found. The lines wait here until it is." ;;
+        noway) CL_OUT='this computer has no way to that network. The lines wait here until it has one.' ;;
+        *) CL_OUT='there is no connection to the other computer. The lines wait here until there is one.' ;;
+    esac
+}
+
+cl_siem_help_text() {
+    # cl_siem_help_text WORD -> CL_OUT: what the person can do about it
+    case $1 in
+        refused) CL_OUT='On the other computer: does the SIEM or collector run, and does it listen on this port? Network and firewall > Connection test tries the port from here.' ;;
+        noname) CL_OUT='Network and firewall > A name is not found says why. F with the IPv4 address instead of the name works without DNS.' ;;
+        noway) CL_OUT='Network and firewall > Network shows the addresses and the gateway of this computer. Is the address of the SIEM right?' ;;
+        *) CL_OUT='Is the other computer on, is the address right, and does its firewall let this port in? Network and firewall > Connection test tries it from here.' ;;
+    esac
+}
+
+cl_siem_page() {
+    local where='' text='' entry='' n=0 size='' port='514 is usual; F asks for it' proto='TCP is suggested; F asks for it'
+    if [ -n "$SM_ADDR" ]; then cl_siem_where "$SM_ADDR" "$SM_PORT" "$SM_PROTO"; where=$CL_OUT; fi
+    cl_page_begin 'Send the logs to a SIEM'
+    case $SM_STATE in
+        ok)
+            cl_siem_ago "$SM_SENT"
+            cl_line OK "This computer sends its log to $where. The other computer confirmed the last line, sent $CL_OUT."
+            if [ "$SM_SENT" -gt 600000 ]; then cl_line INFO 'That is a while ago. T sends a new line and shows whether the other computer still answers.'; fi
+            ;;
+        busy) cl_line OK "This computer sends its log to $where. The other computer confirms what it gets; more lines are on their way right now." ;;
+        held)
+            cl_line WARN "This computer sends its log to $where, but the other computer has not confirmed what was sent last."
+            cl_line INFO 'It may have been switched off or cut off a moment ago. This computer notices that only after some time (up to 15 minutes); from then on the lines wait here. Lines that were on their way can be missing there. They are in the log of this computer. T sends a test line and looks again.'
+            ;;
+        wait)
+            text=$SM_CAUSE
+            if [ "$SM_SYN" = 1 ]; then text='silent'; fi
+            cl_siem_cause_text "$text"
+            cl_line WARN "This computer is set to send its log to $where, but $CL_OUT"
+            cl_siem_help_text "$text"
+            cl_line INFO "$CL_OUT F changes the address or the port."
+            ;;
+        fresh) cl_line '??' "This computer is connected to $where, but nothing was sent on this connection yet. T sends a test line and looks whether it is confirmed." ;;
+        idle)
+            text='and the logging program (rsyslog) has not reported a problem: it connects when the next line goes out'
+            [ "$SM_HEARD" = 1 ] || text='and the messages of the logging program (rsyslog) that could say why could not be read'
+            cl_line '??' "This computer is set to send its log to $where. Right now there is no connection, $text. T sends a line and looks."
+            ;;
+        unseen) cl_line '??' "This computer is set to send its log to $where. Whether the other computer confirms it could not be read here. T sends a line to look for in the SIEM." ;;
+        udp)
+            cl_line INFO "This computer sends its log to $where. UDP gives no receipt: T sends a line to look for in the SIEM."
+            cl_line INFO 'While the other computer is off, lines sent by UDP are lost for the SIEM. They are in the log of this computer. F changes to TCP.'
+            ;;
+        down)
+            text=''
+            [ -n "$where" ] && text=" to $where"
+            if [ "$SM_SVC" = 'none' ]; then cl_line FAIL "The settings for sending the log$text are there, but the program that does it (rsyslog) is not installed any more, so nothing is sent. F installs it again."
+            elif [ "$SM_SVC" = 'masked' ]; then cl_line FAIL "This computer is set to send its log$text, but the program that does it (rsyslog) is forbidden to start (masked), so nothing is sent. To allow it again, type: sudo systemctl unmask rsyslog"; cl_line INFO 'After that, F starts it and asks for the address once more.'
+            else cl_line FAIL "This computer is set to send its log$text, but the program that does it (rsyslog) does not run, so nothing is sent. F starts it again and asks for the address once more."; fi
+            ;;
+        hand)
+            if [ "$SM_HAND" = 2 ]; then cl_line '??' "The settings file of this page ($SM_FILE) is there, but it could not be read."
+            else cl_line WARN "The settings file of this page was changed by hand${where:+. It names $where}. So this page cannot say what is sent and whether it arrives. F writes the file new, U takes it away ($SM_FILE)."; fi
+            ;;
+        foreign) cl_line INFO 'Settings that this page did not make send the log of this computer, or a part of it, already. They are left alone:' ;;
+        other) cl_line INFO "On this computer another program ($SM_SVC_NAME) does the logging. This page only knows rsyslog, so it cannot set the sending up or check it here. T still sends a test line to a SIEM." ;;
+        unset)
+            cl_line INFO 'This computer does not send its log to a SIEM or log collector (a computer that keeps and watches the logs of many others). F sets it up.'
+            if [ "$SM_SVC" = 'none' ]; then cl_line INFO 'The program that does it (rsyslog) is not installed here. F offers to install it first, which needs a package server (the internet). T works without it.'
+            else cl_line INFO "Looked at: $SM_CONF and the files in $SM_CONF_DIR, the settings of the program that writes the log files (rsyslog). Not looked at: programs that a SIEM installs itself (agents)."; fi
+            ;;
+        *) cl_line '??' 'The toolbox could not find out whether this computer sends its log to a SIEM: the settings or the services of this system could not be read. T sends a test line all the same.' ;;
+    esac
+    for entry in ${SM_OTHER[@]+"${SM_OTHER[@]}"}; do
+        [ "$SM_SVC" != 'none' ] || break
+        n=$((n + 1))
+        if [ "$n" -gt 3 ]; then cl_line INFO "And $((${#SM_OTHER[@]} - 3)) more."; break; fi
+        if [ "$SM_STATE" = 'foreign' ]; then cl_line INFO "To ${entry%%|*}, set in ${entry#*|}"
+        else cl_line INFO "Settings that this page did not make also send the log, or a part of it: to ${entry%%|*}, set in ${entry#*|}. They are left alone."; fi
+    done
+    if [ "$SM_STATE" = 'foreign' ]; then
+        [ "$SM_SVC" = 'run' ] || cl_line WARN 'But the program that does it (rsyslog) does not run now, so nothing is sent.'
+        cl_line INFO 'F would send the log to one more place.'
+    fi
+
+    if [ "$SM_STATE/$SM_PROTO" = 'wait/tcp' ] || [ "$SM_STATE" = 'held' ] || { [ "$SM_STATE" = 'down' ] && [ "${SM_WAIT:-0}" != 0 ]; }; then
+        cl_head 'Lines that wait here'
+        if [ "$SM_STATE" = 'wait' ]; then
+            if [ -n "$SM_SINCE" ]; then
+                printf -v text '%(%Y-%m-%d %H:%M)T' "$SM_SINCE"
+                [ "$SM_SURE" = 1 ] || text+=' or earlier'
+                cl_kv 'Waiting since' "$text (reported by rsyslog)"
+            else cl_kv 'Waiting since' 'not known yet: rsyslog still tries to connect'; fi
+        fi
+        if [ -z "$SM_WAIT" ]; then size='could not be read'
+        elif [ "$SM_WAIT" = 0 ]; then size='none so far'
+        else cl_human "$SM_WAIT"; size=$CL_OUT; fi
+        cl_kv 'In files' "$size (at most 100 MB)"
+        cl_line '' 'The first lines (up to 10,000) wait in the memory of rsyslog, so "none" does not mean that nothing waits. When all of it is full, newer lines are not sent any more. They are in the log of this computer.'
+    fi
+
+    cl_head 'What the person at the SIEM must enter'
+    cl_kv 'This computer' "${SM_ME:-its address could not be read}"
+    cl_kv 'Its name' "${SM_NAME:-could not be read}"
+    if [ -n "$SM_ADDR" ]; then port=$SM_PORT; proto=${SM_PROTO^^}; fi
+    cl_kv 'Port' "$port"
+    cl_kv 'Protocol' "$proto"
+    cl_kv 'Encryption' 'none'
+    cl_kv 'Format' 'RFC 5424 with time zone'
+    [ -n "$SM_CODE" ] && cl_kv 'Last test line' "$SM_CODE"
+
+    cl_head 'What goes out'
+    cl_line '' 'Every new line of the system log: who signs in, commands run with sudo, new accounts, messages of the services. A command stands in it word for word, also a password that was typed in it.'
+    if [ "$SM_PROTO" = 'tcp' ]; then cl_line '' '"Confirmed" means: the other computer took it. Whether the SIEM program has it, only the SIEM shows: look there for the code of the test line.'; fi
+}
+
+# ---- asking the other computer --------------------------------------------------------
+
+cl_siem_find() {
+    # cl_siem_find ADDRESS -> CL_OUT: the address behind a name (an address stays as it is). 1 = not found now
+    local LC_ALL=C
+    if cl_is_ipv4 "$1"; then CL_OUT=$1; return 0; fi
+    cl_read -t 6 getent ahosts "$1" || { CL_OUT=''; return 1; }
+    CL_OUT=${CL_OUT%%[[:space:]]*}
+    [[ $CL_OUT =~ ^[0-9A-Fa-f.:]+$ ]]
+}
+
+cl_siem_try() {
+    # cl_siem_try ADDRESS PORT - one short try of a TCP port -> SM_TRY open | refused | silent | noname | noway | unread
+    cl_read -t 3 bash -c 'exec 2>&1; exec 9<>"/dev/tcp/$1/$2"' _ "$1" "$2"
+    case $CL_RC in
+        0) SM_TRY='open'; return 0 ;;
+        124) SM_TRY='silent'; return 0 ;;
+    esac
+    case $CL_OUT in
+        *refused*) SM_TRY='refused' ;;
+        *'Network is unreachable'*) SM_TRY='noway' ;;
+        *'No route'* | *'timed out'*) SM_TRY='silent' ;;
+        *resolution* | *'not known'* | *'No address'*) SM_TRY='noname' ;;
+        *) SM_TRY='unread' ;;
+    esac
+}
+
+cl_siem_loops() {
+    # cl_siem_loops IP PORT PROTO - 0 when that is this computer itself and rsyslog listens there: every line would
+    # come back and be sent again, without an end
+    local i
+    cl_read -t 2 ip route get "$1"
+    [[ $CL_OUT == 'local '* ]] || return 1
+    cl_listen_read || return 1
+    cl_listen_find "$3" "$2"
+    for i in ${CL_L_HITS[@]+"${CL_L_HITS[@]}"}; do
+        [ "${CL_L_PROG[i]}" = 'rsyslogd' ] && return 0
+    done
+    return 1
+}
+
+cl_siem_ask() {
+    # Asks for address, port and protocol -> SM_NEW_ADDR SM_NEW_IP SM_NEW_PORT SM_NEW_PROTO. 1 = given up
+    cl_ask 'The address of the SIEM or log collector: an IPv4 address like 10.0.0.20, or a name' "$SM_ADDR" cl_siem_is_addr 'Only an address like 10.0.0.20 or a name like siem.lab.local.' || return 1
+    SM_NEW_ADDR=$CL_ANSWER
+    cl_siem_is_addr "$SM_NEW_ADDR" || return 1
+    cl_busy 'Looking for that address...'
+    if ! cl_siem_find "$SM_NEW_ADDR"; then
+        cl_note WARN 'This name is not found' "This computer finds no address for the name $SM_NEW_ADDR right now. Nothing was changed and nothing was sent." 'Type the IPv4 address instead, or see Network and firewall > A name is not found.'
+        return 1
+    fi
+    SM_NEW_IP=$CL_OUT
+    cl_ask 'The port on which it takes logs (514 is usual)' "${SM_PORT:-514}" cl_is_port 'A port is a number from 1 to 65535.' || return 1
+    SM_NEW_PORT=$CL_ANSWER
+    cl_is_port "$SM_NEW_PORT" || return 1
+    cl_pick 'TCP or UDP? It must be the same on both sides' 'TCP  the other computer confirms; lines wait here while it is off' 'UDP  no receipt; lines are lost while the other computer is off' || return 1
+    if [ "$CL_PICK" = 0 ]; then SM_NEW_PROTO='tcp'; else SM_NEW_PROTO='udp'; fi
+    return 0
+}
+
+cl_siem_tls_text() {
+    # cl_siem_tls_text PORT -> CL_OUT: a warning for the port of encrypted logs, else ''
+    CL_OUT=''
+    if [ "$1" = 6514 ]; then CL_OUT='Port 6514 usually expects encrypted lines. This page sends them unencrypted, so the SIEM may take the connection and still not understand the lines.'; fi
+}
+
+# ---- the test line --------------------------------------------------------------------
+
+cl_siem_send() {
+    # Sends a test line through the system log, the way of every other line -> SM_ANSWER: confirmed | udp | held |
+    # busy (it confirms, but other lines are always on their way) | refused | silent | noname | noway | nolink | later (the port answers, but rsyslog waits before its next try) |
+    # unseen | unread | failed (CL_OUT = why)
+    local before='' last='' start=0 i=0
+    cl_siem_new_code
+    SM_ANSWER='failed'
+    if [ "$SM_PROTO" = 'tcp' ]; then cl_siem_read_link; before=$SM_MARK; fi
+    start=$SECONDS
+    cl_run -t 10 logger -t cyberlab-toolbox -p user.notice -- "$SM_LINE" || { cl_siem_reason "$CL_OUT"; return 0; }
+    [ "$CL_DRYRUN" = 1 ] && return 0
+    if [ "$SM_PROTO" = 'udp' ]; then
+        sleep 1
+        cl_siem_read_why
+        SM_ANSWER='udp'
+        if [ -n "$SM_SINCE" ]; then SM_ANSWER=${SM_CAUSE:-nolink}; fi
+        return 0
+    fi
+    for ((i = 1; i <= SM_PATIENCE; i++)); do
+        sleep 1
+        last=${SM_MARK:-0/0}
+        cl_siem_read_link
+        if [ "$SM_LINK" = 'good' ] && [ "$SM_MARK" != "$before" ] && [ "$SM_SENT" -le $(((SECONDS - start + 1) * 1000)) ]; then
+            SM_ANSWER='confirmed'
+            return 0
+        fi
+        [ "$SM_LINK" = 'unread' ] && break
+        if [ "$SM_LINK" = 'none' ] && [ "$i" -ge 3 ]; then break; fi
+    done
+    case $SM_LINK in
+        held)
+            SM_ANSWER='held'
+            if [ "${SM_MARK#*/}" -gt "${last#*/}" ]; then SM_ANSWER='busy'; fi
+            ;;
+        unread) SM_ANSWER='unread' ;;
+        good | fresh) SM_ANSWER='unseen' ;;
+        *)
+            cl_siem_try "$SM_ADDR" "$SM_PORT"
+            case $SM_TRY in open) SM_ANSWER='later' ;; *) SM_ANSWER=$SM_TRY ;; esac
+            ;;
+    esac
+    return 0
+}
+
+cl_siem_report() {
+    # cl_siem_report set|test - what became of the test line (SM_ANSWER). After F the message says that it is set up.
+    local reason=$CL_OUT where='' head='' code='' stay='' up=''
+    cl_siem_where "$SM_ADDR" "$SM_PORT" "$SM_PROTO"
+    where=$CL_OUT
+    code="The code to look for in the SIEM: $SM_CODE"
+    if [ "$1" = 'set' ]; then
+        up='Set up. '
+        head="This computer is now set to send its log to $where."
+        stay='F changes the address, U ends the sending.'
+    else head="The sending is set to $where."; fi
+    case $SM_ANSWER in
+        confirmed) cl_note OK "${up}The other computer confirmed it" "$head The other computer confirmed the test line." "$code" 'That means the other computer, not the SIEM program: only the SIEM shows whether it reads the line.' "$stay" ;;
+        udp) cl_note INFO "${up}Sent, but UDP gives no receipt" "$head Nobody can see from here whether a test line sent by UDP arrives." "$code" "$stay" ;;
+        held) cl_note WARN "${up}Not confirmed" "$head The connection stands, but in $SM_PATIENCE seconds the other computer did not confirm the test line. It may have been switched off or cut off a moment ago." "$code" "$stay" ;;
+        busy) cl_note INFO "${up}Sent among many others" "$head The other computer confirms what it gets, but so many lines are on their way that the test line cannot be told apart from here." "$code" "$stay" ;;
+        later) cl_note INFO "${up}The line waits for a moment" "$head The other computer answers on that port, but the logging program (rsyslog) is not connected to it yet. After a failed try it waits up to a minute before the next one. Then the test line goes out with all others that wait: look at this page again in a minute." "$code" "$stay" ;;
+        unseen | unread) cl_note WARN "${up}The answer could not be seen" "$head The test line was given to the system log, but this page could not see whether the other computer confirmed it." "$code" "$stay" ;;
+        failed) SM_CODE=''; cl_note FAIL "${up}The test line was not sent" "$head The system log did not take the test line${reason:+: $reason}" "$stay" ;;
+        *)
+            cl_siem_cause_text "$SM_ANSWER"
+            reason=$CL_OUT
+            cl_siem_help_text "$SM_ANSWER"
+            case $SM_ANSWER in refused) up+='Refused' ;; silent) up+='No answer' ;; *) up+='Not sent yet' ;; esac
+            cl_note WARN "$up" "$head But $reason" "$CL_OUT" "$code" "$stay"
+            ;;
+    esac
+}
+
+cl_siem_ports() {
+    # cl_siem_ports IP PORT -> CL_OUT ' 192.0.2.21:56584=STATE ...': our ends of the TCP connections to that port of that
+    # computer, also those that are being closed. 1 = could not be read
+    local line='' out=' ' peer=''
+    local -a w=()
+    cl_read -t 5 ss -Htan dport = ":$2" || return 1
+    while IFS= read -r line; do
+        read -ra w <<<"$line"
+        [ "${#w[@]}" -ge 5 ] || continue
+        peer=${w[4]%:*}; peer=${peer#\[}; peer=${peer%\]}
+        [ "$peer" != "$1" ] || out+="${w[3]}=${w[0]} "
+    done <<<"$CL_OUT"
+    CL_OUT=$out
+}
+
+cl_siem_took() {
+    # cl_siem_took IP PORT BEFORE - after logger has closed its own connection: 0 when the other computer confirmed all
+    # of it. A closed end reaches FIN-WAIT-2 or TIME-WAIT only when everything before it was confirmed.
+    local i entry
+    local -a list=()
+    for i in 1 2 3 4; do
+        cl_siem_ports "$1" "$2" || return 1
+        read -ra list <<<"$CL_OUT"
+        for entry in ${list[@]+"${list[@]}"}; do
+            [[ $3 != *" ${entry%%=*}="* ]] || continue
+            case ${entry#*=} in FIN-WAIT-2 | TIME-WAIT) return 0 ;; esac
+        done
+        [ "$i" = 4 ] || sleep 1
+    done
+    return 1
+}
+
+cl_siem_direct() {
+    # T while nothing is set up here: this page sends one line itself
+    local before='' how='-T' where='' code='' tls='' rc=0 reason='' away='This page sent the line itself. Nothing on this computer was changed.'
+    if ! cl_have logger; then cl_note FAIL 'Not sent' 'The small program that sends the line (logger) is not on this computer.'; return 0; fi
+    cl_siem_ask || return 0
+    cl_siem_new_code
+    code="The code to look for in the SIEM: $SM_CODE"
+    cl_siem_tls_text "$SM_NEW_PORT"; tls=$CL_OUT
+    cl_siem_where "$SM_NEW_ADDR" "$SM_NEW_PORT" "$SM_NEW_PROTO"; where=$CL_OUT
+    cl_busy 'Sending one line...'
+    [ "$SM_NEW_PROTO" = 'udp' ] && how='-d'
+    if [ "$how" = '-T' ] && cl_siem_ports "$SM_NEW_IP" "$SM_NEW_PORT"; then before=$CL_OUT; else before='?'; fi
+    cl_run -t 8 logger -n "$SM_NEW_ADDR" -P "$SM_NEW_PORT" "$how" --rfc5424 -t cyberlab-toolbox -- "$SM_LINE"
+    rc=$CL_RC; reason=$CL_OUT
+    if [ "$CL_DRYRUN" = 1 ]; then SM_CODE=''; cl_note INFO 'Trial run' 'Nothing was sent.'; return 0; fi
+    if [ "$rc" -eq 0 ]; then
+        if [ "$how" = '-d' ]; then cl_note INFO 'Sent, but UDP gives no receipt' "One line went to $where. Nobody can see from here whether it arrived." "$code" "$tls" "$away"
+        elif [ "$before" != '?' ] && cl_siem_took "$SM_NEW_IP" "$SM_NEW_PORT" "$before"; then
+            cl_note OK 'The other computer confirmed it' "One line went to $where, and the other computer confirmed it. That means the other computer, not the SIEM program: only the SIEM shows whether it reads the line." "$code" "$tls" "$away"
+        else cl_note WARN 'Sent, but not confirmed' "The other computer ($where) took the connection, but this page did not see it confirm the line." "$code" "$tls" "$away"; fi
+        return 0
+    fi
+    SM_CODE=''
+    if [ "$rc" -eq 124 ]; then SM_TRY='silent'
+    elif [ "$how" = '-T' ]; then cl_siem_try "$SM_NEW_ADDR" "$SM_NEW_PORT"
+    else SM_TRY='open'; fi
+    cl_siem_help_text "$SM_TRY"
+    case $SM_TRY in
+        refused) cl_note WARN 'Refused' "$where: the other computer is there, but it refused: nothing listens on that port. The line was not sent." "$CL_OUT" ;;
+        silent) cl_note WARN 'No answer' "$where: no answer came back. The line was not sent." "$CL_OUT" ;;
+        noway) cl_note WARN 'No way there' "$where: this computer has no way to that network. The line was not sent." "$CL_OUT" ;;
+        *)
+            cl_siem_reason "$reason"
+            cl_note FAIL 'Not sent' "The line to $where was not sent${CL_OUT:+: $CL_OUT}"
+            ;;
+    esac
+    return 0
+}
+
+cl_siem_test() {
+    # T: one line with a new code
+    if [ "$SM_SET" = 1 ] && [ "$SM_SVC" = 'run' ] && [ -n "$SM_ADDR" ] && [ "$SM_HAND" = 0 ] && cl_have logger; then
+        cl_busy "Sending a test line and looking for the answer (up to $((SM_PATIENCE + 3)) seconds)..."
+        cl_siem_send
+        if [ "$CL_DRYRUN" = 1 ]; then SM_CODE=''; cl_note INFO 'Trial run' 'Nothing was sent.'; return 0; fi
+        cl_siem_report test
+    else cl_siem_direct; fi
+    return 0
+}
+
+# ---- F: set it up, change the address -------------------------------------------------
+
+cl_siem_record() {
+    # cl_siem_record TEXT WAS - keeps the settings file for "Put it back", with the place it sends to -> CL_OUT: the
+    # record. 1 = that failed (and was said): then nothing may be changed
+    local dir=''
+    if cl_undo_begin siem "$1"; then
+        dir=$CL_UNDO_DIR
+        if cl_undo_save "$SM_FILE" && cl_undo_note was "$2" && cl_undo_end; then CL_OUT=$dir; return 0; fi
+        cl_undo_drop
+    fi
+    cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'
+    return 1
+}
+
+cl_siem_drop_waiting() {
+    # The waiting files of this page, nothing else. Only after rsyslog was restarted without our settings: while it
+    # stops it writes the lines from its memory into them.
+    [ -d "$SM_SPOOL" ] || return 0
+    cl_run find "$SM_SPOOL" -maxdepth 1 -type f -name 'cyberlab_siem*' -delete
+}
+
+cl_siem_setup() {
+    local plan='' try='' tls='' dir='' text='' was='none' where='' svc='' keep='' both='' none=0 state=''
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT" 'T works here.'; return 0; }
+    case $SM_SVC in
+        unread) cl_note INFO 'Not possible here' 'The toolbox could not read the services of this system, so it does not change how the log is sent. Nothing was changed.'; return 0 ;;
+        other) cl_note INFO 'Not possible here' "On this computer $SM_SVC_NAME does the logging. This page only knows rsyslog, and two such programs would get in each other's way. Nothing was changed." 'T sends a test line all the same.'; return 0 ;;
+        masked) cl_note INFO 'rsyslog is forbidden to start' 'Somebody has forbidden the logging program (rsyslog) to start (it is masked). Nothing was changed.' 'This allows it again, and after that F works here: sudo systemctl unmask rsyslog'; return 0 ;;
+        none) none=1 ;;
+    esac
+    cl_siem_ask || return 0
+    if cl_siem_loops "$SM_NEW_IP" "$SM_NEW_PORT" "$SM_NEW_PROTO"; then
+        cl_note WARN 'That is this computer itself' "$SM_NEW_ADDR is this computer, and its own logging program listens on port $SM_NEW_PORT. Every line would come back and be sent again, without an end. Nothing was changed." 'Type the address of the other computer.'
+        return 0
+    fi
+    cl_siem_where "$SM_NEW_ADDR" "$SM_NEW_PORT" "$SM_NEW_PROTO"; where=$CL_OUT
+    if [ "$SM_NEW_PROTO" = 'tcp' ]; then
+        cl_busy "Trying port $SM_NEW_PORT of $SM_NEW_ADDR..."
+        cl_siem_try "$SM_NEW_ADDR" "$SM_NEW_PORT"
+        case $SM_TRY in
+            open) try='Right now the other computer answers on that port. Whenever it is off, the lines wait here until it is back.' ;;
+            refused) try='Right now the other computer refuses: nothing listens on that port. The lines wait here until something does.' ;;
+            noway) try='Right now this computer has no way to that network. The lines wait here until it has one.' ;;
+            unread) try='The port could not be tried. If nothing answers there, the lines wait here until something does.' ;;
+            *) try='Right now nothing answers there. The lines wait here until it does.' ;;
+        esac
+        try+=' At most 100 MB wait.'
+    else try='UDP gives no receipt, and lines are lost for the SIEM while the other computer is off.'; fi
+    cl_siem_tls_text "$SM_NEW_PORT"; tls=$CL_OUT
+    if [ "$none" = 1 ]; then
+        cl_busy 'Looking what has to be installed...'
+        if cl_pkg_plan rsyslog; then plan=$CL_OUT; else plan='its size could not be read: the list of programs on this computer is missing or old'; fi
+        svc="First rsyslog is installed, the program that sends the log ($plan). From then on it also writes the log as text files below /var/log. U ends the sending, but leaves the program there."
+    elif [ "$SM_SVC" != 'run' ] || [ "$SM_BOOT" != 1 ]; then svc='rsyslog, the program that sends the log, is switched on: now and at every start of the computer. U and "Put it back" leave it on.'; fi
+    if [ -n "$SM_ADDR" ] && [ "$SM_ADDR/$SM_PORT/$SM_PROTO" != "$SM_NEW_ADDR/$SM_NEW_PORT/$SM_NEW_PROTO" ]; then
+        cl_siem_where "$SM_ADDR" "$SM_PORT" "$SM_PROTO"
+        keep="Until now it goes to $CL_OUT. That ends. Lines that still wait for the old address go to the new one."
+    elif [ "$SM_HAND" = 1 ]; then keep='The settings file that was changed by hand is written new. A copy is kept.'; fi
+    [ "${#SM_OTHER[@]}" -gt 0 ] && [ "$none" = 0 ] && both="Settings that this page did not make send to ${SM_OTHER[0]%%|*} already. They stay and go on sending."
+    cl_confirm "Send the log of this computer to $where?" \
+        "Everything in the system log goes there from now on, unencrypted. Commands run with sudo stand in it word for word, also a password typed in one. What was sent cannot be called back." \
+        "$try" \
+        'Saved as a template, every copy sends to the same address under the same computer name.' \
+        "$tls" "$svc" "$keep" "$both" \
+        'One settings file is written and rsyslog started again. The log on this computer stays as it is. U ends the sending.' || return 0
+
+    if [ "$none" = 1 ] && ! cl_pkg_install 'Installing rsyslog' rsyslog; then
+        cl_note FAIL 'rsyslog could not be installed' "$CL_OUT" 'Without it this computer cannot send its log. Most often no package server can be reached: that needs the internet or a package server in your network (Network and firewall > Connection test).' 'T works without it: it sends one test line to the SIEM.'
+        return 0
+    fi
+    if [ "$SM_SET" = 1 ]; then
+        was='the address in settings that were changed by hand'
+        if [ "$SM_HAND" = 0 ]; then cl_siem_where "$SM_ADDR" "$SM_PORT" "$SM_PROTO"; was=$CL_OUT; fi
+    fi
+    cl_siem_record "Logs: sent to $where" "$was" || return 0
+    dir=$CL_OUT
+    cl_busy 'Setting it up...'
+    cl_siem_text "$SM_NEW_ADDR" "$SM_NEW_PORT" "$SM_NEW_PROTO"
+    if ! cl_write_file "$SM_FILE" 0644 "$CL_OUT"; then
+        cl_siem_undo_now "$dir" 0
+        cl_note FAIL 'Not changed' "The settings file $SM_FILE could not be written. $CL_OUT"
+        return 0
+    fi
+    # rsyslog's own check, before it is started with the file
+    if ! cl_run -t 30 rsyslogd -N1; then
+        cl_siem_reason "$CL_OUT"; text=$CL_OUT
+        cl_siem_undo_now "$dir" 0; state=$CL_OUT
+        # was that fault there before?
+        if cl_run -t 30 rsyslogd -N1; then keep=''; else keep='The old settings have a fault too, so it does not come from this page. Somebody has to repair the file that is named above.'; fi
+        cl_note FAIL 'Not set up' "rsyslog checked the new settings and refused them: ${text:-it gave no reason.}" "$keep" "$state"
+        return 0
+    fi
+    if ! cl_unit_enabled rsyslog.service; then cl_run systemctl enable rsyslog.service; fi
+    if ! cl_run systemctl restart rsyslog.service || ! cl_siem_runs; then
+        cl_siem_reason "$CL_OUT"; text=$CL_OUT
+        [ "$SM_BOOT" = 1 ] || [ "$none" = 1 ] || cl_run systemctl disable rsyslog.service
+        # it did not run before: then it stays off
+        if [ "$SM_SVC" = 'off' ]; then cl_siem_undo_now "$dir" 0; else cl_siem_undo_now "$dir" 1; fi
+        cl_note FAIL 'Not set up' "rsyslog did not start with the new settings${text:+: $text}" "$CL_OUT" 'What was done is in the log (Toolbox > What the toolbox did).'
+        return 0
+    fi
+    SM_ADDR=$SM_NEW_ADDR; SM_PORT=$SM_NEW_PORT; SM_PROTO=$SM_NEW_PROTO
+    cl_busy 'rsyslog runs with the new settings. Sending a test line and looking for the answer...'
+    cl_siem_send
+    if [ "$CL_DRYRUN" = 1 ]; then SM_CODE=''; cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    cl_siem_report set
+    return 0
+}
+
+cl_siem_runs() {
+    # 0 when rsyslog runs, and still runs two seconds after its start
+    [ "$CL_DRYRUN" = 1 ] && return 0
+    CL_OUT=''
+    cl_unit_active rsyslog.service || return 1
+    sleep 2
+    cl_unit_active rsyslog.service
+}
+
+cl_siem_undo_now() {
+    # cl_siem_undo_now RECORD 1|0 - the new settings did not work: puts the old state back at once. 1 = rsyslog is started
+    # with them, 0 = it is left alone. -> CL_OUT: a sentence for the message
+    SM_LOAD=$2
+    if cl_put_back "$1"; then CL_OUT='The old state is back.'
+    else CL_OUT="Not everything is back: $CL_OUT."; fi
+    SM_LOAD=''
+}
+
+# ---- U: end it; and Put it back -------------------------------------------------------
+
+cl_siem_end() {
+    local where='' text='' size='' both='' dir='' how='and rsyslog is started again without it'
+    [ "$SM_SET" = 1 ] || return 0
+    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    if [ -n "$SM_ADDR" ]; then cl_siem_where "$SM_ADDR" "$SM_PORT" "$SM_PROTO"; where=$CL_OUT; fi
+    if [ -n "$SM_WAIT" ] && [ "$SM_WAIT" -gt 0 ]; then cl_human "$SM_WAIT"; size=" (now $CL_OUT in $SM_SPOOL/cyberlab_siem*)"
+    else size=" ($SM_SPOOL/cyberlab_siem*)"; fi
+    [ "$SM_SVC" = 'run' ] || how='and rsyslog, which does not run now, is left as it is'
+    [ "${#SM_OTHER[@]}" -gt 0 ] && both="The settings that this page did not make stay: they send to ${SM_OTHER[0]%%|*}."
+    cl_confirm "Stop sending the log of this computer${where:+ to $where}?" \
+        "The settings file $SM_FILE is removed, $how. The log on this computer is written as before." \
+        "Lines that still wait here for the other computer are deleted with their files$size. They are not sent any more, but they are in the log of this computer." \
+        "$both" 'What was sent already stays at the other computer. Toolbox > Put it back starts the sending again.' || return 0
+    cl_siem_record "Logs: sending ended${where:+ (to $where)}" "${where:-the address in the old settings file}" || return 0
+    dir=$CL_OUT
+    cl_busy 'Ending the sending...'
+    if ! cl_run rm -f -- "$SM_FILE"; then
+        cl_siem_reason "$CL_OUT"; text=$CL_OUT
+        cl_siem_undo_now "$dir" 0
+        cl_note FAIL 'Not changed' "The settings file $SM_FILE could not be removed${text:+: $text}"
+        return 0
+    fi
+    if ! cl_siem_reload 1; then cl_note WARN 'Ended, but not everything went well' "The settings file is gone, so nothing is sent any more. But $CL_OUT."
+    elif [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'
+    else cl_note OK 'The sending has ended' "This computer does not send its log${where:+ to $where} any more. Lines that were still waiting are deleted here; the log of this computer has them." "$both"; fi
+    return 0
+}
+
+cl_siem_reload() {
+    # cl_siem_reload 1|0 - rsyslog reads the settings that are there now. One that does not run is not started, unless
+    # SM_LOAD is 1. 1 = our own settings are gone, so the waiting files go too. -> 1 and CL_OUT = a phrase for "But ..."
+    # when something failed
+    local problem=''
+    if [ "$SM_SVC" = 'run' ] || [ "$SM_LOAD" = 1 ]; then
+        if ! cl_run systemctl restart rsyslog.service || ! cl_siem_runs; then
+            cl_siem_reason "$CL_OUT"
+            problem="rsyslog, the program that writes the log files, does not run${CL_OUT:+ ($CL_OUT)}: see Services and logs > Services"
+        fi
+    fi
+    if [ "$1" = 1 ] && ! cl_siem_drop_waiting; then problem+="${problem:+; and }the waiting files in $SM_SPOOL could not be deleted"; fi
+    CL_OUT=$problem
+    [ -z "$problem" ]
+}
+
+cl_undo_warn_siem() {
+    # What a put-back means here: it can end the sending, or start it again
+    cl_undo_get "$1" was
+    if [ "$CL_OUT" = 'none' ] || [ -z "$CL_OUT" ]; then CL_OUT='This ends the sending of the log to the SIEM. Lines that still wait here for the other computer are deleted, not sent; they are in the log of this computer.'
+    else CL_OUT="From then on this computer sends its log unencrypted to: $CL_OUT."; fi
+}
+
+cl_undo_after_siem() {
+    # The settings file is as it was before: rsyslog reads it again. When there was none, the waiting files go too.
+    local gone=0
+    if [ "$SM_LOAD" = 0 ]; then CL_OUT=''; return 0; fi
+    cl_undo_get "$1" was
+    if [ "$CL_OUT" = 'none' ] || [ ! -e "$SM_FILE" ]; then gone=1; fi
+    cl_siem_read_service
+    cl_siem_reload "$gone"
+}
+
+# ---- the entry point ------------------------------------------------------------------
+
+cl_job_siem() {
+    while :; do
+        cl_busy 'Looking where the log goes...'
+        cl_siem_read
+        cl_siem_page
+        if [ "$SM_SET" = 1 ]; then cl_page_show 'F change the address   T send a test line   U end the sending   Esc back' 'FTU'
+        else cl_page_show 'F set it up   T send a test line   Esc back' 'FT'; fi
+        case $CL_KEY in
+            F) cl_siem_setup ;;
+            T) cl_siem_test ;;
+            U) cl_siem_end ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+# ======================================================================================
+# 64-lastcheck.sh - Last check before the demo: what this computer will do by itself next,
+# what is not running, and the short checks of the other pages, on one page.
+#   N opens "Updates and software" and reads everything again afterwards
+#
+# The page only reads and keeps no file. What it shows comes from the readers the other pages
+# use (40-overview, 45-nettest, 58-domain, 61-services), so all pages say the same. New here:
+# the plan of the automatic updates, a planned restart, snap, the timed jobs, containers.
+#
+# Whether the system will install updates by itself is only known from three things together:
+# the settings (apt-config), the timer, and the mark of the last run (upgrade-stamp). Each one
+# alone gives false alarms: Kali has the timer and no setting; on a day on which the job has
+# already run it does nothing when its timer comes again.
+#
+# The slow looks run beside each other in the background (cl_lastcheck_begin). Each one has its
+# own time limit, and the page waits LK_WAIT seconds at most for all of them together.
+# ======================================================================================
+
+LK_ROOT=''                                          # empty in real use. The tests set it to a folder with made-up files
+LK_WAIT=9                                           # seconds
+LK_SOON=3600                                        # an installation that starts within this time comes before everything else
+LK_NEAR=14400                                       # one that starts later than this is named, but is not a thing to look at
+LK_JOBS=7200                                        # timed jobs that start within this time are named
+# the timed jobs of a fresh Ubuntu Server 24.04 and a fresh Kali 2026.3 (docs/facts-1.2/fresh-systems.txt): all of them are small.
+# The two of the updates are looked at on their own
+LK_HARMLESS='apport-autoreport apt-daily apt-daily-upgrade dpkg-db-backup e2scrub_all fstrim fwupd-refresh logrotate man-db motd-news phpsessionclean
+    plocate-updatedb snapd.snap-repair sysstat-collect sysstat-summary systemd-tmpfiles-clean ua-timer update-notifier-download update-notifier-motd'
+declare -A LK_FD=()
+LK_GOT=''; LK_UNTIL=0; LK_NOW=0
+LK_TAG=(); LK_TEXT=(); LK_N=0; LK_BLIND=0; LK_WORST=''; LK_TOP=99; LK_FIRST=''
+LK_AUTO='unknown'; LK_DAYS=1; LK_WIDE=0; LK_REBOOT=''; LK_ONLY=''; LK_NR=0; LK_MARK=''
+LK_T_READ=0; LK_T_UNIT=(); LK_T_AT=(); LK_NEXT=''
+LK_TIMER=''; LK_TIMER_SUB=''; LK_JOB=''; LK_JOB_SINCE=''; LK_FETCH=''
+LK_PLAN='unknown'; LK_HOLDER=''; LK_DOWN_AT=''; LK_DOWN_HOW=''
+LK_DNS=(); LK_DNS_ANSWER=()
+
+# ---- small helpers --------------------------------------------------------------------
+
+cl_lastcheck_begin() {
+    # cl_lastcheck_begin NAME FUNCTION - starts a look that runs beside the others. What it prints is collected by cl_lastcheck_end
+    local fd=''
+    if [ -n "${LK_FD[$1]:-}" ]; then fd=${LK_FD[$1]}; exec {fd}<&-; fi 2>/dev/null
+    LK_FD[$1]=''
+    { exec {fd}< <("$2" 2>/dev/null </dev/null; printf 'end\n'); } 2>/dev/null || return 0
+    LK_FD[$1]=$fd
+}
+
+cl_lastcheck_end() {
+    # cl_lastcheck_end NAME -> LK_GOT: what that look printed. 1 when it did not come to its end in time
+    local fd=${LK_FD[$1]:-} left=$((LK_UNTIL - SECONDS)) out=''
+    LK_GOT=''
+    [ -n "$fd" ] || return 1
+    [ "$left" -ge 1 ] || left=1
+    [ "$left" -le "$LK_WAIT" ] || left=$LK_WAIT
+    IFS= read -r -d '' -t "$left" -u "$fd" out
+    exec {fd}<&-
+    LK_FD[$1]=''
+    if [ "$out" = $'end\n' ]; then return 0; fi
+    [[ $out == *$'\nend\n' ]] || return 1
+    LK_GOT=${out%$'\nend\n'}
+    return 0
+}
+
+cl_lastcheck_time() {
+    # cl_lastcheck_time SECONDS -> CL_OUT: that moment on the clock of this computer: 14:37 for today, else 29 Dec 06:50
+    cl_overview_clock '%Y-%m-%d %H:%M' "$1"
+    cl_services_when "x $CL_OUT"
+}
+
+cl_lastcheck_about() {
+    # cl_lastcheck_about SECONDS -> CL_OUT: "at about 14:37", "tomorrow at about 06:50", "on 3 Jan at about 06:20"
+    local day tomorrow
+    cl_overview_clock '%Y-%m-%d' "$1"; day=$CL_OUT
+    cl_overview_clock '%Y-%m-%d' "$((LK_NOW + 86400))"; tomorrow=$CL_OUT
+    cl_lastcheck_time "$1"
+    if [ "$day" = "$tomorrow" ]; then CL_OUT="tomorrow at about ${CL_OUT##* }"
+    elif [[ $CL_OUT == *' '* ]]; then CL_OUT="on ${CL_OUT% *} at about ${CL_OUT##* }"
+    else CL_OUT="at about $CL_OUT"; fi
+}
+
+cl_lastcheck_say() {
+    # cl_lastcheck_say TAG TEXT [RANK SHORT] - one line of the page. WARN and FAIL are "things to look at"; the one with the lowest
+    # RANK stands in the first line of the page, as SHORT
+    LK_TAG+=("$1"); LK_TEXT+=("$2")
+    case $1 in
+        WARN | FAIL)
+            LK_N=$((LK_N + 1))
+            if [ "$1" = 'FAIL' ] || [ -z "$LK_WORST" ]; then LK_WORST=$1; fi
+            if [ "${3:-50}" -lt "$LK_TOP" ]; then LK_TOP=${3:-50}; LK_FIRST=${4:-$2}; fi
+            ;;
+        '??') LK_BLIND=$((LK_BLIND + 1)) ;;
+    esac
+}
+
+# ---- what the system does by itself: Ubuntu, Debian and Kali --------------------------
+
+cl_lastcheck_auto() {
+    # Is this computer set to install updates by itself? -> LK_AUTO on | off | program (set, but the program for it is not there) |
+    # other (not a system with apt) | unknown; LK_DAYS every how many days (0: each time); LK_WIDE 1: not only security updates;
+    # LK_REBOOT: '' or when it restarts the computer after an update that needs it (now, or a time); LK_ONLY: '' or the only days of the
+    # week on which it installs something
+    local line key value every='' enable='' reboot=0 at='now' re='^([^ ]+) "(.*)";$'
+    LK_AUTO='unknown'; LK_DAYS=1; LK_WIDE=0; LK_REBOOT=''; LK_ONLY=''
+    if ! cl_have apt-config; then [ "$CL_FAMILY" = 'debian' ] || LK_AUTO='other'; return 0; fi
+    cl_read -t 3 apt-config dump APT::Periodic Unattended-Upgrade || return 0
+    while IFS= read -r line; do
+        [[ $line =~ $re ]] || continue
+        key=${BASH_REMATCH[1],,}; value=${BASH_REMATCH[2]}
+        case $key in
+            apt::periodic::enable) enable=$value ;;
+            apt::periodic::unattended-upgrade) every=$value ;;
+            unattended-upgrade::allowed-origins::* | unattended-upgrade::origins-pattern::*) if [[ $value == *-updates* || $value == *'*'* ]]; then LK_WIDE=1; fi ;;
+            unattended-upgrade::update-days::*) [[ ! $value =~ ^[A-Za-z0-9]{1,12}$ ]] || LK_ONLY+="${LK_ONLY:+, }$value" ;;
+            unattended-upgrade::automatic-reboot) case ${value,,} in true | yes | on | 1 | with | enable) reboot=1 ;; esac ;;
+            unattended-upgrade::automatic-reboot-time) [[ ! $value =~ ^[0-9]{1,2}:[0-9]{2}$ ]] || at=$value ;;
+        esac
+    done <<<"$CL_OUT"
+    if [ "$enable" = 0 ]; then every=0; fi
+    if [ "$every" = 'always' ]; then LK_DAYS=0
+    elif [ -z "$every" ]; then LK_AUTO='off'; return 0
+    elif [[ $every =~ ^([0-9]{1,6})([smhd]?)$ ]]; then
+        LK_DAYS=$((10#${BASH_REMATCH[1]}))
+        if [ "$LK_DAYS" = 0 ]; then LK_AUTO='off'; return 0; fi
+        # the job compares days of the calendar, so less than a day counts as one
+        case ${BASH_REMATCH[2]} in s) value=86400 ;; m) value=1440 ;; h) value=24 ;; *) value=1 ;; esac
+        LK_DAYS=$(((LK_DAYS + value - 1) / value))
+    else return 0; fi
+    if [ "$reboot" = 1 ]; then LK_REBOOT=$at; fi
+    if cl_have unattended-upgrade; then LK_AUTO='on'; else LK_AUTO='program'; fi
+    return 0
+}
+
+cl_lastcheck_needrestart() {
+    # LK_NR=1 when services that use a renewed part are restarted after an installation without asking. Ubuntu does that by default,
+    # unless a restart mode or a way of asking is set: then nobody is there to answer, and it only makes a list
+    local file line mode='' ui=0
+    LK_NR=0
+    [ -e "$LK_ROOT/usr/sbin/needrestart" ] || return 0
+    for file in "$LK_ROOT/etc/needrestart/needrestart.conf" "$LK_ROOT"/etc/needrestart/conf.d/*.conf; do
+        [ -f "$file" ] && [ -r "$file" ] || continue
+        while IFS= read -r line || [ -n "$line" ]; do
+            [[ $line =~ ^[[:space:]]*\$nrconf\{[\'\"]?(restart|ui)[\'\"]?\}[[:space:]]*=[[:space:]]*(.*) ]] || continue
+            if [ "${BASH_REMATCH[1]}" = 'ui' ]; then ui=1; else mode=${BASH_REMATCH[2]//[\'\"]/}; mode=${mode:0:1}; fi
+        done <"$file"
+    done 2>/dev/null
+    if [ "$mode" = 'a' ] || { [ -z "$mode" ] && [ "$ui" = 0 ] && [ "$CL_ID" = 'ubuntu' ]; }; then LK_NR=1; fi
+    return 0
+}
+
+cl_lastcheck_holder() {
+    # Is a package program at work? The one that installs keeps a lock on a file of the package system, and the kernel has a list of
+    # the locks with the process. (The file is always there, and a helper of the updater always runs: neither says anything.)
+    # -> LK_HOLDER: the name of the program, '' when none holds it or it could not be read
+    local file dev inode kind pid what line keys=' '
+    LK_HOLDER=''
+    [ -r "$LK_ROOT/proc/locks" ] || return 0
+    for file in "$LK_ROOT/var/lib/dpkg/lock-frontend" "$LK_ROOT/var/lib/dpkg/lock"; do
+        cl_read -t 2 stat -c '%D %i' -- "$file" || continue
+        read -r dev inode <<<"$CL_OUT"
+        [[ $dev =~ ^[0-9a-f]{1,5}$ && $inode =~ ^[0-9]+$ ]] || continue
+        printf -v dev '%02x:%02x' $((16#$dev >> 8)) $((16#$dev & 255))
+        keys+="$dev:$inode "
+    done
+    # 14: POSIX  ADVISORY  WRITE 13074 fd:00:131090 0 EOF     (a line with "->" is one that waits for the lock)
+    while read -r _ kind _ line pid what _; do
+        [ "$kind" != 'FLOCK' ] && [ "$line" = 'WRITE' ] && [[ $pid =~ ^[0-9]+$ && $keys == *" $what "* ]] || continue
+        { IFS= read -r LK_HOLDER <"$LK_ROOT/proc/$pid/comm"; } 2>/dev/null
+        cl_clean "$LK_HOLDER"; LK_HOLDER=${CL_OUT:-a package program}
+        break
+    done <"$LK_ROOT/proc/locks"
+    return 0
+}
+
+# ---- what the system does by itself: every system with systemd ------------------------
+
+cl_lastcheck_timers() {
+    # The timers of the system with their next start -> LK_T_READ=1, LK_T_UNIT[], LK_T_AT[] (seconds; '' = none is set), LK_NEXT (the
+    # one of the updates); and the state of the two update jobs
+    local line id='' act='' sub='' since='' unit re='"next":(null|[0-9]{1,18}),.*"unit":"([^"]*)"'
+    LK_T_READ=0; LK_T_UNIT=(); LK_T_AT=(); LK_NEXT=''; LK_TIMER=''; LK_TIMER_SUB=''; LK_JOB=''; LK_JOB_SINCE=''; LK_FETCH=''
+    if cl_read -t 3 systemctl list-timers --all -o json && [[ $CL_OUT == '['*']' ]]; then
+        LK_T_READ=1
+        while IFS= read -r -d '}' line; do
+            [[ $line =~ $re ]] || continue
+            line=${BASH_REMATCH[1]}; unit=${BASH_REMATCH[2]//'\\'/'\'}
+            if [ "$line" = 'null' ] || [ "${#line}" -lt 7 ]; then line=''; else line=${line%??????}; fi
+            LK_T_UNIT+=("$unit"); LK_T_AT+=("$line")
+            if [ "$unit" = 'apt-daily-upgrade.timer' ]; then LK_NEXT=$line; fi
+        done <<<"$CL_OUT"
+    fi
+    cl_read -t 3 systemctl show -p Id -p ActiveState -p SubState -p ExecMainStartTimestamp -- apt-daily-upgrade.timer apt-daily-upgrade.service apt-daily.service || return 0
+    while IFS= read -r line; do
+        case $line in
+            Id=*) id=${line#*=} ;;
+            ActiveState=*) act=${line#*=} ;;
+            SubState=*) sub=${line#*=} ;;
+            ExecMainStartTimestamp=*) since=${line#*=} ;;
+            '')
+                case $id in
+                    apt-daily-upgrade.timer) LK_TIMER=$act; LK_TIMER_SUB=$sub ;;
+                    apt-daily-upgrade.service) LK_JOB=$act; LK_JOB_SINCE=$since ;;
+                    apt-daily.service) LK_FETCH=$act ;;
+                esac
+                id=''; act=''; sub=''; since=''
+                ;;
+        esac
+    done <<<"$CL_OUT"$'\n'
+    return 0
+}
+
+cl_lastcheck_due() {
+    # cl_lastcheck_due SECONDS - 0 when the update job has something to do at that moment: its last run (LK_MARK) was on an earlier day.
+    # The job itself compares the days of the calendar the same way, and does not believe a mark from after tomorrow
+    local day
+    if [ -z "$LK_MARK" ] || [ "$LK_DAYS" = 0 ]; then return 0; fi
+    cl_overview_clock '%Y-%m-%d' "$(($1 + 86400))"; day=$CL_OUT
+    cl_overview_clock '%Y-%m-%d' "$LK_MARK"
+    [[ ! $CL_OUT > $day ]] || return 0
+    cl_overview_clock '%Y-%m-%d' "$((LK_MARK + LK_DAYS * 86400))"; day=$CL_OUT
+    cl_overview_clock '%Y-%m-%d' "$1"
+    [[ ! $CL_OUT < $day ]]
+}
+
+cl_lastcheck_plan() {
+    # Settings, timer and mark together -> LK_PLAN: off | program | other | unknown (as LK_AUTO), timer (its timer is switched off),
+    # running, overdue (it can start at any moment), planned (at LK_NEXT), done (ran already; nothing to do at LK_NEXT), notime
+    LK_PLAN=$LK_AUTO
+    [ "$LK_AUTO" = 'on' ] || return 0
+    if [ -z "$LK_TIMER" ]; then LK_PLAN='unknown'; return 0; fi
+    case $LK_JOB in active | activating | reloading | deactivating) if cl_lastcheck_due "$LK_NOW"; then LK_PLAN='running'; return 0; fi ;; esac
+    if [ "$LK_TIMER" != 'active' ]; then LK_PLAN='timer'
+    # while its job waits or runs a timer has no next time
+    elif [ "$LK_TIMER_SUB" = 'running' ] || { [ -n "$LK_NEXT" ] && [ "$LK_NEXT" -le "$LK_NOW" ]; }; then
+        if cl_lastcheck_due "$LK_NOW"; then LK_PLAN='overdue'; else LK_PLAN='done'; fi
+    elif [ -z "$LK_NEXT" ]; then LK_PLAN='notime'
+    elif cl_lastcheck_due "$LK_NEXT"; then LK_PLAN='planned'
+    else LK_PLAN='done'; fi
+    return 0
+}
+
+cl_lastcheck_shutdown() {
+    # Has somebody, or a program, set a time for a restart? The system keeps it in a file -> LK_DOWN_AT, LK_DOWN_HOW
+    local key value
+    LK_DOWN_AT=''; LK_DOWN_HOW=''
+    [ -r "$LK_ROOT/run/systemd/shutdown/scheduled" ] || return 0
+    while IFS='=' read -r key value; do
+        case $key in
+            USEC) if [[ $value =~ ^[0-9]{12,18}$ ]]; then LK_DOWN_AT=${value%??????}; fi ;;
+            MODE) LK_DOWN_HOW=$value ;;
+        esac
+    done 2>/dev/null <"$LK_ROOT/run/systemd/shutdown/scheduled"
+    case $LK_DOWN_HOW in dry-*) LK_DOWN_AT='' ;; *reboot | kexec) LK_DOWN_HOW='restarts' ;; *) LK_DOWN_HOW='switches itself off' ;; esac
+    return 0
+}
+
+# ---- the looks that run in the background: each prints lines, fields with | between them ----
+
+cl_lastcheck_find_services() {
+    # "read", then unit|name|kind|since|why for each fault of the page Services, and unit|||| for other failed parts of the system
+    local i unit rest re='^[A-Za-z0-9:_.@\\-]{1,200}[.][a-z]{3,12}$'
+    cl_services_faults || return 0
+    printf 'read\n'
+    for i in ${SV_BAD_UNIT[@]+"${!SV_BAD_UNIT[@]}"}; do
+        printf '%s|%s|%s|%s|%s\n' "${SV_BAD_UNIT[i]}" "${SV_BAD_NAME[i]}" "${SV_BAD_KIND[i]}" "${SV_BAD_SINCE[i]}" "${SV_BAD_WHY[i]}"
+    done
+    cl_read -t 2 systemctl --failed --no-legend --plain || { printf 'unread\n'; return 0; }
+    while read -r unit rest; do
+        # some versions put a mark in front of the name
+        if [[ $unit != *.* ]]; then unit=${rest%% *}; fi
+        [[ $unit =~ $re && $unit != *.service ]] || continue
+        printf '%s||||\n' "$unit"
+    done <<<"$CL_OUT"
+}
+
+cl_lastcheck_find_boxes() {
+    # "none" (no containers here) | "unread" | "off" (there are some, but Docker does not run) | "other" (containers of a program that the
+    # toolbox cannot ask) | "read", then name|rule|state|code|ended for each container that should always run and does not.
+    # A question to a Docker that is switched off would start it, so it is only asked when it runs already.
+    local id ids='' rule state code ended name form='{{.HostConfig.RestartPolicy.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.FinishedAt}}|{{.Name}}'
+    local -a list=()
+    # (a Docker that was installed another way has another name for its service)
+    if ! cl_unit_active docker.service && ! { cl_have docker && cl_read -t 3 pgrep -x -u 0 dockerd; }; then
+        # Docker keeps a folder for each container
+        for id in "$LK_ROOT"/var/lib/docker/containers/*/; do if [ -d "$id" ]; then printf 'off\n'; return 0; fi; done
+        if ! cl_listen_read; then printf 'unread\n'
+        elif [ "$CL_L_BOXES" = 'none' ]; then printf 'none\n'
+        else printf 'other\n'; fi
+        return 0
+    fi
+    if ! cl_read -t 5 docker ps -a -q --no-trunc --filter status=created --filter status=restarting --filter status=paused --filter status=exited --filter status=dead; then
+        printf 'unread\n'; return 0
+    fi
+    ids=$CL_OUT
+    while IFS= read -r id; do if [[ $id =~ ^[0-9a-f]{12,64}$ ]]; then list+=("$id"); fi; done <<<"$ids"
+    if [ "${#list[@]}" -gt 0 ]; then
+        # (it ends with an error when one of them was removed meanwhile; the lines about the others are good)
+        cl_read -t 5 docker inspect --type container --format "$form" "${list[@]}"
+        if [ -z "$CL_OUT" ] || [ "$CL_RC" -ge 124 ]; then printf 'unread\n'; return 0; fi
+    fi
+    printf 'read\n'
+    [ "${#list[@]}" -gt 0 ] || return 0
+    while IFS='|' read -r rule state code ended name; do
+        case $rule in always | unless-stopped) ;; *) continue ;; esac
+        case $state in running | removing) continue ;; esac
+        name=${name#/}
+        [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}$ && $code =~ ^-?[0-9]{1,10}$ && $state =~ ^[a-z]{1,12}$ ]] || continue
+        # 2026-12-28T05:07:31.123456789Z; the year 1 stands for: never
+        if [[ $ended =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8} ]]; then ended=${BASH_REMATCH[0]}Z; else ended=''; fi
+        printf '%s|%s|%s|%s|%s\n' "$name" "$rule" "$state" "$code" "$ended"
+    done <<<"$CL_OUT"
+}
+
+cl_lastcheck_find_snap() {
+    # When do the snap programs look for updates next? Prints nothing when there are none, else "unread" or SECONDS|held.
+    # Only asked when a snap program is there: the question starts the service behind it
+    local file line='' held=0
+    cl_have snap || return 0
+    for file in "$LK_ROOT"/var/lib/snapd/snaps/*.snap; do [ -e "$file" ] && line=$file; done
+    [ -n "$line" ] || return 0
+    cl_read -t 4 snap refresh --time --abs-time
+    while IFS= read -r line; do
+        [[ $line =~ ^next:\ ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(Z|[+-][0-9:]{5}))(\ \(but\ held\))?$ ]] || continue
+        [ -z "${BASH_REMATCH[3]}" ] || held=1
+        if cl_read -t 2 date -d "${BASH_REMATCH[1]}" +%s && [[ $CL_OUT =~ ^[0-9]+$ ]]; then printf '%s|%s\n' "$CL_OUT" "$held"; return 0; fi
+    done <<<"$CL_OUT"
+    printf 'unread\n'
+}
+
+cl_lastcheck_find_gateway() {
+    # state|address|adapter, as the Connection test sees it; noaddr: no way out, and not even an address in a network outside
+    local dev any=0
+    cl_nettest_read_gateway
+    if [ "$T_GW_STATE" = 'none' ] && cl_read -t 2 ip -o addr show scope global; then
+        while read -r _ dev _; do [ -z "$dev" ] || cl_inner_dev "${dev%%@*}" || any=1; done <<<"$CL_OUT"
+        [ "$any" = 1 ] || T_GW_STATE='noaddr'
+    fi
+    printf '%s|%s|%s\n' "$T_GW_STATE" "$T_GW" "$T_GW_DEV"
+}
+
+cl_lastcheck_find_dns() {
+    # local (0 | 1) | proof, then server|answer for each name server, as the Connection test sees them
+    local i proof=''
+    cl_nettest_read_dns
+    cl_nettest_probe_dns
+    if [ "${#T_DNS[@]}" -gt 0 ] && [ "$T_DNS_UP" -eq 0 ] && [ "$T_DNS_NOWAY" != 1 ] && [ "$T_DNS_REFUSED" != 1 ]; then
+        # none answered the toolbox itself: does a real look-up get an answer? (a new name, so that nothing remembers it)
+        cl_nettest_lookup "cyberlab-$RANDOM-$RANDOM.${T_DOMAIN:-$T_PUBLIC}" 3
+        case $T_LOOK_STATE in found | notfound) proof='works' ;; esac
+    fi
+    printf '%s|%s\n' "$T_DNS_LOCAL" "$proof"
+    for i in ${T_DNS[@]+"${!T_DNS[@]}"}; do printf '%s|%s\n' "${T_DNS[i]}" "${T_DNS_ANSWER[i]:-no}"; done
+}
+
+cl_lastcheck_find_domain() {
+    # For a member of a Windows domain: domain|address of a controller that answers|how far its clock is ahead|found or not: does the
+    # name of the domain lead to an address? Else nothing
+    local domain addr dc='' off=''
+    cl_have realm || return 0
+    cl_read -t 6 realm list || { printf 'unread\n'; return 0; }
+    domain=${CL_OUT%%$'\n'*}
+    [ -n "$domain" ] || return 0
+    cl_domain_is_name "$domain" || { printf 'unread\n'; return 0; }
+    cl_nettest_lookup "$domain" 3
+    [ "$T_LOOK_STATE" != 'unknown' ] || { printf 'unread\n'; return 0; }
+    for addr in ${T_LOOK_ADDRS[@]+"${T_LOOK_ADDRS[@]}"}; do
+        if cl_tcp_open "$addr" 389 2; then
+            dc=$addr
+            if cl_sntp_offset "$addr"; then off=$CL_OUT; fi
+            break
+        fi
+    done
+    printf '%s|%s|%s|%s\n' "$domain" "$dc" "$off" "$T_LOOK_STATE"
+}
+
+# ---- the lines of the page ------------------------------------------------------------
+
+cl_lastcheck_waiting() {
+    # How many updates the job would install, by the last list -> CL_OUT: a sentence. 1 when by a list of the last day there is none
+    local n=$O_UPD_SEC kind='security update' at='the list of updates on this computer' text=''
+    if [ "$P_LISTS" = 'have' ]; then cl_lastcheck_time "$P_LISTS_AT"; at="the list of $CL_OUT"; fi
+    if [ "$LK_WIDE" = 1 ]; then n=$O_UPD_ALL; kind='update'; text='It is set to install more than the security updates. '; fi
+    if [ "$P_LISTS" = 'none' ]; then CL_OUT="${text}How many wait is not known: this computer has no list of updates yet."
+    elif [ "$O_UPD" != 'count' ]; then CL_OUT="${text}How many wait could not be counted."
+    elif [ "$n" -eq 1 ]; then CL_OUT="${text}About 1 $kind waits by $at."
+    elif [ "$n" -gt 1 ]; then CL_OUT="${text}About $n ${kind}s wait by $at."
+    else
+        CL_OUT="${text}By $at no $kind waits."
+        if [ "$P_LISTS" = 'have' ] && [ "$P_LISTS_AGE" -ge -300 ] && [ "$P_LISTS_AGE" -lt 86400 ]; then return 1; fi
+        CL_OUT+=' That list may be out of date, so there may be some.'
+    fi
+    return 0
+}
+
+cl_lastcheck_say_updates() {
+    # The line about the automatic updates, from LK_PLAN
+    local who='This computer' kind='security updates' then='' after='' wait='' none=0 when='' ran='' reboot='' clock='The time can move when the clock is set, for example after a pause of the VM.'
+    local lead='N leads to the page that installs them now.'
+    [ "$CL_ID" != 'ubuntu' ] || who='Ubuntu'
+    [ "$LK_WIDE" = 0 ] || kind='updates'
+    if [ "$LK_NR" = 1 ]; then then=' and then restarts the services that need it'; after=' Services that need it are then restarted without asking.'
+    else after=' Services that get an update may restart while it works.'; fi
+    cl_lastcheck_waiting || none=1
+    wait=$CL_OUT
+    if [ -n "$LK_REBOOT" ]; then
+        [ "$LK_REBOOT" = 'now' ] || reboot=" at $LK_REBOOT"
+        after+=" It is also set to restart the whole computer$reboot when an update needs that."
+        # the job looks for that at its end, also when it had nothing to install
+        if [ "$O_RESTART" = 1 ]; then none=0; after+=' An earlier update asks for a restart already, so expect one.'; then=" and then restarts the whole computer$reboot"; fi
+    fi
+    [ -z "$LK_ONLY" ] || after+=" It is set to install only on certain days of the week ($LK_ONLY)."
+    if [ -n "$LK_MARK" ] && [ "$LK_MARK" -le "$LK_NOW" ]; then cl_lastcheck_time "$LK_MARK"; [[ $CL_OUT == *' '* ]] || ran=" They ran today already, at $CL_OUT."; fi
+    case $LK_PLAN in
+        running)
+            cl_services_when "$LK_JOB_SINCE"; cl_services_at "$CL_OUT"; when=${CL_OUT:+, started$CL_OUT}
+            cl_lastcheck_say WARN "Automatic updates: at work right now$when.$after The toolbox never cuts this off. Do not switch the computer off now, and do not start another installation. Afterwards see Updates and software." \
+                1 "$who is installing $kind by itself right now$then. Wait until that has finished."
+            ;;
+        overdue)
+            case $LK_FETCH in active | activating) when=' At this moment it fetches the list of updates.' ;; esac
+            cl_lastcheck_say WARN "Automatic updates: overdue. The time for them has passed, so they can start at any moment.$when $wait$after $lead" 2 "The installation of $kind is overdue: $who can start it by itself at any moment$then. $lead"
+            ;;
+        planned)
+            cl_lastcheck_about "$LK_NEXT"; when=$CL_OUT
+            if [ "$none" = 1 ]; then cl_lastcheck_say OK "Automatic updates: $who looks for $kind by itself $when.$ran $wait So there should be little or nothing to do then. $clock"
+            elif [ $((LK_NEXT - LK_NOW)) -gt "$LK_NEAR" ]; then
+                cl_lastcheck_say OK "Automatic updates: $who installs $kind by itself $when. That is more than $((LK_NEAR / 3600)) hours away.$ran $wait$after $clock"
+            else
+                if [ $((LK_NEXT - LK_NOW)) -le "$LK_SOON" ]; then none=3; else none=30; fi
+                cl_lastcheck_say WARN "Automatic updates: planned $when.$ran $wait$after $clock $lead" "$none" "$who plans to install $kind by itself $when$then. $lead"
+            fi
+            ;;
+        done)
+            ran=${ran/They/they}
+            cl_lastcheck_say OK "Automatic updates:${ran:- the last run was not long ago.} So $who does not install any the next time their timer comes."
+            ;;
+        off)
+            when=''
+            [ "$CL_ID" != 'kali' ] || when=' That is usual on Kali.'
+            cl_lastcheck_say OK "Automatic updates: none are set up, so this computer will not install updates by itself.$when"
+            ;;
+        program) cl_lastcheck_say OK 'Automatic updates: they are switched on in the settings, but the program for them (unattended-upgrades) is not installed. So this computer will not install updates by itself.' ;;
+        timer) cl_lastcheck_say OK 'Automatic updates: they are switched on in the settings, but the timer that starts them is switched off. So this computer will not install updates by itself.' ;;
+        notime) cl_lastcheck_say '??' "Automatic updates: they are switched on, but the time of the next installation could not be read. $wait" ;;
+        other) cl_lastcheck_say '??' "Automatic updates: the toolbox cannot read yet how $CL_PRETTY does that, so it does not know whether an installation is planned." ;;
+        *) cl_lastcheck_say '??' 'Automatic updates: the toolbox could not read whether this computer installs updates by itself, and when.' ;;
+    esac
+    if [ -n "$LK_HOLDER" ] && [ "$LK_PLAN" != 'running' ]; then
+        case $LK_HOLDER:$LK_FETCH in
+            # the job that fetches the list, and maybe the packages: it installs nothing
+            unattended-upgr:activ*) cl_lastcheck_say INFO 'The system fetches updates at this moment. It does not install them yet.' ;;
+            *)
+                [ "$LK_HOLDER" != 'unattended-upgr' ] || LK_HOLDER='the program for automatic updates'
+                cl_lastcheck_say WARN "A package program is at work, or waits for an answer ($LK_HOLDER). Let it finish: an installation that is cut off leaves programs half installed. Afterwards look at Updates and software." \
+                    1 "An installation is open on this computer right now ($LK_HOLDER). Let it finish first."
+                ;;
+        esac
+    fi
+    return 0
+}
+
+cl_lastcheck_say_next() {
+    # A planned restart, snap programs, timed jobs
+    local i at unit name text='' more=0 line id='' got='' held
+    local -a units=() times=() lines=()
+    local -A about=()
+    if [ -n "$LK_DOWN_AT" ] && [ "$LK_DOWN_AT" -gt $((LK_NOW - 60)) ]; then
+        cl_lastcheck_about "$LK_DOWN_AT"; at=$CL_OUT
+        text="This computer $LK_DOWN_HOW by itself $at: somebody, or a program, has set that."
+        if [ $((LK_DOWN_AT - LK_NOW)) -le "$LK_NEAR" ]; then cl_lastcheck_say WARN "$text To stop it, type: sudo shutdown -c" 4 "This computer $LK_DOWN_HOW by itself $at."
+        else cl_lastcheck_say INFO "$text To stop it, type: sudo shutdown -c"; fi
+    fi
+    if ! cl_lastcheck_end snap || [ "$LK_GOT" = 'unread' ]; then cl_lastcheck_say '??' 'Snap programs (a second kind of programs, which renew themselves): the time of their next update could not be read.'
+    elif [ -n "$LK_GOT" ]; then
+        IFS='|' read -r at held <<<"$LK_GOT"
+        if [ "$at" -gt "$LK_NOW" ]; then cl_lastcheck_about "$at"; else CL_OUT='at any moment now'; fi
+        if [ "$held" = 1 ]; then cl_lastcheck_say OK 'Snap programs (a second kind of programs, which renew themselves): their updates are held back at the moment.'
+        else cl_lastcheck_say INFO "Snap programs (a second kind of programs, which renew themselves) look for updates $CL_OUT. One that gets an update may restart then."; fi
+    fi
+    if [ "$LK_T_READ" != 1 ]; then cl_lastcheck_say '??' 'Timed jobs: the list of the system could not be read.'
+    else
+        for i in ${LK_T_UNIT[@]+"${!LK_T_UNIT[@]}"}; do
+            unit=${LK_T_UNIT[i]}; at=${LK_T_AT[i]}
+            [ -n "$at" ] && [ "$at" -le $((LK_NOW + LK_JOBS)) ] && [[ $unit =~ ^[A-Za-z0-9_][A-Za-z0-9:_.@\\-]{0,240}\.timer$ ]] || continue
+            [[ " ${LK_HARMLESS//[[:space:]]/ } " != *" ${unit%.timer} "* ]] || continue
+            if [ "${#units[@]}" -ge 5 ]; then more=$((more + 1)); continue; fi
+            units+=("$unit"); times+=("$at")
+        done
+        if [ "${#units[@]}" -eq 0 ]; then cl_lastcheck_say OK "Timed jobs: none starts in the next $((LK_JOBS / 3600)) hours, apart from the small ones that every fresh system has."
+        else
+            # what each one is, in the words of its maker
+            if cl_read -t 3 systemctl show -p Id -p Description -- "${units[@]}" && cl_hide "$CL_OUT"; then got=$CL_OUT; fi
+            while IFS= read -r line; do
+                case $line in
+                    Id=*) id=${line#*=} ;;
+                    Description=*) text=${line#*=} ;;
+                    '') [ -z "$id" ] || about[$id]=${text:0:80}; id=''; text='' ;;
+                esac
+            done <<<"$got"$'\n'
+            for i in "${!units[@]}"; do
+                unit=${units[i]}
+                if [ "${times[i]}" -gt "$LK_NOW" ]; then cl_lastcheck_about "${times[i]}"; at=$CL_OUT; else at='at any moment now'; fi
+                name=${unit%.timer}; name=${name//\\x2d/-}
+                text=${about[$unit]:-}
+                [ "$text" != "$unit" ] || text=''
+                lines+=("\"$name\"${text:+ ($text)} $at")
+            done
+            text=''
+            for line in "${lines[@]}"; do text+="${text:+; }$line"; done
+            [ "$more" = 0 ] || text+="; and $more more"
+            cl_lastcheck_say INFO "Timed jobs that start in the next $((LK_JOBS / 3600)) hours: $text."
+        fi
+    fi
+    cl_lastcheck_say '' 'Not to be seen from here: what a product starts by its own clock, and the jobs of cron (an older timer service).'
+    return 0
+}
+
+cl_lastcheck_say_services() {
+    # What is not running: the services as on the page Services, other failed parts of the system
+    local unit name kind since why text n=0 more=0 rest=0
+    if ! cl_lastcheck_end services || [[ $LK_GOT != read* ]]; then
+        cl_lastcheck_say '??' 'Services: it could not be read which ones run. Services and logs > Services tries it again.'
+        return 0
+    fi
+    while IFS='|' read -r unit name kind since why; do
+        case $unit in '' | read) continue ;; unread) rest=1; continue ;; esac
+        n=$((n + 1))
+        if [ "$n" -gt 6 ]; then more=$((more + 1)); continue; fi
+        if [ -z "$kind" ]; then
+            text="This part of the system failed: $unit."
+            # (not for a name with a backslash in it, which cannot be typed the way it is shown)
+            [[ $unit == *'\'* ]] || text+=" To see why, type: sudo systemctl --no-pager status $unit"
+            cl_lastcheck_say WARN "$text" 12 "A part of the system failed: $unit."
+            continue
+        fi
+        cl_services_at "$since"
+        case $kind in
+            loop) text="\"$name\" starts again and again without staying up." ;;
+            failed) text="\"$name\" ended with an error$CL_OUT." ;;
+            *) text="\"$name\" is switched on but does not run${since:+, since $since}." ;;
+        esac
+        if [ "$unit" = 'systemd-networkd-wait-online.service' ]; then cl_lastcheck_say WARN "$text $why See Services and logs > Services." 40 "The service $text"
+        else cl_lastcheck_say WARN "$text $why See Services and logs > Services." 10 "The service $text"; fi
+    done <<<"$LK_GOT"
+    if [ "$more" -gt 0 ]; then cl_lastcheck_say WARN "$more more are not shown here. Services and logs > Services lists them." 13; LK_N=$((LK_N + more - 1)); fi
+    if [ "$n" -eq 0 ]; then cl_lastcheck_say OK 'Services: none that is switched on has a fault. The toolbox only sees whether a program runs, not whether it does its work.'; fi
+    [ "$rest" = 0 ] || cl_lastcheck_say '??' 'Other parts of the system (disks, sockets): it could not be read whether one of them failed.'
+    return 0
+}
+
+cl_lastcheck_say_boxes() {
+    local name rule state code ended text n=0 more=0
+    if ! cl_lastcheck_end boxes || [ "$LK_GOT" = 'unread' ] || [ -z "$LK_GOT" ]; then
+        cl_lastcheck_say '??' 'Containers: the toolbox could not read whether there are any that should run and do not.'
+        return 0
+    fi
+    case $LK_GOT in
+        none) return 0 ;;
+        off) cl_lastcheck_say '??' 'Containers: there are some on this computer, but Docker, the program that runs them, does not run. A question can start it, so the toolbox did not ask which of them should run. If your demo needs them, type: sudo systemctl start docker'; return 0 ;;
+        other) cl_lastcheck_say '??' 'Containers: there are some on this computer, but not of Docker, and the toolbox cannot ask another program yet. So it does not know whether all of them run.'; return 0 ;;
+    esac
+    while IFS='|' read -r name rule state code ended; do
+        [ -n "$state" ] || continue
+        n=$((n + 1))
+        if [ "$n" -gt 6 ]; then more=$((more + 1)); continue; fi
+        text='is set to run always'
+        [ "$rule" = 'always' ] || text='is set to run until somebody stops it'
+        if [ -n "$ended" ] && cl_read -t 2 date -d "$ended" +%s; then cl_lastcheck_time "$CL_OUT"; cl_services_at "$CL_OUT"; ended=$CL_OUT; else ended=''; fi
+        case $state in
+            restarting) text="The container \"$name\" $text, but it starts again and again (it ends with code $code). Its last lines: sudo docker logs --tail 20 $name" ;;
+            paused) text="The container \"$name\" $text, but somebody has paused it. To let it go on, type: sudo docker unpause $name" ;;
+            created) text="The container \"$name\" $text, but it was never started. To start it, type: sudo docker start $name" ;;
+            dead) text="The container \"$name\" $text, but Docker could not remove it completely and it cannot start any more. It has to be made again." ;;
+            *) text="The container \"$name\" $text, but it does not run: it ended$ended with code $code. Mostly somebody stopped it, and Docker then leaves it stopped. To start it, type: sudo docker start $name" ;;
+        esac
+        cl_lastcheck_say WARN "$text" 11 "The container \"$name\" should run, but does not."
+    done <<<"$LK_GOT"
+    if [ "$more" -gt 0 ]; then cl_lastcheck_say WARN "$more more containers should run and do not. To see all: sudo docker ps -a" 13; LK_N=$((LK_N + more - 1)); fi
+    if [ "$n" -eq 0 ]; then cl_lastcheck_say OK 'Containers: every one that is set to run always runs.'; fi
+    return 0
+}
+
+cl_lastcheck_say_computer() {
+    # Disk, memory, clock, a restart that waits, who else is signed in
+    local i pct free='' low='' text name mine=0 own='' other='' full=0
+    for i in ${O_DISK_MOUNT[@]+"${!O_DISK_MOUNT[@]}"}; do
+        pct=${O_DISK_PCT[i]}
+        cl_human "${O_DISK_FREE[i]}"; free=$CL_OUT
+        if [ "${O_DISK_MOUNT[i]}" = '/' ]; then low="$free free on the main file system (/)"; fi
+        [ "$pct" -ge 90 ] || continue
+        full=1
+        text="Disk: ${O_DISK_MOUNT[i]} is $pct % full, only $free free."
+        if [ "$pct" -ge 97 ]; then cl_lastcheck_say FAIL "$text Programs stop working when nothing is free any more. See Disk space." 5 "The disk is almost full (${O_DISK_MOUNT[i]}: only $free free)."
+        else cl_lastcheck_say WARN "$text See Disk space." 31; fi
+    done
+    if [ "$O_DISK_READ" != 1 ]; then cl_lastcheck_say '??' 'Disk: the toolbox could not read how full the disks are. See Disk space.'
+    elif [ "$O_DISK_LOCAL" = 1 ]; then cl_lastcheck_say '??' 'Disk: a file system from another computer gave no answer (often a network share whose server is off). See Windows domain, shared folder > Windows shared folder.'
+    elif [ "${#O_DISK_MOUNT[@]}" -eq 0 ]; then cl_lastcheck_say '??' 'Disk: the toolbox found no disk here that it can judge. See Disk space.'
+    elif [ "$full" = 0 ]; then cl_lastcheck_say OK "Disk: none is 90 % full or more${low:+; $low}."; fi
+
+    if [ "$O_MEM_TOTAL" -le 0 ] || [ -z "$O_MEM_AVAIL" ]; then cl_lastcheck_say '??' 'Memory: the toolbox could not read how much is free.'
+    else
+        cl_human "$O_MEM_AVAIL"; free=$CL_OUT; cl_human "$O_MEM_TOTAL"
+        if [ $((O_MEM_AVAIL * 100 / O_MEM_TOTAL)) -lt 10 ]; then cl_lastcheck_say WARN "Memory: almost used up, only $free of $CL_OUT left. The computer gets slow, and the system may stop programs. See System overview." 14
+        else cl_lastcheck_say OK "Memory: $free of $CL_OUT available."; fi
+    fi
+
+    cl_overview_clock '%H:%M'; text=$CL_OUT
+    case $O_SYNC in
+        yes)
+            if [ "$O_CLOCK" = 'unanswered' ]; then cl_lastcheck_say WARN "Clock: it shows $text, but no time server has answered so far, so nothing that the toolbox can see keeps it right. See Time and time zone." 32 'Nothing that the toolbox can see keeps the clock right.'
+            elif [ "$O_NTP" = 'no' ]; then cl_lastcheck_say INFO "Clock: it shows $text and counts as right, but the time service is switched off. See Time and time zone."
+            elif [ "$O_CLOCK" = 'host' ]; then cl_lastcheck_say OK "Clock: $text, kept in step with the computer that runs this VM."
+            else cl_lastcheck_say OK "Clock: $text, set from a time server."; fi
+            ;;
+        no)
+            if [ "$O_NTP" = 'no' ]; then cl_lastcheck_say WARN "Clock: it shows $text and may be wrong, because setting it from a time server is switched off. See Time and time zone." 32 'The clock may be wrong: setting it from a time server is switched off.'
+            elif [ "$O_TOUCH" = 1 ]; then cl_lastcheck_say OK "Clock: $text. Something else set it a moment ago; a time server answers and puts it right again."
+            else cl_lastcheck_say WARN "Clock: it shows $text and may be wrong, because no time server has been reached yet. See Time and time zone." 32 'The clock may be wrong: no time server has been reached yet.'; fi
+            ;;
+        *) cl_lastcheck_say '??' "Clock: it shows $text. The toolbox could not read whether something keeps it right. See Time and time zone." ;;
+    esac
+
+    if [ "$O_RESTART" = 1 ]; then
+        cl_lastcheck_say WARN "Restart: this computer waits for one. Updates that are installed only take full effect after it${O_RESTART_WHY:+ (asked for by: $O_RESTART_WHY)}. See Updates and software." 33 'This computer waits for a restart after an update.'
+    elif [ "$CL_FAMILY" = 'debian' ] && [ "$O_UPD" != 'none' ]; then cl_lastcheck_say OK 'Restart: none is waiting.'
+    else cl_lastcheck_say INFO 'Restart: this system keeps no note when an update needs one, so the toolbox cannot tell whether one is waiting.'; fi
+
+    if [ "$O_WHO_READ" != 1 ]; then cl_lastcheck_say '??' 'Signed in: the toolbox could not read who is signed in. See Users and passwords.'
+    else
+        for text in ${O_WHO[@]+"${O_WHO[@]}"}; do
+            name=${text%% *}
+            if [ "$name" = "$CL_PERSON" ]; then mine=$((mine + 1)); text=${text#* \(}; own+="${own:+; }${text%\)}"; else other+="${other:+; }$text"; fi
+        done
+        if [ -n "$other" ]; then cl_lastcheck_say INFO "Signed in besides you: ${other:0:400}. See Users and passwords."
+        else cl_lastcheck_say OK 'Signed in: nobody else, by the list that the system keeps.'; fi
+        if [ "$mine" -gt 1 ]; then cl_lastcheck_say INFO "Your own account ($CL_PERSON) is signed in $mine times: ${own:0:400}."; fi
+    fi
+    return 0
+}
+
+cl_lastcheck_say_net() {
+    # Do the gateway, the name servers and the domain controller answer?
+    local state='' gw='' dev='' isthis='' proof='' server answer dead='' alive='' domain dc off text i works=0 page='See Network and firewall > Connection test.'
+    LK_DNS=(); LK_DNS_ANSWER=()
+    if cl_lastcheck_end dns && [ -n "$LK_GOT" ]; then
+        { IFS='|' read -r isthis proof
+          while IFS='|' read -r server answer; do [ -z "$server" ] || { LK_DNS+=("$server"); LK_DNS_ANSWER+=("$answer"); }; done; } <<<"$LK_GOT"
+    fi
+    if cl_lastcheck_end gateway; then IFS='|' read -r state gw dev <<<"$LK_GOT"; fi
+    if [ "$state" = 'silent' ] || [ "$state" = 'there' ]; then
+        # some gateways never answer a ping: a name server behind it that answers proves that it works
+        for i in ${LK_DNS[@]+"${!LK_DNS[@]}"}; do
+            [ "${LK_DNS_ANSWER[i]}" = 'yes' ] && cl_is_ipv4 "${LK_DNS[i]}" || continue
+            cl_nettest_route "${LK_DNS[i]}"
+            if [ "$CL_OUT" = 'gateway' ] && [ "$T_VIA" = "$gw" ]; then works=1; fi
+        done
+    fi
+    case $state in
+        ok) cl_lastcheck_say OK "Gateway (the way out of this network): $gw answers." ;;
+        direct) cl_lastcheck_say INFO "Gateway (the way out of this network): the way goes straight through the adapter $dev, so there is nothing to ask." ;;
+        none) cl_lastcheck_say INFO 'Gateway (the way out of this network): none is set, so this computer only reaches its own network. That is normal in a closed lab.' ;;
+        noaddr) cl_lastcheck_say WARN 'Network: this computer has no network address, so it cannot reach other computers and they cannot reach it. See Network and firewall > Network.' 9 'This computer has no network address.' ;;
+        gone) cl_lastcheck_say WARN "Gateway (the way out of this network): nothing answers at $gw. $page" 20 "The gateway $gw, the way out of this network, does not answer." ;;
+        silent | there)
+            if [ "$works" = 1 ]; then cl_lastcheck_say OK "Gateway (the way out of this network): $gw does not answer a ping, but connections get out through it."
+            elif [ "$state" = 'there' ]; then cl_lastcheck_say INFO "Gateway (the way out of this network): $gw is switched on but does not answer a ping. Some never do. $page"
+            else cl_lastcheck_say WARN "Gateway (the way out of this network): $gw does not answer a ping. Some never do. $page" 23 "The gateway $gw, the way out of this network, does not answer a ping."; fi
+            ;;
+        *) cl_lastcheck_say '??' "Gateway (the way out of this network): it could not be read whether it answers. $page" ;;
+    esac
+
+    for i in ${LK_DNS[@]+"${!LK_DNS[@]}"}; do
+        if [ "${LK_DNS_ANSWER[i]}" = 'yes' ]; then alive+="${alive:+, }${LK_DNS[i]}"; else dead+="${dead:+, }${LK_DNS[i]}"; fi
+    done
+    text='Name servers (DNS, they turn names into addresses):'
+    if [ -z "$isthis" ]; then cl_lastcheck_say '??' "$text it could not be read in time whether they answer. $page"
+    elif [ "${#LK_DNS[@]}" -eq 0 ] && [ "$isthis" = 1 ]; then cl_lastcheck_say INFO "$text this computer asks a program of its own, and the toolbox cannot see whom that one asks. See Network and firewall > A name is not found."
+    elif [ "${#LK_DNS[@]}" -eq 0 ] && [ "$state" = 'noaddr' ]; then :
+    elif [ "${#LK_DNS[@]}" -eq 0 ]; then cl_lastcheck_say WARN "$text none is set, so only addresses work, not names. See Network and firewall > Network." 22 'No name server (DNS) is set, so only addresses work, not names.'
+    elif [ -z "$dead" ]; then cl_lastcheck_say OK "$text all of them answer ($alive)."
+    elif [ "$proof" = 'works' ]; then cl_lastcheck_say OK "$text $dead gave the toolbox itself no answer, but names are looked up."
+    elif [ -z "$alive" ]; then cl_lastcheck_say WARN "$text no DNS answer from $dead. Names of other computers are found late or not at all. See Network and firewall > A name is not found." 21 "No name server (DNS) answers, so names of other computers are found late or not at all."
+    else cl_lastcheck_say WARN "$text no DNS answer from $dead. An answer came from $alive, so names are found, but it can take longer. See Network and firewall > A name is not found." 24 "No DNS answer (names to addresses) comes from $dead."; fi
+
+    if ! cl_lastcheck_end domain || [ "$LK_GOT" = 'unread' ]; then
+        cl_lastcheck_say '??' 'Domain controller: it could not be read in time whether one is needed and answers. See Windows domain, shared folder > Windows domain.'
+    elif [ -n "$LK_GOT" ]; then
+        IFS='|' read -r domain dc off state <<<"$LK_GOT"
+        text='See Windows domain, shared folder > Windows domain.'
+        if [ "$state" != 'found' ]; then cl_lastcheck_say FAIL "Domain controller: no address was found for the domain $domain, so none could be asked. Signing in with an account of the domain may fail. $text" 19 "No address was found for the domain $domain."
+        elif [ -z "$dc" ]; then cl_lastcheck_say FAIL "Domain controller: none of the domain $domain answers, so signing in with an account of the domain may fail. $text" 19 "No domain controller of $domain answers."
+        elif [[ $off =~ ^-?[0-9]+$ ]] && [ "${off#-}" -gt 300 ]; then
+            cl_domain_time_text "$off"
+            cl_lastcheck_say FAIL "Domain controller: $dc answers, but its clock and the clock of this computer are $CL_OUT. Over five minutes, signing in to the domain fails. See Time and time zone." 18 'The clocks of this computer and of the domain controller differ too much for signing in.'
+        else cl_lastcheck_say OK "Domain controller: $dc answers for the domain $domain."; fi
+    fi
+    return 0
+}
+
+# ---- the page -------------------------------------------------------------------------
+
+cl_lastcheck_read() {
+    # Reads everything and makes the lines. Changes nothing.
+    LK_TAG=(); LK_TEXT=(); LK_N=0; LK_BLIND=0; LK_WORST=''; LK_TOP=99; LK_FIRST=''
+    LK_UNTIL=$((SECONDS + LK_WAIT)); LK_MARK=''; P_APT=0
+    printf -v LK_NOW '%(%s)T' -1
+    cl_overview_updates_begin
+    cl_lastcheck_begin services cl_lastcheck_find_services
+    cl_lastcheck_begin boxes cl_lastcheck_find_boxes
+    cl_lastcheck_begin snap cl_lastcheck_find_snap
+    cl_lastcheck_begin gateway cl_lastcheck_find_gateway
+    cl_lastcheck_begin dns cl_lastcheck_find_dns
+    cl_lastcheck_begin domain cl_lastcheck_find_domain
+    cl_overview_read_time                                           # (first: it finds the time zone that all times are shown in)
+    cl_overview_read_system
+    cl_overview_read_disk
+    cl_overview_read_people
+    cl_overview_read_restart
+    cl_lastcheck_auto
+    cl_lastcheck_needrestart
+    cl_lastcheck_timers
+    cl_lastcheck_shutdown
+    cl_lastcheck_holder
+    if cl_read -t 2 stat -c %Y -- "$LK_ROOT/var/lib/apt/periodic/upgrade-stamp" && [[ $CL_OUT =~ ^[0-9]{1,12}$ ]]; then LK_MARK=$CL_OUT; fi
+    if cl_have apt-get; then P_APT=1; fi
+    cl_updates_read_lists
+    cl_overview_updates_end
+    cl_lastcheck_plan
+
+    cl_lastcheck_say '==' 'What this computer does by itself next'
+    cl_lastcheck_say_updates
+    cl_lastcheck_say_next
+    cl_lastcheck_say '==' 'What is not running'
+    cl_lastcheck_say_services
+    cl_lastcheck_say_boxes
+    cl_lastcheck_say '==' 'The short checks'
+    cl_lastcheck_say_computer
+    cl_lastcheck_say_net
+    return 0
+}
+
+cl_lastcheck_page() {
+    local i text='things'
+    cl_page_begin 'Last check before the demo'
+    if [ "$LK_N" -gt 0 ]; then
+        [ "$LK_N" -gt 1 ] || text='thing'
+        cl_line "$LK_WORST" "$LK_N $text to look at. $LK_FIRST"
+    elif [ "$LK_BLIND" -gt 0 ]; then cl_line INFO 'Nothing that the toolbox could check is in the way, but not everything could be read: see the lines with [ ?? ].'
+    else cl_line OK 'Nothing that the toolbox checks is in the way.'; fi
+    for i in "${!LK_TAG[@]}"; do
+        if [ "${LK_TAG[i]}" = '==' ]; then cl_head "${LK_TEXT[i]}"; else cl_line "${LK_TAG[i]}" "${LK_TEXT[i]}"; fi
+    done
+    cl_blank
+    cl_line '' 'Open this page about half an hour before you start, so that there is still time for N. The page itself changes nothing.'
+    cl_line '' 'N opens Updates and software. U there installs all updates that wait, not only the security ones. That cannot be put back, and the computer may wait for a restart afterwards.'
+    return 0
+}
+
+cl_job_lastcheck() {
+    while :; do
+        cl_busy 'Looking at what is planned, what runs and what answers...'
+        cl_lastcheck_read
+        cl_lastcheck_page
+        cl_page_show 'N updates and software   Up/Down scroll   Esc back' 'N'
+        case $CL_KEY in
+            N) cl_job_updates ;;
             *) return 0 ;;
         esac
     done
@@ -13661,7 +22963,7 @@ cl_time_sync_on() {
         cl_confirm 'Let the time service start by itself with the computer?' "The time service of this computer ($Z_SVC_TEXT) runs now, but it would not start again after a restart of the computer. The toolbox switches that on, so that the clock is kept right from then on too." 'This is not in the list under Put it back: the toolbox never switches synchronising off.' || return 0
     else
         [ "$masked" = 1 ] && text='The service was forbidden to start (masked). The toolbox lifts that first.'
-        cl_confirm 'Switch synchronising of the clock on?' "The time service of this computer ($Z_SVC_TEXT) is started, and from now on it starts by itself with the computer. It asks a time server for the right time and keeps the clock by it - what Windows calls Internet time. If the clock is wrong now, it jumps to the right time when a server answers." "$text" 'This is not in the list under Put it back: the toolbox never switches synchronising off.' || return 0
+        cl_confirm 'Switch synchronising of the clock on?' "The time service of this computer ($Z_SVC_TEXT) is started, and from now on it starts by itself with the computer. It asks a time server for the right time and keeps the clock by it. If the clock is wrong now, it jumps to the right time when a server answers." "$text" 'This is not in the list under Put it back: the toolbox never switches synchronising off.' || return 0
     fi
     cl_busy 'Switching synchronising on...'
     if [ "$masked" = 1 ] && ! cl_run systemctl unmask "$Z_UNIT"; then
@@ -14443,9 +23745,9 @@ cl_share_noname() {
     local server=$1
     cl_share_dns
     if [ -n "$CL_OUT" ]; then
-        CL_OUT="This computer cannot find a computer called $server: the name could not be turned into an address. For names it asks these DNS servers: $CL_OUT. If the DNS server of your lab (often the domain controller) is not among them, set it under Network - or type the address of the server instead of its name."
+        CL_OUT="This computer cannot find a computer called $server: the name could not be turned into an address. For names it asks these DNS servers: $CL_OUT. If the DNS server of your lab (often the domain controller) is not among them, set it under Network and firewall > Network - or type the address of the server instead of its name."
     else
-        CL_OUT="This computer cannot find a computer called $server: the name could not be turned into an address, and no DNS server is set here that it could ask. Set one under Network - or type the address of the server instead of its name."
+        CL_OUT="This computer cannot find a computer called $server: the name could not be turned into an address, and no DNS server is set here that it could ask. Set one under Network and firewall > Network - or type the address of the server instead of its name."
     fi
 }
 
@@ -14467,7 +23769,7 @@ cl_share_reach() {
     case $out in
         *'Name or service not known'* | *'Temporary failure in name resolution'*) cl_share_noname "$name" ;;
         *'Connection refused'*) CL_OUT="$name is there, but it refuses connections on port 445, the port of Windows file sharing. So file sharing is not switched on at that computer - or it is not the file server." ;;
-        *'Network is unreachable'*) CL_OUT="This computer has no way to reach $name: the address is in another network, and this computer has no gateway that leads there. Look at Network." ;;
+        *'Network is unreachable'*) CL_OUT="This computer has no way to reach $name: the address is in another network, and this computer has no gateway that leads there. Look at Network and firewall > Network." ;;
         *'No route to host'*) CL_OUT="No computer answers at $name. The address is wrong, or that computer is switched off or not connected to this network." ;;
         *) CL_OUT="$name does not answer on port 445, the port of Windows file sharing (waited 4 seconds). Either the address is wrong, or a firewall is in the way - often the firewall of the server itself: on Windows the rule \"File and Printer Sharing\" must be allowed." ;;
     esac
@@ -14546,7 +23848,7 @@ cl_share_connect_failed() {
     elif [ "$gone" = 1 ]; then text='Nothing is left behind: the folder that was made for it a moment ago is gone again.'
     else text="The folder $where that was made for it could not be removed again. It is empty and does no harm."; fi
     if [ "$H_KNOWN" = 1 ] && [ -n "$H_SAID" ]; then said="In the helper program's own words: $H_SAID. "; fi
-    cl_note FAIL 'Not connected' "$why" "$text" "${said}The system log of this computer has more technical details (sudo dmesg), for somebody who knows Linux well. You do not need to read it."
+    cl_note FAIL 'Not connected' "$why" "$text" "${said}The system log of this computer has more technical details: sudo dmesg"
     return 0
 }
 
@@ -14904,17 +24206,17 @@ P_TOOLS=(
     'git||gets source code and keeps its versions'
     'vim||text editor with many functions'
     'nano||simple text editor, the easy one'
-    'htop||what is running, like Task Manager'
+    'htop||what is running, with its processor and memory use'
     'unzip||unpacks .zip files'
     'zip||makes .zip files'
     'jq||reads and filters JSON data'
     'net-tools||older network commands: ifconfig, netstat'
     'dnsutils|bind9-dnsutils|DNS look-ups: dig, nslookup'
-    'traceroute||the way to another computer, like tracert'
+    'traceroute||the way to another computer, step by step'
     'tcpdump||records network traffic to find faults'
     'tree||shows folders as a tree'
     'tmux||keeps a session alive when the line drops'
-    'rsync||copies and syncs folders, like robocopy'
+    'rsync||copies and syncs folders, also to other computers'
     'lsof||which program has a file or port open'
     'ca-certificates||trusted certificate list, needed for https'
 )
@@ -15139,7 +24441,7 @@ cl_updates_why() {
                     on=1
                 fi
             done <<<"$(grep -A 12 'Errors were encountered while processing:' <<<"$text" 2>/dev/null)"
-            CL_OUT="The package tool could not finish setting up one of the packages${names:+ ($names)} and stopped there. That is a fault in that package or in its settings on this computer. Somebody who knows Linux should look at the lines in the log."
+            CL_OUT="The package tool could not finish setting up one of the packages${names:+ ($names)} and stopped there. That is a fault in that package or in its settings on this computer. The lines in the log say more."
             ;;
         other)
             said=$(grep -m 1 '^E: ' <<<"$text" 2>/dev/null) || said=''
@@ -15214,7 +24516,8 @@ cl_updates_read_counts() {
         if [ "$odd" -gt 0 ]; then P_NAMES=()
         elif [ -z "$P_COUNT" ]; then
             P_COUNT=${#P_NAMES[@]}
-            P_SEC=$sec
+            # "none for security" only where the package servers have a list of their own for security (Kali has none)
+            if [ "$sec" -gt 0 ] || compgen -G "$P_ROOT/var/lib/apt/lists/*security*" >/dev/null; then P_SEC=$sec; fi
             P_COUNT_BY='list'
         fi
     fi
@@ -15669,6 +24972,28 @@ cl_updates_install_report() {
     return 0
 }
 
+cl_updates_download() {
+    # -> CL_OUT: a sentence, how much U has to download by the list this computer has now. It comes from a simulation and the size
+    # fields of the package records, like in cl_pkg_plan
+    local line name down=0 sized=0
+    local -a names=()
+    if ! cl_read -t 60 apt-get -s upgrade --with-new-pkgs; then CL_OUT='How much has to be downloaded could not be read.'; return 0; fi
+    while IFS= read -r line; do
+        [[ $line == 'Inst '* ]] || continue
+        name=${line#Inst }; name=${name%% *}
+        [[ $name =~ ^[a-z0-9][a-z0-9+.:-]*$ ]] && names+=("$name")
+    done <<<"$CL_OUT"
+    if [ "${#names[@]}" -eq 0 ]; then CL_OUT='By the list this computer has now nothing has to be downloaded; a new list can change that.'; return 0; fi
+    cl_read -t 30 apt-cache show --no-all-versions "${names[@]}"
+    while IFS= read -r line; do
+        if [[ $line =~ ^Size:\ ([0-9]{1,12})$ ]]; then down=$((down + 10#${BASH_REMATCH[1]})); sized=$((sized + 1)); fi
+    done <<<"$CL_OUT"
+    if [ "$sized" -ne "${#names[@]}" ]; then CL_OUT='How much has to be downloaded could not be read.'; return 0; fi
+    cl_human "$down"
+    CL_OUT="About $CL_OUT have to be downloaded, by the list this computer has now. It is less when some of it was fetched before."
+    return 0
+}
+
 cl_updates_install() {
     # U: reads the list again and installs everything that waits.
     local before=$P_COUNT by=$P_COUNT_BY question rc1 rc2=0 said1 said2='' state
@@ -15679,6 +25004,9 @@ cl_updates_install() {
     elif [ "$before" = 1 ]; then question='Install the update now?'
     else question='Look for new updates and install them now?'; fi
     ask+=('First the toolbox reads the list of updates again, then it installs everything that waits. This can take several minutes and cannot be stopped half-way.')
+    cl_busy 'Looking how much has to be downloaded...'
+    cl_updates_download
+    ask+=("$CL_OUT")
     ask+=('Services that get an update may restart while it runs. Afterwards the computer itself may need a restart.')
     ask+=("No program is removed and the system stays on the same release${CL_VER:+ ($CL_VER)}. This cannot be taken back with Put it back.")
     if [ -n "$P_FREE" ] && [ "$P_FREE" -lt 1073741824 ]; then
@@ -16040,7 +25368,7 @@ cl_updates_restart() {
     fi
     if [ "$CL_RC" -ne 0 ]; then
         cl_clean "${CL_OUT:0:300}"
-        cl_note FAIL 'Not restarted' 'The system did not take the order to restart. Nothing was changed.' "${CL_OUT:+It said:  $CL_OUT}" 'Try again in a minute. If it fails again, the command for somebody who knows Linux is:  sudo systemctl reboot'
+        cl_note FAIL 'Not restarted' 'The system did not take the order to restart. Nothing was changed.' "${CL_OUT:+It said:  $CL_OUT}" 'Try again in a minute. If it fails again, type:  sudo systemctl reboot'
         return 0
     fi
     # The order is given: leave at once, while the connection is still there to put the screen back as it was. (A
@@ -16079,7 +25407,7 @@ cl_job_updates() {
 # keys (/etc/ssh/ssh_host_*, ~/.ssh), what is written in the files in /etc/netplan, sudoers
 # files, shell histories, environment variables, what is in people's home folders, the
 # Machine ID. No collector reads those. As a second line of defence every line that goes into
-# a bundle passes cl_bundle_scrub_line, which blanks the value on lines that look like a secret.
+# a bundle passes the filter of 15-hide.sh, which blanks passwords, keys, tokens and licence keys.
 #
 # The one exception to "every change goes through cl_run": the collectors write their text
 # files directly into the work folder (they are the bundle's own files). Making the work
@@ -16095,12 +25423,6 @@ B_DIR="${CL_BUNDLE_DIR:-/var/tmp}"
 B_LIMIT=15
 B_MAX=307200
 B_MARK='[removed by the toolbox]'
-# The name may go on behind the word (DB_PASSWORD_1, password"], \"token\" in text that holds quotes with a backslash in
-# front), and any number of spaces or tabs may stand before the = or : (settings printed in columns).
-B_SECRET_RE='(password|passwd|secret|token|api[_-]?key|private[_-]?key)[]["'"'"'\\a-z0-9_.)}-]{0,64}[[:space:]]*[=:]'
-# The same words as an option of a command, with the value as the next word: --password VALUE, -token VALUE.
-B_OPTION_RE='(^|[[:space:]"'"'"'=])--?[a-z0-9_.-]{0,40}(password|passwd|secret|token|api[_-]?key|private[_-]?key)[a-z0-9_.-]{0,40}[[:space:]]+[^-[:space:]]'
-B_URL_RE='(://[^/:@[:space:]]*):[^/[:space:]]+@'
 B_TOPIC=(system.txt hardware.txt network.txt time.txt services.txt packages.txt people.txt ssh.txt errors.txt toolbox.txt README.txt)
 B_ABOUT=(
     'which system and version, how long it has been running, what kind of machine it is'
@@ -16149,60 +25471,18 @@ B_SLOW=0
 # ---- the filter (pure: text in, text out) ---------------------------------------------
 
 cl_bundle_scrub_line() {
-    # cl_bundle_scrub_line TEXT -> CL_OUT: the line, with the value blanked when the line looks like it holds a
-    # secret. Pure: it reads nothing and changes nothing.
-    # A line looks like a secret when one of the words password, passwd, secret, token, api key (api_key, api-key,
-    # apikey) or private key (any case, also inside a longer name like DB_PASSWORD or aws_secret_access_key) is
-    # followed by = or : and a value. Everything after that = or : is replaced; the name stays, so that the reader
-    # sees that something stood there. The same when one of those words is an option of a command and the value is
-    # the next word (--password VALUE, --enrollment-token VALUE). Also blanked: the password in an address like
-    # https://name:password@server.
-    # Everything is done byte by byte (LC_ALL=C), so that odd bytes in a line cannot hide the rest of it.
-    local LC_ALL=C
-    local line=${1:-} lower hit before keep cut=-1 pad='' n=0
-    lower=${line,,}
-    case $lower in
-        *pass* | *secret* | *token* | *key*)
-            if [[ $lower =~ $B_SECRET_RE ]]; then
-                # The first place in the line where it fits: everything behind it goes. (%% and not #: cutting from
-                # the right end finds that place in one pass, also in a line of 300 kB.)
-                hit=${BASH_REMATCH[0]}
-                before=${lower%%"$hit"*}
-                keep=$((${#before} + ${#hit}))
-                if [[ ${lower:keep} == *[![:space:]]* ]]; then cut=$keep; pad=' '; fi
-            fi
-            if [[ $lower == *-* ]] && [[ $lower =~ $B_OPTION_RE ]]; then
-                # what fits ends with the first character of the value: everything from that character on goes
-                hit=${BASH_REMATCH[0]}
-                before=${lower%%"$hit"*}
-                keep=$((${#before} + ${#hit} - 1))
-                if [ "$cut" -lt 0 ] || [ "$keep" -lt "$cut" ]; then cut=$keep; pad=''; fi
-            fi
-            if [ "$cut" -ge 0 ]; then line="${line:0:cut}$pad$B_MARK"; fi
-            ;;
-    esac
-    while [ "$n" -lt 10 ] && [[ $line == *://*@* ]] && [[ $line =~ $B_URL_RE ]]; do
-        hit=${BASH_REMATCH[0]}
-        before=${line%%"$hit"*}
-        line="$before${BASH_REMATCH[1]}:$B_MARK@${line:${#before}+${#hit}}"
-        n=$((n + 1))
-    done
-    # more than ten such addresses in one line: from the eleventh on, the rest of the line goes as a whole
-    if [ "$n" -ge 10 ] && [[ $line == *://*@* ]] && [[ $line =~ $B_URL_RE ]]; then
-        hit=${BASH_REMATCH[0]}
-        line="${line%%"$hit"*}${BASH_REMATCH[1]}:$B_MARK"
-    fi
-    CL_OUT=$line
+    # cl_bundle_scrub_line TEXT -> CL_OUT: the line with every secret in it replaced by B_MARK. What counts as a secret,
+    # and how far it goes, is known by cl_hide (15-hide.sh).
+    local CL_HIDE_MARK=$B_MARK
+    cl_hide "${1:-}"
+    return 0
 }
 
-cl_bundle_scrub() {
-    # cl_bundle_scrub MAX_BYTES [WORD...] - standard input to standard output, every line through
-    # cl_bundle_scrub_line. Besides: each WORD (the Machine ID of this computer) is replaced wherever it stands, a
-    # private key that some program printed is left out as a whole, and control characters (they could steer the
-    # screen of the person who reads the file) become spaces. Reads at most MAX_BYTES (0 = no limit).
-    # -> 0, or 3 when the input was longer and was cut, or 4 when there was no input at all
+cl_bundle_take() {
+    # The first half of cl_bundle_scrub (same arguments, same result): takes MAX_BYTES, replaces the WORDs and the
+    # control characters. What it prints was NOT looked through for secrets yet.
     local LC_ALL=C
-    local max=${1:-0} line word nl seen=0 cut=0 skip=0 keep
+    local max=${1:-0} line word nl seen=0 cut=0 keep
     [ $# -gt 0 ] && shift
     while :; do
         if IFS= read -r line; then nl=1; else nl=0; [ -n "$line" ] || break; fi
@@ -16213,30 +25493,28 @@ cl_bundle_scrub() {
             [ "$keep" -le 0 ] && break
             line=${line:0:keep}
         fi
-        if [ "$skip" -gt 0 ]; then
-            skip=$((skip - 1))
-            case $line in *'-----END'*) skip=0 ;; esac
-        else
-            case $line in
-                *'-----BEGIN'*'PRIVATE KEY'*)
-                    printf '%s\n' '[a private key stood here: removed by the toolbox]'
-                    case $line in *'-----END'*) ;; *) skip=200 ;; esac
-                    ;;
-                *)
-                    for word in "$@"; do
-                        [ -n "$word" ] && line=${line//"$word"/[Machine ID removed by the toolbox]}
-                    done
-                    line=${line//[$'\001'-$'\010'$'\013'-$'\037'$'\177']/ }
-                    cl_bundle_scrub_line "$line"
-                    printf '%s\n' "$CL_OUT"
-                    ;;
-            esac
-        fi
+        for word in "$@"; do
+            [ -n "$word" ] && line=${line//"$word"/[Machine ID removed by the toolbox]}
+        done
+        line=${line//[$'\001'-$'\010'$'\013'-$'\037'$'\177']/ }
+        printf '%s\n' "$line"
         if [ "$cut" = 1 ] || [ "$nl" = 0 ]; then break; fi
     done
     [ "$cut" = 1 ] && return 3
     [ "$seen" -eq 0 ] && return 4
     return 0
+}
+
+cl_bundle_scrub() {
+    # cl_bundle_scrub MAX_BYTES [WORD...] - standard input to standard output, every line through the filter
+    # (cl_hide_stream: also the lines of a private key that some program printed). Besides: each WORD (the Machine ID
+    # of this computer) is replaced wherever it stands, and control characters (they could steer the screen of the
+    # person who reads the file) become spaces. Reads at most MAX_BYTES (0 = no limit).
+    # -> 0, or 3 when the input was longer and was cut, or 4 when there was no input at all
+    local -a st=()
+    cl_bundle_take "$@" | cl_hide_stream "$B_MARK"
+    st=("${PIPESTATUS[@]}")
+    return "${st[0]}"
 }
 
 # ---- checks (pure apart from looking at the path) -------------------------------------
@@ -16384,7 +25662,7 @@ cl_bundle_read() {
 }
 
 cl_bundle_scp() {
-    # cl_bundle_scp NAME -> CL_OUT: the line that fetches the copy NAME from the home folder, typed on a Windows PC
+    # cl_bundle_scp NAME -> CL_OUT: the line that fetches the copy NAME from the home folder, typed on another computer
     local opt=''
     [ "$B_PORT" != 22 ] && opt=" -P $B_PORT"
     CL_OUT="scp$opt $CL_PERSON@${B_ADDR:-ADDRESS}:$B_HOME/$1 ."
@@ -16413,8 +25691,8 @@ cl_bundle_page() {
     elif [ "$n" -eq 0 ]; then cl_line INFO 'No support bundle has been made on this computer yet. M makes one.'
     else
         if [ "${B_WHEN[0]}" != 'unknown' ]; then made=", made ${B_WHEN[0]}"; fi
-        if [ "$n" -eq 1 ]; then cl_line OK "One support bundle is on this computer$made. G gives you a copy that your Windows PC can fetch."
-        else cl_line OK "$n support bundles are on this computer${made/, made/, the newest made}. G gives you a copy that your Windows PC can fetch."; fi
+        if [ "$n" -eq 1 ]; then cl_line OK "One support bundle is on this computer$made. G gives you a copy that you can send."
+        else cl_line OK "$n support bundles are on this computer${made/, made/, the newest made}. G gives you a copy that you can send."; fi
     fi
 
     cl_head 'What a support bundle is'
@@ -16426,14 +25704,14 @@ cl_bundle_page() {
 
     cl_head 'What never goes in'
     for text in "${B_NEVER[@]}"; do cl_line '' "- $text"; done
-    cl_line '' "A second check on top of that: every line that is collected goes through a filter. Where one of the words password, passwd, secret, token, api key or private key is followed by = or : and a value, the value is replaced by $B_MARK."
+    cl_line '' "A second check on top of that: every line that is collected goes through a filter that takes out passwords, keys, tokens and licence keys as far as it can recognise them. Each is replaced by $B_MARK."
     cl_line '' 'What does go in are names: of this computer, of its accounts and programs, and its network addresses. And the toolbox cannot know a secret that some program wrote into an error message. If a bundle leaves your company, look through its files first.'
 
     cl_head 'Where the file is written'
     cl_kv 'Folder' "$B_DIR"
     cl_kv 'Name' "cyberlab-support-$B_HOST-<date>-<time>.tar.gz"
     cl_kv 'Who can read it' 'root only'
-    cl_kv 'What it is' 'a packed folder. On Windows, 7-Zip opens it, or in PowerShell: tar -xf and the name of the file'
+    cl_kv 'What it is' 'a packed folder. A double click opens it on a Linux desktop, 7-Zip on Windows; in a command window of both: tar -xf and the name of the file'
 
     cl_head "Bundles on this computer ($B_DIR)"
     if [ "$n" -eq 0 ]; then cl_line '' 'None.'
@@ -16455,35 +25733,32 @@ cl_bundle_page() {
                 cl_row "$row"
                 for i in "${!B_COPIES[@]}"; do cl_bundle_row "${B_COPIES[i]##*/}" "${B_CSIZES[i]}" "${B_CWHEN[i]}"; done
             fi
-            cl_head 'How to get a bundle onto your Windows PC'
-            cl_line '' "1. On this computer: G. The bundles in $B_DIR can be read by root only, so your account ($CL_PERSON) cannot fetch them. G puts a copy into your home folder that belongs to you."
+            cl_head 'How to send a bundle'
+            cl_line '' "1. G puts a copy into your home folder ($B_HOME) that belongs to you. The bundles in $B_DIR can be read by root only."
+            cl_line '' '2. If this computer has a desktop: open the mail or the ticket in its browser and attach the file from your home folder.'
             if [ "${#B_COPIES[@]}" -gt 0 ]; then name=${B_COPIES[0]##*/}
             elif [ "$n" -gt 0 ]; then name=${B_FILES[0]##*/}
             else name='NAME-OF-THE-FILE'; fi
             cl_bundle_scp "$name"
             scp=$CL_OUT
             if [ -z "$B_ADDR" ]; then
-                cl_line WARN 'This computer has no network address right now, so nothing can be fetched from it over the network. See Network in the main menu.'
+                cl_line '' '3. If it has none: this computer has no network address right now, so another computer cannot fetch the file yet. See Network and firewall > Network.'
             else
-                cl_line '' '2. On the Windows PC: open PowerShell or the Command Prompt and type this as ONE line. The dot at the end belongs to it and means: put the file into the folder I am in.'
+                cl_line '' '3. If it has none: fetch the file from another computer in this network. Type there, as ONE line (the dot at the end belongs to it and means: into the folder I am in):'
                 cl_line '' "$scp"
-                cl_line '' 'If the window breaks that line: it is the word scp, a space, then everything up to the end of the file name without any space, a space, and the dot.'
                 if [ "${#B_COPIES[@]}" -eq 0 ] && [ "$n" -gt 0 ]; then cl_line '' '(That is the line for the newest bundle, once G has made its copy.)'
                 elif [ "$n" -eq 0 ] && [ "${#B_COPIES[@]}" -eq 0 ]; then cl_line '' '(M and then G show the line with the real name of the file.)'; fi
-                cl_line '' "It signs in to this computer as $CL_PERSON, the way SSH does: it asks for the password of that account, or uses your key. If it is refused or nothing answers, see Remote sign-in (SSH) in the main menu."
-                text=''
-                [ "$B_PORT" != 22 ] && text=" (port $B_PORT, not the usual 22)"
-                cl_line '' "Or with WinSCP: connect to $B_ADDR$text with the account $CL_PERSON. The file is in the folder that opens first (your home folder)."
-                if [[ $B_ADDRS == *,* ]]; then cl_line INFO "This computer has more than one address ($B_ADDRS). If the first one does not answer from your PC, take the one that is in the same network as your PC."; fi
+                cl_line '' "It signs in to this computer as $CL_PERSON, the way SSH does. If it is refused or nothing answers, see Remote access > Remote sign-in (SSH)."
+                if [[ $B_ADDRS == *,* ]]; then cl_line INFO "This computer has more than one address ($B_ADDRS). Take the one that is in the same network as the other computer."; fi
             fi
             ;;
         root)
-            cl_head 'How to get a bundle onto your Windows PC'
+            cl_head 'How to send a bundle'
             cl_line INFO "You started the toolbox as root itself, so there is no account of your own that a copy could go to. The bundles are in $B_DIR, readable by root."
-            cl_line '' 'To get a copy you can fetch: sign in with your own account, start the toolbox with sudo and press G here.'
+            cl_line '' 'To get a copy of your own: sign in with your own account, start the toolbox with sudo and press G here.'
             ;;
         *)
-            cl_head 'How to get a bundle onto your Windows PC'
+            cl_head 'How to send a bundle'
             cl_line INFO "Your account ($CL_PERSON) has no home folder of its own on this computer, so G has no place for a copy. The bundles are in $B_DIR, readable by root."
             ;;
     esac
@@ -16695,7 +25970,7 @@ cl_bundle_get_packages() {
         found=1
         cl_bundle_file "$f" "$path"
     done
-    [ "$found" = 0 ] && cl_bundle_say "$f" 'cat /var/run/reboot-required*' 'there is no such file: the system does not ask for a restart'
+    [ "$found" = 0 ] && cl_bundle_say "$f" 'cat /var/run/reboot-required*' 'there is no such file. On many systems nothing writes one, so this alone does not say that no restart is needed'
     cl_bundle_file "$f" /var/log/apt/history.log 150 cl_bundle_apt_lines 'one package on a line'
 }
 
@@ -16812,12 +26087,10 @@ cl_bundle_readme() {
         printf '%s\n' '' 'NEVER INSIDE A BUNDLE'
         for text in "${B_NEVER[@]}"; do printf '  - %s\n' "$text"; done
         printf '%s\n' '' \
-            'A second check on top of that: every line went through a filter. Where a word like password, passwd,' \
-            'secret, token, api key or private key is followed by = or : and a value, the value was replaced by' \
-            "$B_MARK. The same was done with the value behind an option of a command that" \
-            'has one of those words in its name, with the password in an address of the kind' \
-            'name:password@server, with a private key that a program printed, and with the Machine ID wherever it' \
-            'stood. The filter is careful rather than clever, so it can also blank a harmless line.' \
+            'A second check on top of that: every line went through a filter that takes out passwords, keys, tokens and' \
+            "licence keys as far as it can recognise them. Each was replaced by $B_MARK." \
+            'The same was done with the Machine ID wherever it stood. The filter is careful rather than clever: it can blank' \
+            'a harmless line, and it cannot know every way in which a program writes a secret down.' \
             '' 'WHAT IS INSIDE ALL THE SAME' \
             'Names: of the computer, of its accounts and programs, and its network addresses. And the toolbox cannot' \
             'know a secret that some program wrote into an error message. If the bundle leaves your company, look' \
@@ -17031,7 +26304,7 @@ cl_bundle_give() {
     fi
     if [ "$CL_DRYRUN" = 1 ]; then
         cl_bundle_scp "$name"
-        cl_note INFO 'Trial run' "Nothing was copied. A real run would have put the copy at $dest and shown this line for your Windows PC:" "$CL_OUT"
+        cl_note INFO 'Trial run' "Nothing was copied. A real run would have put the copy at $dest. The line to fetch it from another computer:" "$CL_OUT"
         return 0
     fi
     cl_bundle_given "$dest"
@@ -17039,24 +26312,16 @@ cl_bundle_give() {
 }
 
 cl_bundle_given() {
-    # cl_bundle_given COPY - after "give me a copy": looks whether the copy is there and tells the person how to
-    # fetch it from a Windows PC. Reads only.
-    local dest=$1 scp port=''
+    # cl_bundle_given COPY - after "give me a copy": looks whether the copy is there and tells the person how to send it. Reads only.
+    local dest=$1 other
     cl_bundle_scp "${dest##*/}"
-    scp=$CL_OUT
-    [ "$B_PORT" != 22 ] && port=", port $B_PORT"
+    other=$'If it has none: fetch it from another computer in this network. Type there, as ONE line (the dot at the end belongs to it):\n'"$CL_OUT"
+    [ -n "$B_ADDR" ] || other='If it has none: this computer has no network address right now, so another computer cannot fetch the file yet. Give it an address first (Network and firewall > Network).'
     if ! cl_bundle_is_bundle "$dest"; then cl_note FAIL 'Not copied' "The copy is not there ($dest), although the system reported no error." 'What to do: press G again. The log has the details (Toolbox > What the toolbox did).'; return 0; fi
-    if [ -z "$B_ADDR" ]; then
-        cl_note OK 'Your copy is ready' \
-            "The copy is $dest. It belongs to $CL_PERSON; nobody else can read it." \
-            'This computer has no network address right now, so the copy cannot be fetched over the network yet. Give it an address first (Network in the main menu); this page then shows the line to type on your Windows PC.'
-        return 0
-    fi
     cl_note OK 'Your copy is ready' \
         "The copy is $dest. It belongs to $CL_PERSON; nobody else can read it." \
-        'On your Windows PC, in PowerShell or the Command Prompt, type this as ONE line (the dot at the end belongs to it):' \
-        "$scp" \
-        "Or with WinSCP: address $B_ADDR$port, account $CL_PERSON; the file is in the folder that opens first (your home folder)."
+        'If this computer has a desktop: open the mail or the ticket in its browser and attach the file from your home folder.' \
+        "$other"
     return 0
 }
 
@@ -17177,6 +26442,7 @@ cl_job_putback() {
         i=$CL_PICK
         warn=''
         if [ -n "${CL_U_TAG[i]}" ] && declare -F "cl_undo_warn_${CL_U_TAG[i]}" >/dev/null; then "cl_undo_warn_${CL_U_TAG[i]}" "${CL_U_DIR[i]}"; warn=$CL_OUT; fi
+        if cl_undo_newer "${CL_U_DIR[i]}"; then warn="This change was made with version $CL_OUT of the toolbox, and this copy is $CL_VERSION: it may leave a part of the change behind. Better put it back with the newer one.${warn:+ $warn}"; fi
         if ! cl_confirm "Put this back?  ${CL_U_TEXT[i]}" "The files that the toolbox changed on ${CL_U_WHEN[i]} get their old content again. Anything changed in those files since then is lost too." "$warn"; then
             [ "$CL_TESTMODE" = 1 ] && return 0
             continue
@@ -17191,9 +26457,27 @@ cl_job_putback() {
     done
 }
 
+cl_command_take() {
+    # cl_command_take FOLDER -> 0: the toolbox file was copied into FOLDER (made with mktemp -d: only root can open it), CL_OUT = the
+    # copy. The file may lie in a home folder, and there somebody could put a link to a file of the system in its place while the
+    # question waits; the command is readable for everybody. So nothing is copied straight to its place by name, and only
+    # what is the toolbox goes on from FOLDER
+    local file="$1/cyberlab-toolbox.sh" last=''
+    if ! cl_run -t 60 sh -c 'umask 077; head -c 20971520 <"$1" >"$2"' _ "$CL_SELF" "$file"; then return 1; fi
+    if [ "$CL_DRYRUN" = 1 ]; then CL_OUT=$file; return 0; fi
+    cl_update_parse "$(head -c 16384 -- "$file" 2>/dev/null | tr -d '\000')"
+    if [ $? -ne 1 ]; then last=$(tail -n 1 -- "$file" 2>/dev/null | tr -d '\000'); fi
+    if [ "$last" != 'cl_main "$@"' ]; then CL_OUT="$CL_SELF is not the toolbox any more, or not all of it."; return 1; fi
+    CL_OUT=$file
+    return 0
+}
+
 cl_job_command() {
     # Installs (or removes) the short command "cyberlab".
-    local have=0 same=0 other='' detail=''
+    local have=0 same=0 other='' detail='' mine='' tmp='' copy=''
+    # the version of the file that I installs: after an update without a new start it is newer than what runs here
+    if [ -n "$CL_SELF" ]; then mine=$(sed -n "s/^CL_VERSION='\([0-9A-Za-z._-]*\)'.*/\1/p" "$CL_SELF" 2>/dev/null | head -n 1); fi
+    [ -n "$mine" ] || mine=$CL_VERSION
     cl_page_begin 'The cyberlab command'
     cl_command_place
     if [ -f "$CL_COMMAND_PATH" ]; then
@@ -17202,11 +26486,11 @@ cl_job_command() {
     fi
     cl_line '' 'With the command installed, anybody on this computer who may use sudo starts the toolbox by typing:  sudo cyberlab'
     cl_blank
-    if [ "$have" = 1 ] && [ "$same" = 1 ]; then cl_line OK "Installed: $CL_COMMAND_PATH (this version, $CL_VERSION)."
+    if [ "$have" = 1 ] && [ "$same" = 1 ]; then cl_line OK "Installed: $CL_COMMAND_PATH (this version, $mine)."
     elif [ "$have" = 1 ]; then
         other=$(sed -n "s/^CL_VERSION='\([0-9A-Za-z._-]*\)'.*/\1/p" "$CL_COMMAND_PATH" 2>/dev/null | head -n 1)
         if [ -n "$other" ] && grep -q "^CL_NAME='CyberLAB Toolbox" -- "$CL_COMMAND_PATH" 2>/dev/null; then
-            cl_line WARN "Installed, but not this copy: $CL_COMMAND_PATH is version $other, this one is $CL_VERSION. I installs this one over it."
+            cl_line WARN "Installed, but not this copy: $CL_COMMAND_PATH is version $other, this one is $mine. I installs this one over it."
             detail="The command that is there now (version $other) is replaced. A copy of it is kept first: Toolbox > Put it back."
         else
             other=''
@@ -17228,17 +26512,31 @@ cl_job_command() {
             if [ "$CL_SELF" = "$CL_COMMAND_PATH" ]; then cl_note OK 'Already installed' "You started the toolbox with the command itself ($CL_COMMAND_PATH)."; return 0; fi
             if [ "$same" = 1 ]; then cl_note OK 'Already installed' "$CL_COMMAND_PATH is this version already. Nothing was changed."; return 0; fi
             cl_confirm "Install the command $CL_COMMAND_PATH?" 'A copy of this toolbox is put there. After that, anybody on this computer who may use sudo starts it by typing:  sudo cyberlab' "$detail" || return 0
+            # copied and looked at first: when that does not work, nothing has changed and no record is left behind
+            if ! tmp=$(mktemp -d 2>/dev/null) || [ -z "$tmp" ]; then
+                cl_note FAIL 'Not installed' 'A folder for the copy could not be made. Is the disk full? See Disk space.'
+                return 0
+            fi
+            if ! cl_command_take "$tmp"; then
+                rm -rf -- "${tmp:?}"
+                cl_note FAIL 'Not installed' "The toolbox file could not be copied: $CL_OUT" 'Nothing was changed.'
+                return 0
+            fi
+            copy=$CL_OUT
             if [ "$have" = 1 ]; then
                 # something else is there: keep it first
-                if ! { cl_undo_begin command "The cyberlab command: version $CL_VERSION installed over ${other:+version }${other:-another file}" && cl_undo_save "$CL_COMMAND_PATH" && cl_undo_end; }; then
+                if ! { cl_undo_begin command "The cyberlab command: version $mine installed over ${other:+version }${other:-another file}" && cl_undo_save "$CL_COMMAND_PATH" && cl_undo_end; }; then
                     cl_undo_drop
+                    rm -rf -- "${tmp:?}"
                     cl_note FAIL 'Not installed' 'The copy of the file that is there now could not be saved, so nothing was changed.'
                     return 0
                 fi
             fi
-            if cl_run install -m 0755 -o root -g root -- "$CL_SELF" "$CL_COMMAND_PATH"; then
+            if cl_run install -m 0755 -o root -g root -- "$copy" "$CL_COMMAND_PATH"; then
+                rm -rf -- "${tmp:?}"
                 cl_note OK 'Installed' "From now on:  sudo cyberlab" "The file is $CL_COMMAND_PATH. To take it away again: Toolbox > The cyberlab command > R."
             else
+                rm -rf -- "${tmp:?}"
                 cl_note FAIL 'Not installed' "The file could not be written: $CL_OUT"
             fi
             ;;
@@ -17279,19 +26577,694 @@ cl_job_log() {
 cl_job_about() {
     cl_page_begin 'About'
     cl_kv 'Tool' "$CL_NAME"
-    cl_kv 'Version' "$CL_VERSION ($CL_DATE)"
+    cl_kv 'Version' "$CL_VERSION ($CL_DATE)${VN_NOTE:+   $VN_NOTE}"
     cl_kv 'Started from' "${CL_SELF:-not a file}"
     cl_kv 'This computer' "$CL_PRETTY"
     if [ "$CL_TESTED" = 1 ]; then cl_kv 'Tested here' 'yes: this version was tested in full on Ubuntu Server 24.04'
     elif [ "$CL_TRIED" = 1 ]; then cl_kv 'Tested here' "tried: the full tests ran on Ubuntu Server 24.04. $CL_TRIED_TEXT"
-    else cl_kv 'Tested here' 'no: tested on Ubuntu Server 24.04 only. Pages that only read should work everywhere; a job that cannot be done here says so.'; fi
+    elif [ "$CL_FAMILY" = 'debian' ]; then cl_kv 'Tested here' 'no: tested on Ubuntu Server 24.04, tried on Kali 2026.3. Everything is offered here as well, but none of it was tested on this system: read each question before you say yes.'
+    else cl_kv 'Tested here' 'no: tested on Ubuntu Server 24.04, tried on Kali 2026.3. Pages that only read should work everywhere; a job that cannot be done here says so.'; fi
     cl_kv 'Log' "$CL_LOG"
     cl_kv 'Saved copies' "$CL_STATE_DIR/undo  (Toolbox > Put it back)"
     cl_blank
     cl_line '' 'The toolbox asks before every change and writes each change to the log. Before it changes a settings file it keeps a copy of it: Toolbox > Put it back.'
-    cl_line '' 'Other ways to start it:  --plain (numbered lists instead of the coloured screen),  --ascii (plain border lines),  --list (the jobs),  --run NAME (one job).'
+    cl_line '' 'Other ways to start it:  --plain (numbered lists instead of the coloured screen),  --ascii (plain border lines),  --list (the jobs),  --run NAME (one job),  --no-update-check (do not look for a newer version at the start).'
     cl_page_show 'Esc back'
     return 0
+}
+
+# ======================================================================================
+# 82-version.sh - Toolbox > Look for a newer version.
+#
+# At the start of the menu one short look at the public file runs in the background (cl_update_look). When there is a
+# newer version, the status line says so (VN_NOTE, drawn by cl_frame). When nothing answers, nothing is said.
+# The page looks again and can replace the toolbox by the newer version, after one question.
+#
+# Rules of this part:
+#   - It only reads one public file, over HTTPS, and sends nothing about this computer. The certificate is always
+#     checked; settings files of curl and wget that could switch that off are not used.
+#   - A download counts only after cl_update_check. Until then it is a file in a folder that only root can open.
+#   - The toolbox usually lies in the home folder of a person or in /tmp. In a home folder it is replaced with the
+#     rights of that person, in a folder that only root can change as root, and anywhere else not at all.
+#   - The new file always takes the place of the old one in one step, so the old one works until the last moment.
+# ======================================================================================
+
+VN_HOST='raw.githubusercontent.com'
+VN_REPO='Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools'
+VN_URL="https://$VN_HOST/$VN_REPO/main/cyberlab-toolbox.sh"
+VN_MIN=100000                   # a toolbox smaller or larger than this (bytes) is not one
+VN_MAX=20971520
+VN_OFF=0                        # 1: --no-update-check
+VN_ARGS=()                      # the options the toolbox was started with
+VN_NOTE=''                      # the note in the status line
+VN_CMD=()
+VN_TOOL=''
+VN_FD=''                        # the background look: where its answer arrives, its process, what came so far
+VN_PID=''
+VN_TEXT=''
+VN_TMP=''                       # the folder of a download
+VN_FOUND=''
+VN_KIND=''                      # what the look found out: newest newer older away cert store refused page unread
+                                # failed none
+VN_PUBLIC=''
+VN_WHY=''
+VN_HOW=''                       # how a file can be replaced: root or own (with the rights of CL_PERSON)
+VN_OWNER=''
+VN_MODE=''
+VN_HOMEDIR=''
+VN_T_FILE=()                    # the files that would be replaced
+VN_T_TEXT=()
+VN_T_HOW=()
+VN_T_OWNER=()
+VN_T_MODE=()
+VN_T_HOME=()
+VN_T_OLD=()                     # the version each of them has now ('' when it could not be read)
+VN_FRESH=0                      # 1: nothing can be replaced, but the command cyberlab can be installed
+VN_READY=''                     # a file that is that version (or a newer one) already, and which version it is
+VN_READY_V=''
+VN_SKIP=()                      # sentences about files that are left alone
+VN_FOOT=''                      # the keys of the page
+VN_KEYS=''
+
+# ---- versions -------------------------------------------------------------------------
+
+cl_update_newer() {
+    # cl_update_newer A B - 0 when version A is newer than version B, 1 when it is not, 2 when one of them is not
+    # three numbers. Compared as numbers: 1.10.0 is newer than 1.9.3.
+    local i three='^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'
+    local -a a b
+    [[ $1 =~ $three && $2 =~ $three ]] || return 2
+    IFS=. read -ra a <<<"$1"
+    IFS=. read -ra b <<<"$2"
+    for i in 0 1 2; do
+        [ "$((10#${a[i]}))" -gt "$((10#${b[i]}))" ] && return 0
+        [ "$((10#${a[i]}))" -lt "$((10#${b[i]}))" ] && return 1
+    done
+    return 1
+}
+
+cl_update_parse() {
+    # cl_update_parse TEXT - the first lines of a toolbox file -> VN_FOUND, its version. 1: this is not the toolbox,
+    # 2: it is, but it does not have exactly one version line with three numbers
+    local line first=1 name=0 count=0 exact="^CL_VERSION='([0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4})'\$"
+    VN_FOUND=''
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$first" = 1 ]; then
+            [ "$line" = '#!/usr/bin/env bash' ] || return 1
+            first=0
+        fi
+        if [ "$line" = "CL_NAME='$CL_NAME'" ]; then name=1; fi
+        if [[ $line == CL_VERSION=* ]]; then
+            count=$((count + 1))
+            if [[ $line =~ $exact ]]; then VN_FOUND=${BASH_REMATCH[1]}; fi
+        fi
+    done <<<"$1"
+    [ "$name" = 1 ] || { VN_FOUND=''; return 1; }
+    [ "$count" = 1 ] && [ -n "$VN_FOUND" ] && return 0
+    VN_FOUND=''
+    return 2
+}
+
+# ---- reading the public file ----------------------------------------------------------
+
+cl_update_command() {
+    # cl_update_command look|all -> VN_CMD: the command that prints the first 8 KB of the public file, or all of it.
+    # VN_TOOL curl or wget. 1 when neither is installed. HTTPS only, also after a redirect (wget follows none, because
+    # it cannot be held to HTTPS there). -q (curl) and the -e settings (wget): no settings file can switch the check of
+    # the certificate off, and no saved sign-in is sent.
+    VN_CMD=()
+    VN_TOOL=''
+    if cl_have curl; then
+        VN_TOOL='curl'
+        VN_CMD=(curl -q -f -s -L --proto '=https' --proto-redir '=https' --max-redirs 3 -A cyberlab-toolbox)
+        if [ "$1" = 'look' ]; then VN_CMD+=(-m 6 -r 0-8191)
+        else VN_CMD+=(--connect-timeout 10 -m 120 --speed-limit 500 --speed-time 20 --max-filesize "$VN_MAX"); fi
+    elif cl_have wget; then
+        VN_TOOL='wget'
+        VN_CMD=(wget -q -O - --tries=1 --max-redirect=0 --no-hsts -e netrc=off -e check_certificate=on -U cyberlab-toolbox)
+        if [ "$1" = 'look' ]; then VN_CMD+=(--timeout=6 '--header=Range: bytes=0-8191')
+        else VN_CMD+=(--timeout=20); fi
+    else return 1; fi
+    VN_CMD+=("$VN_URL")
+}
+
+cl_update_look() {
+    # The look at the start: goes on in the background, prints nothing and leaves no file. Its answer comes through a
+    # pipe that cl_update_poll reads. It ends by itself after a few seconds at the latest.
+    local pid=''
+    cl_update_stop
+    cl_update_command look || return 0
+    if ! { exec {VN_FD}< <(
+        printf '%s\n' "$BASHPID"
+        exec 3<&- 4>&-
+        exec timeout -k 1 7 "${VN_CMD[@]}" 2>/dev/null </dev/null
+    ); } 2>/dev/null; then VN_FD=''; return 0; fi
+    # its first line is the number of its process (bash 4.2 does not tell it in another way)
+    IFS= read -r -t 2 -u "$VN_FD" pid || pid=''
+    [[ $pid =~ ^[0-9]+$ ]] && VN_PID=$pid
+    return 0
+}
+
+cl_update_poll() {
+    # Has the look at the start found a newer version? Never waits. -> 0 once, when there is a note to draw
+    local part='' rc
+    [ -n "$VN_FD" ] || return 1
+    read -r -t 0 -u "$VN_FD" || return 1
+    IFS= read -r -N 8192 -t 0.05 -u "$VN_FD" part
+    rc=$?
+    VN_TEXT+=$part
+    # more may follow (a server may also send the whole file: only its beginning is taken)
+    if [ "$rc" -gt 128 ] && [ "${#VN_TEXT}" -lt 8192 ]; then return 1; fi
+    part=$VN_TEXT
+    cl_update_stop
+    cl_update_parse "$part" || return 1
+    cl_update_newer "$VN_FOUND" "$CL_VERSION" || return 1
+    cl_update_note "$VN_FOUND"
+    cl_log INFO "a newer version is public: $VN_FOUND"
+    return 0
+}
+
+cl_update_note() {
+    # cl_update_note [VERSION] -> VN_NOTE for the status line ('' without a version)
+    VN_NOTE=''
+    if [ -n "${1:-}" ]; then VN_NOTE="new version $1: Toolbox > Look for a newer version"; fi
+}
+
+cl_update_stop() {
+    # Ends the look at the start, wherever it is. Quick and silent.
+    local line=''
+    if [ -n "$VN_FD" ]; then { exec {VN_FD}<&-; } 2>/dev/null; VN_FD=''; fi
+    if [ -n "$VN_PID" ] && { IFS= read -r line <"/proc/$VN_PID/stat"; } 2>/dev/null; then
+        # only when that number is still a child of the toolbox: it may have ended long ago, and its number may
+        # belong to somebody else by now ("timeout" passes the signal on to curl or wget)
+        line=${line##*) }
+        line=${line#* }
+        [ "${line%% *}" = "$$" ] && kill "$VN_PID" 2>/dev/null
+    fi
+    VN_PID=''
+    VN_TEXT=''
+    return 0
+}
+
+cl_update_clean() {
+    # Throws the folder of a download away.
+    if [ -n "$VN_TMP" ]; then rm -rf -- "$VN_TMP" 2>/dev/null; fi
+    VN_TMP=''
+    return 0
+}
+
+cl_update_exit() {
+    # The toolbox ends (called by cl_at_exit): nothing of this part stays behind.
+    cl_update_stop
+    cl_update_clean
+}
+
+cl_update_why() {
+    # cl_update_why CODE - why curl or wget (VN_TOOL) got nothing -> VN_KIND and VN_WHY (a few plain words)
+    VN_KIND='away'
+    case $VN_TOOL:$1 in
+        *:124 | *:137 | curl:28) VN_WHY='there was no answer in time' ;;
+        curl:5 | curl:97) VN_WHY='the proxy server that is set on this computer does not answer' ;;
+        curl:6) VN_WHY="the name $VN_HOST was not found (DNS)" ;;
+        curl:7) VN_WHY='no connection could be made' ;;
+        curl:16 | curl:18 | curl:35 | curl:52 | curl:55 | curl:56 | curl:92) VN_WHY='the connection was cut off on the way' ;;
+        wget:4) VN_WHY="there was no connection or no answer in time, or the name $VN_HOST was not found (DNS)" ;;
+        wget:5) VN_KIND='cert'; VN_WHY='no secure connection could be made: this computer does not trust the certificate, or none came' ;;
+        curl:51 | curl:60 | curl:83 | curl:91) VN_KIND='cert'; VN_WHY='the certificate of the answer is not one that this computer trusts' ;;
+        curl:77) VN_KIND='store'; VN_WHY='the list of trusted certificates of this computer cannot be read' ;;
+        curl:1 | curl:47) VN_KIND='refused'; VN_WHY='the answer led on to another address that the toolbox does not follow (only a few steps, and HTTPS only)' ;;
+        curl:63) VN_KIND='refused'; VN_WHY='the file there is much too large to be the toolbox' ;;
+        curl:22 | wget:6 | wget:8) VN_KIND='refused'; VN_WHY='the answer was an error message instead of the file' ;;
+        *) VN_KIND='failed'; VN_WHY="the program $VN_TOOL ended with the code $1" ;;
+    esac
+}
+
+cl_update_probe() {
+    # Looks at the public file now (up to about 8 seconds) -> VN_KIND, VN_PUBLIC (the version there), VN_WHY
+    local out rc
+    VN_KIND=''; VN_PUBLIC=''; VN_WHY=''
+    cl_update_stop
+    if ! cl_update_command look; then VN_KIND='none'; VN_WHY='neither curl nor wget is installed'; return 1; fi
+    # the last line is the exit code; no more than the beginning is taken, also from a server that sends everything
+    # (--foreground: Ctrl+C reaches curl or wget too, so nobody waits for an answer that does not come)
+    out=$(LC_ALL=C timeout --foreground -k 1 8 "${VN_CMD[@]}" 2>/dev/null </dev/null | head -c 16384 | tr -d '\000'; printf '\n%s' "${PIPESTATUS[0]}")
+    rc=${out##*$'\n'}
+    out=${out%$'\n'*}
+    cl_update_parse "$out"
+    case $? in
+        0)
+            VN_PUBLIC=$VN_FOUND
+            if cl_update_newer "$VN_PUBLIC" "$CL_VERSION"; then VN_KIND='newer'
+            elif cl_update_newer "$CL_VERSION" "$VN_PUBLIC"; then VN_KIND='older'
+            else VN_KIND='newest'; fi
+            ;;
+        *)
+            # 23, 3 and 141: curl or wget had more to send than was taken
+            rc=${rc:-0}
+            case $VN_TOOL:$rc in
+                *:0 | curl:23 | wget:3 | *:141)
+                    if [ "$out" = '' ]; then VN_KIND='refused'; VN_WHY='the answer was empty'
+                    elif [[ $out == '#!/usr/bin/env bash'* && $out == *"CL_NAME='$CL_NAME'"* ]]; then VN_KIND='unread'; VN_WHY='the version number of the public file could not be read'
+                    else VN_KIND='page'; VN_WHY='the answer was something else than the toolbox'; fi
+                    ;;
+                *) cl_update_why "$rc" ;;
+            esac
+            ;;
+    esac
+    cl_log INFO "looked for a newer version: $VN_KIND${VN_PUBLIC:+, public is $VN_PUBLIC}${VN_WHY:+ ($VN_WHY)}"
+    [ -n "$VN_PUBLIC" ]
+}
+
+cl_update_check() {
+    # cl_update_check FILE VERSION - is this the whole toolbox in exactly that version, and newer than this one?
+    # Nothing of it is run. -> 1 and CL_OUT = what is wrong with it
+    local file=$1 want=$2 size='' head='' last='' n=''
+    CL_OUT='The downloaded file could not be read.'
+    [ -f "$file" ] && [ -r "$file" ] || return 1
+    size=$(wc -c <"$file" 2>/dev/null) || return 1
+    [[ $size =~ ^[0-9]+$ ]] || return 1
+    CL_OUT="The downloaded file has a size that cannot be right ($size bytes)."
+    [ "$size" -ge "$VN_MIN" ] && [ "$size" -le "$VN_MAX" ] || return 1
+    head=$(head -c 16384 -- "$file" 2>/dev/null | tr -d '\000')
+    cl_update_parse "$head"
+    case $? in
+        1) CL_OUT='The downloaded file is not the toolbox.'; return 1 ;;
+        2) CL_OUT='The version number of the downloaded file could not be read.'; return 1 ;;
+    esac
+    n=$(LC_ALL=C grep -a -c '^CL_VERSION=' -- "$file" 2>/dev/null)
+    if [ "$n" != 1 ]; then CL_OUT='The downloaded file does not have exactly one version number.'; return 1; fi
+    if [ "$VN_FOUND" != "$want" ]; then
+        CL_OUT="GitHub announced version $want but sent version $VN_FOUND. That can happen for some minutes after a new version came out. Try again in ten minutes."
+        return 1
+    fi
+    if ! cl_update_newer "$VN_FOUND" "$CL_VERSION"; then CL_OUT="The downloaded file (version $VN_FOUND) is not newer than this one ($CL_VERSION)."; return 1; fi
+    last=$(tail -n 1 -- "$file" 2>/dev/null | tr -d '\000')
+    if [ "$last" != 'cl_main "$@"' ]; then CL_OUT='The end of the downloaded file is missing: the download stopped before it was complete.'; return 1; fi
+    if LC_ALL=C grep -a -q $'\r' -- "$file" 2>/dev/null; then CL_OUT='The downloaded file was changed on the way: it has Windows line ends.'; return 1; fi
+    if ! timeout 60 bash -n -- "$file" >/dev/null 2>&1 </dev/null; then CL_OUT='The bash of this computer cannot read the downloaded file.'; return 1; fi
+    CL_OUT=''
+    return 0
+}
+
+cl_update_download() {
+    # Downloads the whole public file into a new folder (VN_TMP) and checks it. -> 0, or 1 and CL_OUT says why
+    local file
+    local -a codes=()
+    cl_update_clean
+    if ! cl_update_command all; then CL_OUT='Neither curl nor wget is installed.'; return 1; fi
+    VN_TMP=$(mktemp -d 2>/dev/null) || VN_TMP=''
+    if [ -z "$VN_TMP" ]; then CL_OUT='A folder for the download could not be made. Is the disk full? See Disk space.'; return 1; fi
+    file="$VN_TMP/cyberlab-toolbox.sh"
+    LC_ALL=C timeout --foreground -k 2 130 "${VN_CMD[@]}" 2>/dev/null </dev/null | head -c $((VN_MAX + 1)) 2>/dev/null >"$file"
+    codes=("${PIPESTATUS[@]}")
+    if [ "${codes[1]:-1}" != 0 ]; then CL_OUT='The download could not be saved. Is the disk full? See Disk space.'
+    elif [ "${codes[0]}" = 0 ]; then
+        if cl_update_check "$file" "$VN_PUBLIC"; then cl_log INFO "downloaded and checked: version $VN_PUBLIC"; return 0; fi
+    else
+        cl_update_why "${codes[0]}"
+        CL_OUT="The download did not work: $VN_WHY."
+    fi
+    cl_log WARN "download not used: $CL_OUT"
+    cl_update_clean
+    return 1
+}
+
+# ---- which files can be replaced, and how ---------------------------------------------
+
+cl_update_home() {
+    # cl_update_home ACCOUNT -> CL_OUT: its home folder, without links on the way
+    local line
+    cl_read -t 5 getent passwd "$1" || return 1
+    line=${CL_OUT%%$'\n'*}
+    line=${line%:*}
+    cl_read -t 5 readlink -f -- "${line##*:}"
+}
+
+cl_update_rootonly() {
+    # cl_update_rootonly FOLDER - 0 when only root can change what is in FOLDER: it and every folder above it belong
+    # to root, and neither a group nor everybody may write there (an access list shows in the rights of the group)
+    local dir=$1
+    [[ $dir == /* ]] || return 1
+    cl_read -t 5 readlink -f -- "$dir" || return 1
+    dir=$CL_OUT
+    while :; do
+        cl_read -t 5 stat -c '%u %a' -- "$dir" || return 1
+        [[ $CL_OUT =~ ^0\ [0-7]*[0145][0145]$ ]] || return 1
+        [ "$dir" = '/' ] && return 0
+        dir=${dir%/*}
+        [ -n "$dir" ] || dir='/'
+    done
+}
+
+cl_update_place() {
+    # cl_update_place FILE - how can this file be replaced safely? -> VN_HOW root | own, VN_OWNER (uid:gid), VN_MODE,
+    # VN_HOMEDIR (own). 1 when it must be left alone: CL_OUT says why
+    local file=$1 home='' uid='' kind
+    local -a as=()
+    VN_HOW=''; VN_OWNER=''; VN_MODE=''; VN_HOMEDIR=''
+    if [[ $file != /* || $file == *[[:cntrl:]]* ]]; then CL_OUT='its name has characters that the toolbox does not work with'; return 1; fi
+    if cl_update_rootonly "${file%/*}/"; then VN_HOW='root'
+    else
+        if cl_read -t 5 id -u -- "$CL_PERSON"; then uid=$CL_OUT; fi
+        if cl_update_home "$CL_PERSON"; then home=$CL_OUT; fi
+        # with the rights of root itself nothing is gained: that is the case above, or none
+        if [[ $uid =~ ^[1-9][0-9]*$ && $home == /?* && $file == "$home"/* ]]; then
+            VN_HOW='own'
+            VN_HOMEDIR=$home
+            cl_as "$CL_PERSON"
+            as=(${CL_AS[@]+"${CL_AS[@]}"})
+        else
+            CL_OUT="other people can change the folder ${file%/*}, and root does not write into such a folder"
+            return 1
+        fi
+    fi
+    if ! cl_read -t 5 ${as[@]+"${as[@]}"} stat -c '%F|%u:%g|%a' -- "$file"; then VN_HOW=''; CL_OUT='it is not there any more, or it could not be read'; return 1; fi
+    IFS='|' read -r kind VN_OWNER VN_MODE <<<"$CL_OUT"
+    if [ "$kind" != 'regular file' ]; then VN_HOW=''; CL_OUT='it is a link or something else, not a normal file'; return 1; fi
+    if [ "$VN_HOW" = 'own' ] && [ "${VN_OWNER%%:*}" != "$uid" ] && [ "${VN_OWNER%%:*}" != 0 ]; then
+        VN_HOW=''
+        CL_OUT='it belongs to another person'
+        return 1
+    fi
+    CL_OUT=''
+    return 0
+}
+
+cl_update_target() {
+    # cl_update_target FILE TEXT - one file that could be replaced: puts it on the list, or a sentence into VN_SKIP
+    local file=$1 text=$2 old=''
+    if ! cl_update_place "$file"; then VN_SKIP+=("$file ($text) is left as it is: $CL_OUT."); return 1; fi
+    CL_AS=()
+    if [ "$VN_HOW" = 'own' ]; then cl_as "$CL_PERSON"; fi
+    if ! cl_read -t 5 ${CL_AS[@]+"${CL_AS[@]}"} head -c 16384 -- "$file"; then VN_SKIP+=("$file ($text) is left as it is: it could not be read."); return 1; fi
+    cl_update_parse "$CL_OUT"
+    if [ $? -eq 1 ]; then VN_SKIP+=("$file ($text) is left as it is: it is not this toolbox."); return 1; fi
+    old=$VN_FOUND
+    if [ -n "$old" ] && ! cl_update_newer "$VN_PUBLIC" "$old"; then
+        VN_SKIP+=("$file ($text) is version $old already.")
+        [ -n "$VN_READY" ] || { VN_READY=$file; VN_READY_V=$old; }
+        return 1
+    fi
+    VN_T_FILE+=("$file"); VN_T_TEXT+=("$text${old:+, version $old}"); VN_T_HOW+=("$VN_HOW"); VN_T_OWNER+=("$VN_OWNER"); VN_T_MODE+=("$VN_MODE"); VN_T_HOME+=("$VN_HOMEDIR"); VN_T_OLD+=("$old")
+    return 0
+}
+
+cl_update_targets() {
+    # What would an update replace? -> the list VN_T_..., VN_FRESH, VN_READY, VN_SKIP
+    local real=''
+    VN_T_FILE=(); VN_T_TEXT=(); VN_T_HOW=(); VN_T_OWNER=(); VN_T_MODE=(); VN_T_HOME=(); VN_T_OLD=()
+    VN_FRESH=0; VN_READY=''; VN_READY_V=''; VN_SKIP=()
+    if [ -n "$CL_SELF" ]; then cl_update_target "$CL_SELF" 'the file you started the toolbox from'
+    else VN_SKIP+=('The toolbox was not started from a file, so there is no such file to replace.'); fi
+    cl_command_place
+    if [ -e "$CL_COMMAND_PATH" ] || [ -L "$CL_COMMAND_PATH" ]; then
+        real=$(readlink -f -- "$CL_COMMAND_PATH" 2>/dev/null) || real=''
+        if [ -z "$CL_SELF" ] || [ "$real" != "$CL_SELF" ]; then cl_update_target "$CL_COMMAND_PATH" 'the command cyberlab'; fi
+    elif [ "${#VN_T_FILE[@]}" -eq 0 ] && [ -z "$VN_READY" ] && cl_update_rootonly "${CL_COMMAND_PATH%/*}"; then
+        VN_FRESH=1
+        VN_T_FILE=("$CL_COMMAND_PATH"); VN_T_TEXT=('the command cyberlab, new'); VN_T_HOW=('root'); VN_T_OWNER=('0:0'); VN_T_MODE=('755'); VN_T_HOME=(''); VN_T_OLD=('')
+    fi
+    return 0
+}
+
+# ---- replacing ------------------------------------------------------------------------
+
+cl_update_put_root() {
+    # cl_update_put_root SOURCE FILE OWNER MODE - only for a folder that nobody but root can change: a new file beside
+    # the old one gets its owner and rights and then takes its place in one step -> like cl_run
+    cl_run /bin/sh -c 'new=$(mktemp -- "$2.XXXXXXXX") || exit 1; if cat -- "$1" >"$new" && chown -- "$3" "$new" && chmod -- "$4" "$new" && mv -fT -- "$new" "$2"; then exit 0; fi; rm -f -- "$new"; exit 1' sh "$1" "$2" "$3" "$4"
+}
+
+cl_update_put() {
+    # cl_update_put I - puts the checked download in the place of file I of the list. -> 1 and CL_OUT when it failed
+    # (the old file is then still there)
+    local i=$1 new="$VN_TMP/cyberlab-toolbox.sh"
+    if [ "${VN_T_HOW[i]}" = 'root' ]; then cl_update_put_root "$new" "${VN_T_FILE[i]}" "${VN_T_OWNER[i]}" "${VN_T_MODE[i]}"; return; fi
+    cl_put_own "$CL_PERSON" "${VN_T_FILE[i]}" "${VN_T_MODE[i]}" <"$new" || return 1
+    cl_update_owner "${VN_T_HOME[i]}" "${VN_T_FILE[i]}" "${VN_T_OWNER[i]}"
+    return 0
+}
+
+cl_update_owner() {
+    # cl_update_owner HOME FILE UID:GID - a file in a home folder that belonged to root (it was downloaded with sudo)
+    # or to another group gets that owner again. When it cannot be done the log says so: the file works all the same.
+    [ "$CL_DRYRUN" = 1 ] && return 0
+    cl_as "$CL_PERSON"
+    if cl_read -t 5 ${CL_AS[@]+"${CL_AS[@]}"} stat -c '%u:%g' -- "$2" && [ "$CL_OUT" = "$3" ]; then return 0; fi
+    cl_change_own "$1" "$2" chown "$3"
+}
+
+cl_undo_after_update() {
+    # After the old file is back: it gets its old owner too (see cl_update_owner)
+    local home file owner
+    cl_undo_get "$1" home || return 0
+    home=$CL_OUT
+    cl_undo_get "$1" file; file=$CL_OUT
+    cl_undo_get "$1" owner; owner=$CL_OUT
+    if [ -n "$file" ] && [ -n "$owner" ]; then cl_update_owner "$home" "$file" "$owner"; fi
+    CL_OUT=''
+    return 0
+}
+
+cl_undo_warn_update() {
+    # gets the folder of the record
+    if cl_undo_get "$1" new && [ "$CL_OUT" = 1 ]; then
+        CL_OUT='This takes the command cyberlab away again. It was not there before the toolbox installed it. The window you are in goes on until you leave it.'
+        return 0
+    fi
+    CL_OUT='This is about the toolbox itself: the version from before comes back. The window you are in goes on with the version that runs now, until you leave it.'
+}
+
+cl_update_record() {
+    # Keeps a copy of every file on the list ("Put it back") -> CL_OUT the folder of the record. 1: nothing was kept
+    local i dir old='' text
+    # the versions of the files themselves: the command cyberlab may be another one than the version that runs here
+    for i in "${!VN_T_OLD[@]}"; do
+        text=${VN_T_OLD[i]:-that could not be read}
+        [[ " and $old and " == *" and $text and "* ]] || old+="${old:+ and }$text"
+    done
+    text="Toolbox: version $old replaced by $VN_PUBLIC"
+    [ "$VN_FRESH" = 1 ] && text="Toolbox: version $VN_PUBLIC installed as the command cyberlab"
+    cl_undo_begin update "$text" || return 1
+    dir=$CL_UNDO_DIR
+    if ! cl_undo_note new "$VN_FRESH"; then cl_undo_drop; return 1; fi
+    for i in "${!VN_T_FILE[@]}"; do
+        if [ "${VN_T_HOW[i]}" = 'own' ]; then
+            if ! { cl_undo_save_own "$CL_PERSON" "${VN_T_FILE[i]}" && cl_undo_note home "${VN_T_HOME[i]}" &&
+                cl_undo_note file "${VN_T_FILE[i]}" && cl_undo_note owner "${VN_T_OWNER[i]}"; }; then cl_undo_drop; return 1; fi
+        elif ! cl_undo_save "${VN_T_FILE[i]}"; then cl_undo_drop; return 1; fi
+    done
+    cl_undo_end
+    CL_OUT=$dir
+}
+
+cl_update_do() {
+    # Key U: download, check, ask, keep the old files, replace them, offer to start the new version.
+    local i files='' question record='' start='' good='' bad=''
+    cl_busy "Downloading version $VN_PUBLIC and checking it..."
+    if ! cl_update_download; then
+        cl_note FAIL 'Not updated' "$CL_OUT" "Nothing was changed: the toolbox is still version $CL_VERSION."
+        return 0
+    fi
+    for i in "${!VN_T_FILE[@]}"; do files+="${files:+$'\n'}${VN_T_FILE[i]} (${VN_T_TEXT[i]})"; done
+    if [ "$VN_FRESH" = 1 ]; then question="Install version $VN_PUBLIC as the command cyberlab?"
+        files="This file is made: ${VN_T_FILE[0]}"$'\n'"After that, anybody on this computer who may use sudo starts the toolbox with:  sudo cyberlab"$'\n'"${VN_SKIP[*]}"
+    else
+        question="Replace the toolbox by version $VN_PUBLIC?"
+        files=$'These files are replaced:\n'"$files"
+    fi
+    if ! cl_confirm "$question" "$files" "The new version was downloaded and checked. Toolbox > Put it back undoes this."; then
+        cl_update_clean
+        return 0
+    fi
+    cl_busy "Putting version $VN_PUBLIC in place..."
+    if ! cl_update_record; then
+        cl_update_clean
+        cl_note FAIL 'Not updated' 'A copy of the old version could not be kept, so nothing was changed.'
+        return 0
+    fi
+    record=$CL_OUT
+    for i in "${!VN_T_FILE[@]}"; do
+        if cl_update_put "$i"; then
+            good+="${good:+$'\n'}${VN_T_FILE[i]}"
+            [ -n "$start" ] || start=${VN_T_FILE[i]}
+        else bad+="${bad:+$'\n'}${VN_T_FILE[i]}: ${CL_OUT:-it could not be written}"; fi
+    done
+    cl_update_clean
+    if [ "$CL_DRYRUN" = 1 ]; then
+        # nothing was written: no record of it either
+        CL_UNDO_DIR=$record
+        cl_undo_drop
+        cl_note INFO 'Trial run' 'Nothing was changed. The log says what would have been done.'
+        cl_update_start "$start"
+        return 0
+    fi
+    if [ -z "$good" ]; then
+        # nothing changed, so there is nothing to put back either
+        CL_UNDO_DIR=$record
+        cl_undo_drop
+        cl_note FAIL 'Not updated' $'The new version could not be written:\n'"$bad" "Nothing was changed: the toolbox is still version $CL_VERSION."
+        return 0
+    fi
+    cl_update_note ''
+    if [ -n "$bad" ]; then
+        cl_note WARN 'Only partly updated' "Version $VN_PUBLIC is now here:"$'\n'"$good" $'This file could not be written and is still the old version:\n'"$bad"
+    else cl_note OK 'Updated' "Version $VN_PUBLIC is now here:"$'\n'"$good" 'To go back to the version from before: Toolbox > Put it back.'; fi
+    cl_update_start "$start"
+}
+
+cl_update_start() {
+    # cl_update_start FILE [VERSION] - asks, then starts the new version in the place of this one
+    local later='the new version runs the next time you start the toolbox.'
+    if [ "$1" != "$CL_SELF" ]; then
+        # the file this window was started from is still the old one
+        if [ "$1" = "$CL_COMMAND_PATH" ] && [ "$CL_COMMAND_SEEN" = 1 ]; then later='you can start the new version later with:  sudo cyberlab'
+        else later="you can start the new version later with:  sudo bash $1"; fi
+    fi
+    if cl_confirm "Start version ${2:-$VN_PUBLIC} now?" "This window still runs version $CL_VERSION. Yes ends it and starts the new version with the same options. No: $later"; then
+        cl_update_restart "$1"
+    fi
+    return 0
+}
+
+cl_update_restart() {
+    # cl_update_restart FILE - leaves the screen cleanly and becomes the toolbox in FILE. Does not come back, except in
+    # a trial run. The end of a program that is replaced this way does not run cl_at_exit, so its work is done here.
+    if [ "$CL_DRYRUN" = 1 ]; then cl_log DRY "start bash $1 with the same options"; return 0; fi
+    cl_log INFO "starting the new version: $1"
+    CL_LEAVING=1
+    cl_ui_stop
+    cl_update_exit
+    if [ -n "$CL_ERRFILE" ]; then
+        exec 2>&4
+        rm -f -- "$CL_ERRFILE" 2>/dev/null
+        CL_ERRFILE=''
+    fi
+    { exec 3<&- 4>&-; } 2>/dev/null
+    exec bash "$1" ${VN_ARGS[@]+"${VN_ARGS[@]}"}
+}
+
+# ---- the page -------------------------------------------------------------------------
+
+cl_update_by_hand() {
+    # The way without this computer reaching GitHub
+    cl_head 'How to get the newest version another way'
+    cl_line '' '1. On a computer that has internet, open this address in the browser:'
+    cl_row "   https://github.com/$VN_REPO"
+    cl_line '' '2. Click cyberlab-toolbox.sh in the list of files, then the button "Download raw file".'
+    cl_line '' '3. Bring the file to this computer, for example over a shared folder, and start it with:  sudo bash cyberlab-toolbox.sh'
+}
+
+cl_update_line() {
+    # Key D: the one line that downloads the file by hand, on the normal screen, where it is not cut into pieces by the
+    # frame and can be marked with the mouse
+    local get="curl -fLo cyberlab-toolbox.sh $VN_URL"
+    [ "$VN_TOOL" = 'wget' ] && get="wget -O cyberlab-toolbox.sh $VN_URL"
+    cl_show_begin 'Download the newest version by hand'
+    cl_show_text 'Leave the toolbox and type or paste this as one line. The file goes into the folder you are in:'
+    cl_show_text ''
+    cl_show_text "$get"
+    cl_show_text ''
+    cl_show_text 'Then start it with:  sudo bash cyberlab-toolbox.sh'
+    cl_show_end 'Mark the line with the mouse to copy it.'
+}
+
+cl_update_page() {
+    # The page for what cl_update_probe and cl_update_targets found -> VN_FOOT and VN_KEYS for cl_page_show
+    local i
+    VN_FOOT='Esc back'
+    VN_KEYS=''
+    cl_page_begin 'Look for a newer version'
+    case $VN_KIND in
+        newest)
+            cl_line OK "This is the newest version ($CL_VERSION)."
+            cl_command_place
+            if [ "$CL_COMMAND_PATH" != "$CL_SELF" ] && cl_read -t 5 head -c 16384 -- "$CL_COMMAND_PATH"; then
+                cl_update_parse "$CL_OUT"
+                if cl_update_newer "$CL_VERSION" "$VN_FOUND"; then cl_line WARN "But the command cyberlab on this computer is still version $VN_FOUND. Toolbox > The cyberlab command: I there installs this version over it."; fi
+            fi
+            ;;
+        older) cl_line INFO "Your version is newer than the public one: yours is $CL_VERSION, on GitHub is $VN_PUBLIC. There is nothing to update." ;;
+        newer)
+            cl_line WARN "There is a newer version. Yours is $CL_VERSION, on GitHub is $VN_PUBLIC."
+            if [ "${#VN_T_FILE[@]}" -gt 0 ]; then
+                if [ "$VN_FRESH" = 1 ]; then
+                    cl_head 'What U does'
+                    cl_line '' "It downloads version $VN_PUBLIC, checks it, and asks before it installs it as the command cyberlab:"
+                    VN_FOOT='U install the new version   D download by hand   Esc back'
+                else
+                    cl_head 'What U replaces'
+                    cl_line '' "U downloads version $VN_PUBLIC, checks it, and asks before it replaces:"
+                    VN_FOOT='U update   D download by hand   Esc back'
+                fi
+                for i in "${!VN_T_FILE[@]}"; do cl_line '' "${VN_T_FILE[i]} (${VN_T_TEXT[i]})"; done
+                VN_KEYS='UD'
+            elif [ -n "$VN_READY" ]; then
+                cl_line INFO "Version $VN_READY_V is on this computer already, but this window still runs $CL_VERSION. S starts version $VN_READY_V."
+                VN_FOOT="S start version $VN_READY_V   Esc back"
+                VN_KEYS='S'
+            else
+                cl_line WARN 'The toolbox cannot replace itself here (the reason is below). D shows the one line that downloads the new version by hand.'
+                VN_FOOT='D download by hand   Esc back'
+                VN_KEYS='D'
+            fi
+            if [ "${#VN_SKIP[@]}" -gt 0 ]; then
+                cl_head 'Left as it is'
+                for i in "${!VN_SKIP[@]}"; do cl_line '' "${VN_SKIP[i]}"; done
+            fi
+            ;;
+        away)
+            cl_line INFO "GitHub could not be reached from here, so it is not known whether there is a newer version. Yours is $CL_VERSION."
+            cl_line '' "What happened: $VN_WHY. That is normal in a closed lab without a way to the internet. If this computer should have one: Network and firewall > Connection test."
+            ;;
+        cert)
+            cl_line WARN "The answer did not come with a certificate that this computer trusts, so nothing was taken from it. Yours is $CL_VERSION."
+            cl_line '' 'Most often a firewall on the way inspects encrypted traffic and answers with a certificate of its own. A wrong clock on this computer looks the same: see Time and time zone. The toolbox never switches this check off.'
+            ;;
+        store)
+            cl_line WARN "This computer cannot check any certificate, because its list of trusted certificates cannot be read. Nothing was taken. Yours is $CL_VERSION."
+            cl_line '' 'On Ubuntu and Debian that list comes with the package ca-certificates.'
+            ;;
+        none)
+            cl_line INFO "This computer has no program to look with: neither curl nor wget is installed. Yours is $CL_VERSION."
+            cl_line '' 'Updates and software can install the usual tools, curl is one of them.'
+            ;;
+        failed)
+            cl_line WARN "The look could not be done, so it is not known whether there is a newer version. Yours is $CL_VERSION."
+            cl_line '' "What happened: $VN_WHY."
+            ;;
+        unread)
+            cl_line WARN "The toolbox is there on GitHub, but its version number could not be read, so it is not known whether it is newer. Yours is $CL_VERSION."
+            ;;
+        *)
+            cl_line WARN "Something answered, but not with the toolbox, so nothing was taken from it. Yours is $CL_VERSION."
+            cl_line '' "What happened: $VN_WHY. The reason can be a page of a firewall or of a network that wants a sign-in first, or a fault at GitHub."
+            ;;
+    esac
+    case $VN_KIND in newest | newer | older) ;; *) cl_update_by_hand ;; esac
+    cl_blank
+    cl_line '' 'The toolbox only reads one public file for this. Nothing about this computer is sent.'
+}
+
+cl_job_update() {
+    cl_busy 'Looking on GitHub for a newer version (a few seconds)...'
+    cl_update_probe
+    # the note in the status line says the same as this page
+    if [ "$VN_KIND" = 'newer' ]; then
+        cl_update_targets
+        cl_update_note "$VN_PUBLIC"
+        [ -n "$VN_READY" ] && [ "${#VN_T_FILE[@]}" -eq 0 ] && cl_update_note ''
+    elif [ -n "$VN_PUBLIC" ]; then cl_update_note ''; fi
+    while :; do
+        cl_update_page
+        cl_page_show "$VN_FOOT" "$VN_KEYS"
+        case $CL_KEY in
+            U) [[ $VN_KEYS == *U* ]] || return 0; cl_update_do; return 0 ;;
+            S) [[ $VN_KEYS == *S* ]] || return 0; cl_update_start "$VN_READY" "$VN_READY_V"; return 0 ;;
+            D) [[ $VN_KEYS == *D* ]] || return 0; cl_update_line ;;
+            *) return 0 ;;
+        esac
+    done
 }
 
 # ======================================================================================
@@ -17301,11 +27274,21 @@ cl_job_about() {
 
 cl_menu_setup() {
     cl_menu_add main overview 1 'System overview' 'This computer on one page: what needs attention first, then system, memory, disk, network, time, remote sign-in, people and updates. It only reads and changes nothing.' cl_job_overview
-    cl_menu_add main network 2 'Network' 'The adapters of this computer with address, gateway and DNS servers. Give an adapter a fixed address or an automatic one, set the DNS servers, rename the computer. A change that nobody confirms is taken back by itself.' cl_job_network
-    cl_menu_add main remote 3 'Remote access' 'Getting onto this computer from another one: with a text window (SSH), or with a picture of a desktop (VNC). Each page says what stands in the way, can force it on, and shows whether a connection from outside arrives.'
-    cl_menu_add remote ssh 1 'Remote sign-in (SSH)' 'Answers why nobody can sign in to this computer over SSH: the service, the port, the firewall, your account, and who tried from outside. F repairs what is wrong after showing the list; T tries your password, W waits for a connection, U puts it all back.' cl_job_ssh
+    cl_menu_add main net 2 'Network and firewall' 'Everything between this computer and the others: its address and its name, why it cannot reach another computer, why a name is not found, who can reach a program that runs here, and whether data arrives.'
+    cl_menu_add net network 1 'Network' 'The adapters of this computer with address, gateway and DNS servers. Give an adapter a fixed address or an automatic one, set the DNS servers, rename the computer. A change of an adapter that nobody confirms is taken back by itself.' cl_job_network
+    cl_menu_add net nettest 2 'Connection test' 'Finds out why this computer cannot reach another one: it checks the adapter, the gateway, the DNS servers, names and the internet, and names the most likely cause. It can also test one computer and one port, and it changes nothing.' cl_job_nettest
+    cl_menu_add net names 3 'A name is not found' 'You type the name or the address of a computer, and the page says what the programs here get for it, what each DNS server of this computer says, and why they differ. F switches an old line in the hosts file off and lets this computer forget old answers.' cl_job_names
+    cl_menu_add net ports 4 'Who can reach this program?' 'All programs that wait for connections, their ports and for whom they listen. Pick a port to see what on this computer stands in the way. F opens it in the firewall, C closes it again, K names the program behind "address already in use".' cl_job_ports
+    cl_menu_add net watch 5 'Is the data arriving?' 'Watches one port for a minute and says whether anything arrives, from whom, and whether the firewall blocks it or no program listens for it.' cl_job_watch
+    cl_menu_add main remote 3 'Remote access' 'Getting onto this computer from another one: with a text window (SSH), or with a picture of a desktop (VNC). Each of these two pages says what stands in the way, can force it on, and shows whether a connection from outside arrives. The third puts the address on the sign-in screen.'
+    cl_menu_add remote ssh 1 'Remote sign-in (SSH)' 'Answers why nobody can sign in to this computer over SSH: the service, the port, the firewall, your account, and who tried from outside. F repairs what is wrong after showing the list; T tries your password, W waits for a connection, U puts back what can be put back.' cl_job_ssh
     cl_menu_add remote vnc 2 'Remote desktop (VNC)' 'Checks everything a VNC connection to this computer needs: a desktop, a VNC server, its own password, the port, the firewall, your account. F sets all of it up after showing the list; other keys start or stop your VNC server, set its password, or watch whether a connection arrives.' cl_job_vnc
-    cl_menu_add main nettest 4 'Connection test' 'Finds out why this computer cannot reach another one: it checks the adapter, the gateway, the DNS servers, names and the internet, and names the most likely cause. It can also test one computer and one port, and it changes nothing.' cl_job_nettest
+    cl_menu_add remote screen 3 'Address on the sign-in screen' 'Shows the address of this computer, how to connect and a line of your own on the screen before anybody signs in, and tidies the text after signing in.' cl_job_screen
+    cl_menu_add main serv 4 'Services and logs' 'The programs that run in the background on this computer: which one does not run and why, what happened lately, the way to a SIEM or log collector, and a last check before a demo.'
+    cl_menu_add serv services 1 'Services' 'Which services are switched on but do not run, and why. F makes one of them run and watches whether it stays up, R restarts one, U brings the state from before back.' cl_job_services
+    cl_menu_add serv events 2 'What happened on this VM' 'Sign-ins, refused sign-ins, commands run as administrator, stopped services, new accounts and more, in plain lines, newest first. W shows live what comes in; H says where a SIEM finds it.' cl_job_events
+    cl_menu_add serv siem 3 'Send the logs to a SIEM' 'Sends the system log of this computer to a SIEM or log collector (a computer that keeps and watches the logs of many others). F sets it up, T sends a test line with a code to look for, U ends the sending.' cl_job_siem
+    cl_menu_add serv lastcheck 4 'Last check before the demo' 'What this computer will do by itself next, for example install updates, what is not running, and the short checks of the other pages, on one page. It changes nothing.' cl_job_lastcheck
     cl_menu_add main users 5 'Users and passwords' 'The accounts of the people on this computer: who is an administrator, who has a password, who signed in last. Add or remove a person, set a password, give or take administrator rights, lock an account.' cl_job_users
     cl_menu_add main disk 6 'Disk space' 'How full the disks are and which folders take the space. If the disk of the VM was made larger in the lab platform but Linux still shows the old size, one key grows the file system into the new space.' cl_job_disk
     cl_menu_add main time 7 'Time and time zone' 'The time, the time zone and whether a time server keeps the clock right. Sets the time zone, switches synchronising on, or makes this computer ask your own time server, for example the domain controller of a closed lab.' cl_job_time
@@ -17313,12 +27296,13 @@ cl_menu_setup() {
     cl_menu_add main windows 9 'Windows domain, shared folder' 'Two things for a lab with Windows servers: make this computer a member of a Windows domain (Active Directory), and connect a folder that a Windows server shares.'
     cl_menu_add windows domain 1 'Windows domain' 'Is this computer a member of a Windows domain (Active Directory), and what does a join need? Join or leave, choose who of the domain may sign in here, look up a domain account.' cl_job_domain
     cl_menu_add windows share 2 'Windows shared folder' 'Connects a folder that a Windows server shares (\\server\share, like the S: drive of the lab) so that it shows up as a folder on this computer, and disconnects it again. The password is asked each time and never stored, so a connection lasts until the next restart.' cl_job_share
-    cl_menu_add main toolbox 0 'Toolbox' 'Put a change back, install the short command "cyberlab", read the log.'
+    cl_menu_add main toolbox 0 'Toolbox' 'Put a change back, install the short command "cyberlab", read the log, make a support bundle, look for a newer version.'
     cl_menu_add toolbox putback 1 'Put it back' 'Before the toolbox changes a settings file it keeps a copy. Here you see what was changed and can put one of those changes back.' cl_job_putback
     cl_menu_add toolbox command 2 'The cyberlab command' 'Installs the toolbox as the command "cyberlab", so that it starts from anywhere with: sudo cyberlab' cl_job_command
     cl_menu_add toolbox log 3 'What the toolbox did (the log)' 'The last lines of the log: every change the toolbox made on this computer, with date and time.' cl_job_log
     cl_menu_add toolbox about 4 'About' 'Version, where the log and the saved copies are, other ways to start the toolbox.' cl_job_about
-    cl_menu_add toolbox bundle 5 'Support bundle' 'Collects the state of this computer (system, network, services, the last errors) into one file that you can send to a colleague or to support. No passwords and no keys go into it; the page says exactly what does.' cl_job_bundle
+    cl_menu_add toolbox bundle 5 'Support bundle' 'Collects the state of this computer (system, network, services, the last errors) into one file that you can send to a colleague or to support. It leaves out passwords and keys as far as it can recognise them; the page says exactly what goes in.' cl_job_bundle
+    cl_menu_add toolbox update 6 'Look for a newer version' 'Looks on GitHub whether there is a newer version of the toolbox, and updates your copy if you want. It asks first, and Toolbox > Put it back brings the old version back. In a closed lab without internet it says how to get the file another way.' cl_job_update
 }
 
 # ======================================================================================
@@ -17335,6 +27319,8 @@ $CL_NAME v$CL_VERSION ($CL_DATE)
   sudo bash cyberlab-toolbox.sh --list     the jobs and their short names
   sudo bash cyberlab-toolbox.sh --run JOB  one job only, then end (JOB: a short name from --list)
   bash cyberlab-toolbox.sh --version       the version
+
+  --no-update-check                        added to a start of the menu: do not look for a newer version
 USAGE
 }
 
@@ -17361,6 +27347,8 @@ cl_need_root() {
 cl_main() {
     local run='' answers='' arg list=0 putback=''
     local -a args=("$@")
+    cl_letters
+    VN_ARGS=("$@")
     # Where the toolbox was started from. Read from a pipe (the letter s in $-) there is no file: BASH_SOURCE then
     # names bash itself, and that must never be taken for the toolbox.
     case $- in
@@ -17380,6 +27368,7 @@ cl_main() {
             --run) run=${1:-}; [ $# -gt 0 ] && shift ;;
             --answers) answers=${1:-}; [ $# -gt 0 ] && shift; CL_TESTMODE=1 ;;
             --dry-run) CL_DRYRUN=1 ;;
+            --no-update-check) VN_OFF=1 ;;
             --put-back) putback=${1:-}; [ $# -gt 0 ] && shift ;;
             *) printf 'Unknown option: %s\n\n' "$arg" >&2; cl_usage >&2; exit 2 ;;
         esac
@@ -17443,6 +27432,8 @@ cl_main() {
         fi
         cl_leave 0
     fi
+    # the menu, for a person: one look in the background whether there is a newer version
+    if [ "$CL_TESTMODE" != 1 ] && [ "$CL_DRYRUN" != 1 ] && [ "$VN_OFF" != 1 ]; then cl_update_look; fi
     cl_status_update
     cl_guard_pending
     if [ "$CL_TESTED" != 1 ] && [ "$CL_TESTMODE" != 1 ]; then
@@ -17451,7 +27442,7 @@ cl_main() {
         if [ "$CL_TRIED" = 1 ]; then
             cl_note INFO 'Tested on Ubuntu Server, tried on Kali' "This version of the toolbox was tested in full on Ubuntu Server 24.04. This computer runs $CL_PRETTY." "$CL_TRIED_TEXT" 'Read each question before you say yes.'
         else
-            cl_note INFO 'Not the tested system' "This version of the toolbox was tested on Ubuntu Server 24.04 only. This computer runs $CL_PRETTY." "$sysnote"
+            cl_note INFO 'Not the tested system' "This version of the toolbox was tested on Ubuntu Server 24.04 and tried on Kali 2026.3. This computer runs $CL_PRETTY." "$sysnote"
         fi
     fi
     while :; do

@@ -5,7 +5,7 @@ How to use every part of the toolbox, one menu item at a time. The short version
 - [Start it](#start-it)
 - [Find your way around](#find-your-way-around)
 - [I want to...](#i-want-to)
-- The menu: [System overview](#system-overview) | [Network](#network) | [Remote access](#remote-access) | [Connection test](#connection-test) | [Users and passwords](#users-and-passwords) | [Disk space](#disk-space) | [Time and time zone](#time-and-time-zone) | [Updates and software](#updates-and-software) | [Windows domain, shared folder](#windows-domain-shared-folder) | [Toolbox](#toolbox)
+- The menu: [System overview](#system-overview) | [Network and firewall](#network-and-firewall) | [Remote access](#remote-access) | [Services and logs](#services-and-logs) | [Users and passwords](#users-and-passwords) | [Disk space](#disk-space) | [Time and time zone](#time-and-time-zone) | [Updates and software](#updates-and-software) | [Windows domain, shared folder](#windows-domain-shared-folder) | [Toolbox](#toolbox)
 - [Changing your mind: put things back](#changing-your-mind-put-things-back)
 - [Start one job without the menu](#start-one-job-without-the-menu)
 - [Where it was tested](#where-it-was-tested)
@@ -49,15 +49,15 @@ The left side is the menu. The box on the right says what the highlighted item d
 The number in front of an item opens it straight away. This is the main menu:
 
 - **1** System overview
-- **2** Network
-- **3** Remote access, a small menu: **1** Remote sign-in (SSH), **2** Remote desktop (VNC)
-- **4** Connection test
+- **2** Network and firewall, a small menu: **1** Network, **2** Connection test, **3** A name is not found, **4** Who can reach this program?, **5** Is the data arriving?
+- **3** Remote access, a small menu: **1** Remote sign-in (SSH), **2** Remote desktop (VNC), **3** Address on the sign-in screen
+- **4** Services and logs, a small menu: **1** Services, **2** What happened on this VM, **3** Send the logs to a SIEM, **4** Last check before the demo
 - **5** Users and passwords
 - **6** Disk space
 - **7** Time and time zone
 - **8** Updates and software
 - **9** Windows domain, shared folder, a small menu: **1** Windows domain, **2** Windows shared folder
-- **0** Toolbox, a small menu: **1** Put it back, **2** The cyberlab command, **3** What the toolbox did (the log), **4** About, **5** Support bundle
+- **0** Toolbox, a small menu: **1** Put it back, **2** The cyberlab command, **3** What the toolbox did (the log), **4** About, **5** Support bundle, **6** Look for a newer version
 
 | Key | What it does |
 | --- | --- |
@@ -98,8 +98,17 @@ Pages use the same marks everywhere:
 | rename the VM | [Network](#network) |
 | reach the VM with SSH, or find out why that fails | [Remote sign-in (SSH)](#remote-sign-in-ssh) |
 | get a desktop of the VM on my PC | [Remote desktop (VNC)](#remote-desktop-vnc) |
+| see the address of the VM on its screen, without signing in | [Address on the sign-in screen](#address-on-the-sign-in-screen) |
 | find out why the VM cannot reach another computer | [Connection test](#connection-test) |
 | see whether a port on another computer is open | [Connection test](#connection-test) |
+| find out why a name is not found, or leads to the wrong address | [A name is not found](#a-name-is-not-found) |
+| find out why nobody can open a program or web page on this VM, or open its port | [Who can reach this program?](#who-can-reach-this-program) |
+| find out what already uses a port ("address already in use") | [Who can reach this program?](#who-can-reach-this-program) |
+| find out why logs or other data do not arrive | [Is the data arriving?](#is-the-data-arriving) |
+| find out why a service does not run, and start it | [Services](#services) |
+| see who signed in, and what was changed on the VM | [What happened on this VM](#what-happened-on-this-vm) |
+| send the logs of the VM to a SIEM | [Send the logs to a SIEM](#send-the-logs-to-a-siem) |
+| be sure that nothing gets in the way of a demo | [Last check before the demo](#last-check-before-the-demo) |
 | add an account for a colleague, or set a new password | [Users and passwords](#users-and-passwords) |
 | find out what fills the disk | [Disk space](#disk-space) |
 | use the space after making the disk bigger | [Disk space](#disk-space) |
@@ -110,6 +119,7 @@ Pages use the same marks everywhere:
 | undo a change | [Toolbox > Put it back](#put-it-back) |
 | start the toolbox with a short command | [Toolbox > The cyberlab command](#the-cyberlab-command) |
 | send somebody what they need to help me | [Toolbox > Support bundle](#support-bundle) |
+| get the newest version of the toolbox | [Toolbox > Look for a newer version](#look-for-a-newer-version) |
 
 ## System overview
 
@@ -117,9 +127,13 @@ One page about this computer: first what needs attention, then system and versio
 
 ![System overview](images/overview.png)
 
-What needs attention is at the top, the worst first: for example a disk that is almost full, a clock that is not synchronised, a service that failed, or a restart that is waiting. If the page is longer than the window, **Page Down** and **Page Up** scroll it.
+What needs attention is at the top, the worst first: for example a disk that is almost full, a clock that is not synchronised, a service that does not run as it should, or a restart that is waiting. If the page is longer than the window, **Page Down** and **Page Up** scroll it.
 
-## Network
+## Network and firewall
+
+Everything between this VM and the other computers. Choose **2** in the main menu, then the number of the page.
+
+### Network
 
 Shows the name of this computer and every adapter with its address, its gateway (the way out of this network), its DNS servers (they turn names into addresses) and its MAC address. An adapter that the toolbox set up is marked.
 
@@ -131,7 +145,7 @@ Shows the name of this computer and every adapter with its address, its gateway 
   - **Take the toolbox's settings for this adapter away again**: offered only for an adapter that the toolbox set up. The adapter then works the way the system had it before.
 - **H** renames the computer. A name has letters, digits and hyphens, at most 63. The name changes at once.
 
-When you type your own DNS servers, the toolbox also asks for the search domain: the domain that is added to short names, like `lab.local`.
+When you type your own DNS servers, the toolbox also asks for the search domain: the domain that is added to short names, like `lab.local`. A domain that ends in `.local` has to be typed there: without it Ubuntu does not ask the DNS servers for its names.
 
 **A change of an adapter that nobody confirms is taken back by itself.** A wrong address can cut your own connection. So the toolbox first shows what it is going to do and waits for your yes. After the change it asks **"Keep them?"** Without a yes within the time shown, the old settings come back by themselves. The time is 60 seconds, or 120 seconds when you are connected through that adapter.
 
@@ -143,11 +157,97 @@ Are you connected through the adapter you change? Then your connection ends when
 - Rename a VM before you join it to a Windows domain, not after: the domain would keep the old name. A member of a Windows domain can have a name of 15 characters at most.
 - The toolbox sets up adapters only on systems that are set up like Ubuntu Server, where a tool called netplan holds the network settings. On other systems the page still shows everything, and **A** says that it cannot change the network there. On Kali, where a program called NetworkManager runs the network, **A** names that program's own menu: `sudo nmtui`.
 
+### Connection test
+
+Answers "why can this computer not reach X?" It runs five checks in order (adapters, gateway, DNS servers, names, internet) and names the most likely cause. In a closed lab network, "no internet" is shown as normal, not as an error.
+
+![Connection test](images/connection-test.png)
+
+- **T** tests one computer. Type its name or address and, if you like, one port: 22 for SSH, 3389 for Remote Desktop, 445 for shared folders, and so on. You get: is the name found, which way leads there, does it answer a ping, and is the port open, refused or silent.
+- **R** runs the five checks again.
+
+The page only reads. To see whether the internet is reachable, it asks the public address `1.1.1.1` and the name `connectivity-check.ubuntu.com`.
+
+### A name is not found
+
+Answers "why does this computer not find `dc01.lab.local`, or why does it get the wrong address?" The page opens with the name of this computer itself. **N** asks for the name or the address you are looking for.
+
+The first line names the reason and, where there is one, the repair. Below it stands who says what: what the programs on this computer really get, and what each of its DNS servers says when it is asked by itself. (A DNS server turns names into addresses.)
+
+- **N** looks for another name or address. A short name like `dc01` works too: the DNS servers are then asked for the full name.
+- **F** repairs what this page can repair. It is there when an old line in the hosts file (this computer's own list of names) or an old answer is in the way, or when Ubuntu has moved to a DNS server that does not know the name. It asks first, puts a `#` in front of an old line, starts the name service of Ubuntu again and looks the name up once more. On Kali it only changes the hosts file.
+- **R** asks again.
+- **P** asks the public DNS server `1.1.1.1` once, after your yes. It is offered for names that can be known on the internet.
+- **D** installs the small program `dig` when it is missing. Without it the DNS servers cannot be asked one by one.
+- **U** brings the hosts file back as it was before **F**. What somebody changed in that file since then is lost.
+
+Good to know:
+
+- **Names that end in `.local`:** Ubuntu does not ask a DNS server for them unless their domain is typed as search domain. The page names the values: go to [Network](#network), press **A**, type the DNS server again, then the domain, like `lab.local`.
+- **DNS servers that disagree:** Ubuntu stays with one DNS server until that one fails, and Kali takes the first one that answers. So all DNS servers of a computer must know the same names. The page says which one to take out. It never changes DNS servers itself.
+- **The name of this computer:** when no DNS server knows it, the page shows the command that makes the entry. It is run on the domain controller.
+- **F** never offers the lines for `localhost` and for this computer itself. A line that the toolbox's [Windows domain](#windows-domain) page wrote is left to [Put it back](#put-it-back).
+- While the name service starts again, no program on this computer can look up a name. That takes a moment and cannot be put back.
+- On some VMs the program that set them up (cloud-init) writes the hosts file again at every start. The page says so when that is the case here.
+
+### Who can reach this program?
+
+Answers "my program runs, so why can nobody open it?" The page lists every program that waits for connections: its port, TCP or UDP, the program, service or container behind it, and for whom it listens. The first line says how many programs wait for other computers and what the firewall of this computer does with them.
+
+![Who can reach this program?](images/ports.png)
+
+- **P** picks a port from the list, or takes a number you type. The page of that port starts with what stands in the way on this computer: nothing waits there, the program listens only for this computer itself, or the firewall. If a web page answers at the port, you also get the address for a browser.
+- **F** opens the picked port in the firewall. Choose your lab network (suggested) or everybody. The question shows the rule before anything happens.
+- **C** closes a port again that this page opened.
+- **K** helps with the message "address already in use": type the port, and the page names the program that holds it.
+- **U** puts back everything this page changed.
+- **R** reads everything again.
+
+Good to know:
+
+- "Nothing on this computer stands in the way" is not a promise. Whether the network or the lab platform lets a connection through cannot be seen from inside the VM.
+- **Open for the lab network only** lets in senders of that one network, over IPv4. Somebody who comes in through the external address of the lab platform may arrive with another address. If that person cannot get in, open the port for everybody. The rule keeps the network you chose, also when the VM moves to another one.
+- **A program that listens only for this computer itself** is not blocked by the firewall. Its own settings decide that. The page shows an `ssh` line that brings a TCP port to another computer without changing anything here.
+- **Ports of Docker containers** go past this firewall. The page says so and leaves them alone.
+- "Could not be judged" means just that: another firewall program is on, or the program is reached over IPv6 only. The page then does not guess.
+- Closing a port stops new connections. One that is already open runs on until it ends. If the firewall does not take the rule out, the page says so and shows the command that does it by hand.
+- The ports of SSH and VNC are opened and closed on their own pages. The page never switches the firewall on or off. If an older rule refuses or limits the port, **F** names it before it opens the port. The new rule goes above it, or takes its place when the older rule is for exactly this port, this kind (TCP or UDP) and these senders. **C** and **U** bring back a rule that had to give way.
+
+### Is the data arriving?
+
+For the question "the other computer sends its logs to this VM, but nothing shows up". Choose **2** in the main menu, then **5**. First you pick the port: 514 or 6514 (the usual ports for logs), one of the ports on which this computer waits for others, or any other port.
+
+The page then shows which program listens on the port and what this computer's own firewall would do. Press **W** and let the other computer send something. The first line gives the result:
+
+| What you read | What to do |
+| --- | --- |
+| It arrives, and a program listens for it | Nothing on the way. If the data is still missing, look at the log of that program |
+| The firewall of this computer blocks it | **F** lets the sender in |
+| No program listens for it, or only for TCP instead of UDP | Start the program (Services and logs > Services), or change the setting it names |
+| Linux drops it, because there is no way back | Set the gateway in Network and firewall > Network |
+| Nothing came in | Look at the sender, and at the network between the two |
+
+![Is the data arriving?](images/watch.png)
+
+- **W** watches the port for 60 seconds and counts what comes in, by UDP and TCP. Any key stops it.
+- **F** lets senders that were seen through the firewall. It appears only when the firewall program ufw is on and refuses one of them. You type the numbers of the senders, and one question names every address before anything changes. Each sender gets one rule, for this port and this kind (UDP or TCP) only.
+- **P** takes another port.
+- **U** takes the firewall rules of this page for this port away again. A rule that had to give way comes back. A connection that is open already goes on until it ends.
+
+Good to know:
+
+- A minute in which nothing comes in proves nothing: many senders send only when something happens. **W** watches again.
+- The page sees that a program listens. It cannot see whether the program can use the data.
+- It shows addresses, ports and numbers, never the content of the data.
+- It uses the program tcpdump. A security product on the VM may report that; the page says so before the first watch. If tcpdump is missing, **W** offers to install it. It stays installed afterwards.
+- The sender's address of a UDP packet can be faked. Let in only senders you know.
+- The port of a container goes past the firewall ufw, so the page does not blame the firewall there and **F** is not offered. Senders over IPv6, and firewall rules that somebody made without ufw, are named but not judged.
+
 ## Remote access
 
-Two pages for the question "why can nobody get into this VM?" Choose **3** in the main menu, then **1** for SSH (a command line over the network) or **2** for VNC (a desktop over the network). Each page checks everything this computer needs, and **F** repairs it in one go.
+Getting onto this VM from another computer. Choose **3** in the main menu, then **1** for SSH (a command line over the network), **2** for VNC (a desktop over the network) or **3** for the address on the sign-in screen. The first two answer the question "why can nobody get into this VM?": each checks everything this computer needs, and **F** repairs it in one go.
 
-Both pages speak for this computer only. When everything is `[ OK ]` and you still get no connection, the cause is outside: the address, the network, or the settings of the lab platform. **W** shows whether your try arrives here at all.
+They speak for this computer only. When everything is `[ OK ]` and you still get no connection, the cause is outside: the address, the network, or the settings of the lab platform. **W** shows whether your try arrives here at all.
 
 ### Remote sign-in (SSH)
 
@@ -200,18 +300,151 @@ Good to know:
 - If one of the firewall's rules refuses the port, **F** names that rule before it opens the port, and **U** brings the rule back.
 - No VNC server is started without a password or for `root`.
 
-**On CloudShare.** Both pages end with what CloudShare's help says to check in the settings of the VM: "Allow SSH" or "Allow VNC" must be on there. The toolbox cannot see or change those settings.
+**On CloudShare.** The pages SSH and VNC end with what CloudShare's help says to check in the settings of the VM: "Allow SSH" or "Allow VNC" must be on there. The toolbox cannot see or change those settings.
 
-## Connection test
+### Address on the sign-in screen
 
-Answers "why can this computer not reach X?" It runs five checks in order (adapters, gateway, DNS servers, names, internet) and names the most likely cause. In a closed lab network, "no internet" is shown as normal, not as an error.
+Which address does this VM have, and how do I get in? This page puts the answer on the screen of the VM, where everybody can read it before signing in: the name, the address, how to connect with SSH, and one line of your own, for example `Log collector, lab 3`.
 
-![Connection test](images/connection-test.png)
+![Address on the sign-in screen](images/screen.png)
 
-- **T** tests one computer. Type its name or address and, if you like, one port: 22 for SSH, 3389 for Remote Desktop, 445 for shared folders, and so on. You get: is the name found, which way leads there, does it answer a ping, and is the port open, refused or silent.
-- **R** runs the five checks again.
+- **A** shows the address on the sign-in screen, and takes it off again. When the text is out of date, for example because SSH was switched off since, the page says so, and **A** writes it again.
+- **E** writes your own line, at most 70 characters. It also stands at the end of the text after signing in, on the screen of the VM and over SSH. Empty means: no line.
+- **V** shows what the screen looks like, before you change anything or afterwards.
+- **T** takes the help links, the news and the lines about paid support out of the text that Ubuntu shows after signing in. Hints about updates and a needed restart stay. The page lists all parts of that text.
 
-The page only reads. To see whether the internet is reachable, it asks the public address `1.1.1.1` and the name `connectivity-check.ubuntu.com`.
+Good to know:
+
+- Everybody who can see the screen can read the text. So never write a password into your line.
+- A new address appears on the screen by itself, below the old one: the lowest one is right. So does a new name, when you rename the VM under [Network](#network). The line about SSH does not change by itself: open this page after you switched SSH on or off, or changed its port.
+- As long as the VM has no address, `127.0.1.1` or nothing stands in its place.
+- `NAME` in the line about SSH stands for an account of the VM. The line is there only when SSH is on.
+- It is the address in the network of the VM. From outside, the lab platform may use another one.
+- A copy of the VM shows its own name and address, but your line is copied as it is.
+- On a VM with a graphical sign-in screen, like Kali, only the text screens show the address: press `Ctrl+Alt+F2`. **T** is not offered on Kali, because there is nothing to take out.
+
+**Toolbox > Put it back** undoes each of these changes. What stands on the screen already cannot be taken back: it stays there until the screen is cleared.
+
+## Services and logs
+
+What runs in the background on this VM, and what it writes down. Choose **4** in the main menu, then the number of the page.
+
+### Services
+
+A service is a program that runs in the background, for example a web server or an agent. This page shows which services are switched on but do not run, and why. When all is well, it says so in one line.
+
+![Services](images/services.png)
+
+Below the result stand the services that a fresh Ubuntu Server or Kali does not have. That is usually what you or a product installed. For each one you see what it does now and whether it starts with the computer.
+
+- **F** makes one service run. Choose it from the list. One question names every step: take a block away, switch it on, clear the error counter, start it. Then the page watches it for up to 15 seconds and tells you whether it stayed up, ended again (and why), or is still starting. Any key ends the look earlier.
+- **R** restarts one service that runs, or tries one with a fault again. Who is connected to the service loses the connection for a moment.
+- **U** puts back what the last **F** or **R** changed: the service stops again, does not start with the computer any more, or is blocked again, whichever it was before.
+- **A** shows all services, also those of a fresh system.
+
+![The question of F: the steps for this service](images/services-force.png)
+
+Good to know:
+
+- Many reasons come with the repair: a program file that is missing or may not be run, a script with Windows line ends, a missing account, folder or settings file, a port that another service has. Repair that first, then press **F**.
+- "Somebody stopped it" is a warning, not an error: the service did not end by itself.
+- A service that runs may still not do its work. The page only sees that its program runs.
+- **F** never stops or switches off another service and never opens the firewall. [Connection test](#connection-test) shows whether a port can be reached from here.
+- **F** and **R** leave SSH, VNC, the network, DNS, sign-in, the clock, the firewall, AppArmor, the system log, the disks and the parts of Linux itself alone. A fault of theirs is still shown, with the page of the toolbox that deals with it when there is one.
+- The restart of a service that was running cannot be put back, and neither can what a service did while it ran.
+- Kali leaves network services off on purpose. **F** reminds you of that before it switches one on.
+- Some old products bring only an old start script. On systems that do not use such scripts any more, the page names the product and says that it does not start by itself.
+- In a container there are usually no services to manage. The page says so and stops.
+
+### What happened on this VM
+
+What this VM has written into its log, in plain lines, newest first: sign-ins and refused sign-ins, commands that were run as administrator, services that stopped, started, failed or start again and again, new, removed and changed accounts, programs that Linux ended because the memory ran out, and starts and stops of the computer. The page only reads. It changes nothing, and it never clears the log.
+
+![What happened on this VM](images/events.png)
+
+The first line counts what was recorded and names the newest event. "Nothing recorded" means that nothing of these kinds stands in the log. It does not mean that nothing happened.
+
+- **T** chooses the time: the last 15 minutes, today, or the last 7 days.
+- **N** narrows the list. Type the whole name of an account, a service or an address (`10.0.0.1` does not find `10.0.0.12`), or one of the kinds: `sign-in`, `refused`, `admin`, `service`, `account`, `memory`, `computer`. Press **N** again and leave the field empty to see everything.
+- **W** watches for 60 seconds. Press it, do the step of your demo, and see what comes into the log. Any key stops.
+- **H** says where a SIEM finds each kind of event on this VM: the journal or a file, the name of the program, and the words to search for. It also says what this VM does not record, for example which files were opened or what was typed in an administrator shell (`sudo -i`), and which package would record that.
+
+Good to know:
+
+- **A wrong password and a locked password look the same in the log.** So the page also says how the password of that account stands now. Users and passwords unlocks it.
+- **`root` over SSH** is a case of its own: with the usual settings every password of `root` is refused, the right one too. Use your own account and `sudo`.
+- **Passwords stay off the page.** Of a command you see only the name of the program. A name that does not exist on this VM is not shown either ("a name that does not exist here"), because people sometimes type their password there. In the log itself all of that can be read, and a SIEM receives it.
+- **Linux does not write down who stopped a service.** The administrator command of the same moment, for example "anna used systemctl", is the hint.
+- **"The log ends here without a shutdown"** can be a power cut or a reset. A copy of a VM that was saved while it ran looks the same.
+- A copy of a VM brings the log of its template along. Old lines can belong to the template.
+- A job that starts, does its work and ends within a minute is not listed, nor are the small helpers of the system. A service that fails is always listed.
+
+### Send the logs to a SIEM
+
+A SIEM or log collector is a computer that keeps and watches the logs of many others. This page makes the VM send its system log there: who signs in, commands run with `sudo`, new accounts, messages of the services. The first line says whether it sends, where to, and, with TCP, whether the other computer confirms what it gets.
+
+- **F** sets it up. It asks for the address of the SIEM, the port (514 is usual) and TCP or UDP, and then asks once more before anything changes. Later, **F** changes the address.
+- **T** sends one test line with a code, for example `CYBERLAB-7F3A`. Look for that code in the SIEM. **T** also works before anything is set up.
+- **U** ends the sending.
+
+**TCP or UDP?** Take TCP if the SIEM can take it. The other computer then confirms every line, and lines wait on this VM while it is off (at most 100 MB). UDP gives no receipt, and lines are lost for the SIEM while it is off. Both sides must use the same.
+
+The page also lists what the person at the SIEM must enter: the address and the name of this VM, the port, TCP or UDP, and the format (RFC 5424 with time zone).
+
+What the test can tell you:
+
+| The page says | What it means |
+| --- | --- |
+| The other computer confirmed it | The line arrived at the other computer. Whether the SIEM program reads it, only the SIEM shows |
+| Refused | The other computer is on, but nothing listens on that port |
+| No answer | It is off, the address is wrong, or a firewall drops the lines |
+| Not confirmed | The connection stands, but nothing came back. The other computer may have been switched off a moment ago: try again in a minute |
+| Sent, but UDP gives no receipt | Look for the code in the SIEM |
+
+Before you switch it on:
+
+- The lines travel **unencrypted**. A command run with `sudo` stands in them word for word, also a password that was typed in it.
+- If you save the VM as a template, every copy sends to the same address under the same computer name. Press **U** before you save it if you do not want that.
+- What was sent cannot be called back.
+
+**U** ends the sending. Lines that were still waiting are then deleted and not sent; the log of the VM still has them. **Toolbox > Put it back** takes back what you choose there: the setting up (that also ends the sending), a change of the address, or the ending with **U** (then the VM sends again).
+
+On Kali the program that sends the log (rsyslog) is missing at first. **F** offers to install it, which needs the internet. From then on it also writes text logs below `/var/log`. **U** ends the sending but leaves the program installed. Without the internet only **T** works there.
+
+### Last check before the demo
+
+What this computer will do by itself next, what is not running, and a few short checks, on one page. Open it about half an hour before you start. Then there is still time to install updates yourself.
+
+![Last check before the demo](images/last-check.png)
+
+The first line says how many things there are to look at, and the most important one. When nothing is in the way, it says so. Every problem names the page that deals with it, or the command.
+
+- **N** opens [Updates and software](#updates-and-software). **U** there installs all waiting updates after a question that also says how much has to be downloaded. When you come back, everything is read again.
+
+**What this computer does by itself next**
+
+- Ubuntu installs security updates by itself, once a day at a time that changes. The page names that time, about how many updates wait, and whether the installation is overdue or at work right now. The time can move when the clock is set, for example after a pause of the VM.
+- When an installation is at work, let it finish. The toolbox never cuts it off.
+- Services that need it are restarted during such an installation. When the computer is set to restart as a whole afterwards, the page says that too.
+- Kali has no automatic updates, unless somebody set them up.
+- It also names a planned restart, the next update of snap programs, and timed jobs that start in the next two hours. The small ones that every fresh system has are left out.
+- Jobs that a product starts by its own clock cannot be seen from here, and neither can the jobs of `cron`.
+
+**What is not running**
+
+- Services with a fault, with the reason. **F** on the page [Services](#services) can start most of them.
+- Docker containers that are set to run always and do not. When Docker itself does not run, the page says so and does not ask it, because the question could start it.
+
+**The short checks**
+
+- Disk, memory, clock, a restart that is waiting, and who else is signed in.
+- Whether the gateway (the way out of your network) and the name servers (DNS) answer, and in a Windows domain the domain controller.
+
+**Good to know**
+
+- The page itself changes nothing.
+- An installation of updates cannot be put back, and the computer may wait for a restart afterwards. Ubuntu's own job still starts at its time, but should then find nothing to do.
+- `[ ?? ]` means that something could not be read. It does not mean that all is well.
 
 ## Users and passwords
 
@@ -233,7 +466,7 @@ A `?` in the table means that the toolbox could not read that on this computer. 
 
 ## Disk space
 
-How full each file system is, and the disks of this computer. Linux has no drive letters: every file system shows up as a folder. The one on `/` is the main one, what C: is on Windows.
+How full each file system is, and the disks of this computer. Every file system shows up as a folder. The one on `/` is the main one.
 
 ![Disk space](images/disk.png)
 
@@ -265,7 +498,7 @@ How many updates wait, how many of them are security updates, and whether a rest
 
 ![Updates and software](images/updates.png)
 
-- **U** installs all updates. It can take several minutes, and you see the output while it runs. It never moves the system to a new release.
+- **U** installs all updates. The question says how much has to be downloaded. It can take several minutes, and you see the output while it runs. It never moves the system to a new release.
 - **C** reads the list of updates again.
 - **T** installs the usual tools that are missing: curl, wget, git, vim, nano, htop, zip, unzip, jq, dig and nslookup, traceroute, tcpdump, tree, tmux, rsync and a few more. The page lists what is missing first.
 - **R** restarts the computer. Everybody who is connected is cut off, and the VM is back in about a minute.
@@ -286,7 +519,7 @@ Is this computer a member of a Windows domain (Active Directory), and if not, wh
 
 To join the lab's domain:
 
-1. Open **Network**, press **A**, choose your adapter and **Automatic** (or **Fixed address**). Give the domain controller as DNS server and the domain as search domain, for example `10.0.0.10` and `lab.local`.
+1. Open **Network and firewall > Network**, press **A**, choose your adapter and **Automatic** (or **Fixed address**). Give the domain controller as DNS server and the domain as search domain, for example `10.0.0.10` and `lab.local`.
 2. Open **Time and time zone**. The clock must be synchronised. **N** lets you use the domain controller as time server.
 3. Open **Windows domain, shared folder > Windows domain** and press **J**. Type the name of the domain, like `lab.local`. Then type a domain account that may add computers, like `Administrator`, and its password. Missing programs are installed first, after a question that says how big they are.
 4. Read the summary and press **Y**.
@@ -329,6 +562,7 @@ The password is not stored, so a connection lasts until the computer restarts. A
 | What the toolbox did (the log) | The last lines of the log, newest first: every change the toolbox made, with date and time |
 | About | Version, where the log and the saved copies are, other ways to start the toolbox |
 | Support bundle | One file with the state of this computer, to send when you need help |
+| Look for a newer version | Looks on GitHub whether there is a newer version, and updates your copy |
 
 The log is the file `/var/log/cyberlab-toolbox.log`. The saved copies are in `/var/lib/cyberlab-toolbox`.
 
@@ -344,7 +578,7 @@ Not every change is in this list. [Changing your mind](#changing-your-mind-put-t
 
 **I** installs the toolbox on this computer. After that, anybody who may use `sudo` starts it from any folder with `sudo cyberlab`. **R** removes the command again. The log and the saved copies stay.
 
-Do you have a newer `cyberlab-toolbox.sh`? Start that file and press **I** here: it replaces the installed one.
+[Look for a newer version](#look-for-a-newer-version) updates the installed command. Do you have a newer `cyberlab-toolbox.sh` from somewhere else? Start that file and press **I** here: it replaces the installed one.
 
 ### Support bundle
 
@@ -353,22 +587,31 @@ One file with the state of this computer as text (system, network, services, the
 ![Support bundle](images/support-bundle.png)
 
 - **M** makes a bundle.
-- **G** puts a copy into your home folder and shows the line that fetches it to your Windows PC.
+- **G** puts a copy into your home folder that belongs to you.
 - **D** deletes all bundles, the newest one and the copies in your home folder too.
 
-Do you need help with a VM? Press **M**, then **G**, and send the file.
+Do you need help with a VM? Press **M**, then **G**. On the desktop of the VM, attach the file from your home folder to your mail or ticket in the browser. A VM without a desktop: the page also shows the one line that fetches the file from another computer.
 
 The toolbox does not collect passwords, keys, shell histories (the commands people typed) or the content of home folders. The page lists exactly what goes in. If a bundle leaves your company, look through it first: it holds the names of this computer, its accounts and its addresses, and a program may have written a secret into an error message.
 
-The line that **G** shows is an `scp` command for PowerShell on your PC: it copies the file from the VM to the folder you are in. Type it as one line. The dot at its end belongs to it. It signs in to the VM the way SSH does. If it is refused or nothing answers, see [Remote sign-in (SSH)](#remote-sign-in-ssh).
+The bundle is a packed folder. A double click opens it on a Linux desktop, 7-Zip opens it on Windows, and `tar -xf` with the name of the file works in a command window of both.
 
-The bundle is a packed folder. On Windows, 7-Zip opens it, or `tar -xf` and the name of the file in PowerShell.
+### Look for a newer version
+
+When the toolbox starts, it looks on GitHub for a newer version, without making you wait. When there is one, a note stands at the top of the window. This page looks again and updates your copy.
+
+- **U** downloads the new version, checks it, and asks before it replaces anything: the file you started and the installed command `cyberlab`. The question names every file. Then it offers to start the new version at once. **Toolbox > Put it back** brings the old one back.
+- **D** shows the one line that downloads the new version by hand.
+
+In a closed lab without a way to the internet, the page says that GitHub could not be reached. The toolbox works the same without it.
+
+The look reads one public file. Nothing about this computer is sent. Add `--no-update-check` to the start line if the toolbox should not look by itself: `sudo bash cyberlab-toolbox.sh --no-update-check`.
 
 ## Changing your mind: put things back
 
 Before the toolbox changes a settings file it keeps a copy. **Toolbox > Put it back** lists those changes, newest first, and puts the one you choose back. Examples are a network change you kept, a new computer name, the time zone and your own time server.
 
-Some things cannot be put back that way: an installed program or update, a new, removed or locked account, administrator rights of an account, a password, synchronising that was switched on, a disk that was grown, a domain join, a connected shared folder. For most of these the question says so, and names the way back if there is one. For example, **D** removes an account you added, **L** leaves a domain again, and **D** disconnects a shared folder.
+Some things cannot be put back that way: an installed program or update, a new, removed or locked account, administrator rights of an account, a password, synchronising that was switched on, a disk that was grown, a domain join, a connected shared folder, log lines that were sent to a SIEM. For most of these the question says so, and names the way back if there is one. For example, **D** removes an account you added, **L** leaves a domain again, and **D** disconnects a shared folder.
 
 A network change has its own safety net. Without a yes to "Keep them?", the old settings come back by themselves. See [Network](#network).
 
@@ -386,15 +629,15 @@ sudo bash cyberlab-toolbox.sh --run network
 | Menu | Names for `--run` |
 | --- | --- |
 | System overview | `overview` |
-| Network | `network` |
-| Remote access | `ssh`, `vnc` |
-| Connection test | `nettest` |
+| Network and firewall | `network`, `nettest`, `names`, `ports`, `watch` |
+| Remote access | `ssh`, `vnc`, `screen` |
+| Services and logs | `services`, `events`, `siem`, `lastcheck` |
 | Users and passwords | `users` |
 | Disk space | `disk` |
 | Time and time zone | `time` |
 | Updates and software | `updates` |
 | Windows domain, shared folder | `domain`, `share` |
-| Toolbox | `putback`, `command`, `log`, `about`, `bundle` |
+| Toolbox | `putback`, `command`, `log`, `about`, `bundle`, `update` |
 
 | Option | What it does |
 | --- | --- |
@@ -402,6 +645,7 @@ sudo bash cyberlab-toolbox.sh --run network
 | `--ascii` | The coloured screen with border lines made of plain characters like `+` and `-`. For a program in which the lines look wrong |
 | `--list` | Shows the jobs and their short names |
 | `--run NAME` | Opens one job directly, for example `--run network` |
+| `--no-update-check` | Does not look for a newer version at the start |
 | `--version` | Shows the version |
 
 With the installed command it is shorter: `sudo cyberlab --run overview`.
@@ -411,8 +655,7 @@ With the installed command it is shorter: `sudo cyberlab --run overview`.
 **Which Linux.**
 
 - **Ubuntu Server 24.04**: tested in full.
-- **Kali 2026.3**: every page was tried, also what needs a network. Done there for real: a connection test to another computer, connecting and disconnecting a shared folder of a Windows server, reading the list of updates and installing the usual tools, renaming the computer, every job of Users and passwords, the time zone and your own time server, SSH and VNC with **F** and back again, the `cyberlab` command, a support bundle and Put it back. Not tried: installing all waiting updates.
-  - Two things are not right on Kali in version 1.1.0, and the next version repairs both. Joining a Windows domain stops with "A program the join needs could not be installed". And **Updates and software** says "None of them is a security update", although Kali does not mark its security updates.
+- **Kali 2026.3**: every page was tried, also what needs a network. Done there for real: joining a Windows domain, signing in with an account of the domain and leaving it again, connecting and disconnecting a shared folder of a Windows server, a connection test to another computer, reading the list of updates and installing the usual tools, sending the log to another computer, renaming the computer, every job of Users and passwords, growing a file system on a second disk, the time zone and your own time server, SSH and VNC with **F** and back again, the `cyberlab` command, a support bundle and Put it back. Not tried: installing all waiting updates.
 - **Other systems of the Debian family** (other Ubuntu versions, Debian): the same menu, but none of it was tried there. Network settings can only be changed where the system is set up like Ubuntu Server. Read each question before you say yes.
 - **Other Linux families** (Red Hat, Rocky, SUSE and others): the pages that only show things should work. A job that cannot be done there says so and changes nothing.
 
