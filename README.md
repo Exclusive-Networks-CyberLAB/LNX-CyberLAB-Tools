@@ -1,10 +1,10 @@
 # CyberLAB Toolbox for Linux
 
-The everyday set-up jobs for Linux lab VMs in one Bash file, made for engineers who know Windows better than Linux: network address, remote access, accounts, disk space, time, updates, joining the lab's Windows domain, connecting a Windows shared folder. It shows what is going on with the VM in plain words. You steer it with the arrow keys, and it asks before every change. It is the sister of the [CyberLAB Toolbox for Windows](https://github.com/Exclusive-Networks-CyberLAB/WIN-CyberLAB-Tools).
+The everyday set-up jobs for Linux lab VMs in one Bash file: network address, remote access, accounts, disk space, time, updates, joining the lab's Windows domain, connecting a Windows shared folder. It shows what is going on with the VM in plain words. You steer it with the arrow keys, and it asks before every change. It is the sister of the [CyberLAB Toolbox for Windows](https://github.com/Exclusive-Networks-CyberLAB/WIN-CyberLAB-Tools).
 
 ![The main menu of the CyberLAB Toolbox for Linux](docs/images/main-menu.png)
 
-**Version 1.1.0** | Tested on Ubuntu Server 24.04 ([other systems](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)**
+**Version 1.1.0** | Tested on Ubuntu Server 24.04, tried on Kali 2026.3 ([details](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)**
 
 ## Start it
 
@@ -52,5 +52,5 @@ Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyber
 
 - **It asks first.** Nothing is changed without a question, and the question says what will be done. The pages that only show things change nothing.
 - **You can go back.** Before the toolbox changes a settings file it keeps a copy, and **Toolbox > Put it back** undoes the change. A new address that nobody confirms is taken back by itself, so a wrong one does not lock you out.
-- **Where it was tested.** In full on Ubuntu Server 24.04. On Kali 2026.3 every page was tried on a machine without a network, so not what needs one: updates, joining a Windows domain, a shared folder, a connection test to another computer. Other systems of the Debian family (other Ubuntu versions, Debian) get the same menu, but nothing was tried there, and network settings can only be changed where the system is set up like Ubuntu Server. On other Linux families the pages that only show things should work, and a job that cannot be done there says so and changes nothing.
+- **Where it was tested.** In full on Ubuntu Server 24.04. Every page was also tried on Kali 2026.3, including what needs a network: the connection test, a shared folder on a Windows server, the list of updates and the usual tools. One job does not work on Kali in version 1.1.0: joining a Windows domain. The next version repairs that. Other systems of the Debian family (other Ubuntu versions, Debian) get the same menu, but nothing was tried there, and network settings can only be changed where the system is set up like Ubuntu Server. On other Linux families the pages that only show things should work, and a job that cannot be done there says so and changes nothing.
 - **Something went wrong?** The toolbox says what happened in plain words. **Toolbox > Support bundle** collects the state of the VM in one file that you can send. Passwords you type are never written to the log. The toolbox keeps none of them, except the VNC password: that one is kept scrambled in a file of your own account.

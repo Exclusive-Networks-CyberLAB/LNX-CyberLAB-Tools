@@ -411,7 +411,8 @@ With the installed command it is shorter: `sudo cyberlab --run overview`.
 **Which Linux.**
 
 - **Ubuntu Server 24.04**: tested in full.
-- **Kali 2026.3**: every page was tried, on a machine without a network. So what needs a network was not tried there: updates, joining a Windows domain, a shared folder, a connection test to another computer. Done there for real: renaming the computer, every job of Users and passwords, the time zone and your own time server, SSH and VNC with **F** and back again, the `cyberlab` command, a support bundle and Put it back.
+- **Kali 2026.3**: every page was tried, also what needs a network. Done there for real: a connection test to another computer, connecting and disconnecting a shared folder of a Windows server, reading the list of updates and installing the usual tools, renaming the computer, every job of Users and passwords, the time zone and your own time server, SSH and VNC with **F** and back again, the `cyberlab` command, a support bundle and Put it back. Not tried: installing all waiting updates.
+  - Two things are not right on Kali in version 1.1.0, and the next version repairs both. Joining a Windows domain stops with "A program the join needs could not be installed". And **Updates and software** says "None of them is a security update", although Kali does not mark its security updates.
 - **Other systems of the Debian family** (other Ubuntu versions, Debian): the same menu, but none of it was tried there. Network settings can only be changed where the system is set up like Ubuntu Server. Read each question before you say yes.
 - **Other Linux families** (Red Hat, Rocky, SUSE and others): the pages that only show things should work. A job that cannot be done there says so and changes nothing.
 
