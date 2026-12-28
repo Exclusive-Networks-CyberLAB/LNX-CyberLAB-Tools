@@ -54,3 +54,10 @@ Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyber
 - **You can go back.** Before the toolbox changes a settings file it keeps a copy, and **Toolbox > Put it back** undoes the change. A new address that nobody confirms is taken back by itself, so a wrong one does not lock you out.
 - **Where it was tested.** In full on Ubuntu Server 24.04. Every page was also tried on Kali 2026.3 and on Red Hat Enterprise Linux 10.3, including what needs a network: joining a Windows domain, a shared folder on a Windows server, the connection test, the usual tools, sending the log to another computer. For VNC on Red Hat two things come from outside Red Hat, a VNC server and a small desktop: the question says so before anything is installed. Relatives of these systems (Debian, other Ubuntu versions, Rocky Linux 10 and others) get the same menu, but nothing was tried there. On other Linux systems the pages that only show things should work, and a job that cannot be done there says so and changes nothing.
 - **Something went wrong?** The toolbox says what happened in plain words. **Toolbox > Support bundle** collects the state of the VM in one file that you can send. Passwords you type are never written to the log. The toolbox keeps none of them, except the VNC password: that one is kept scrambled in a file of your own account.
+
+## Contact
+
+Questions, bugs or ideas: hayden.loader@nextgen.group
+
+Cheers,  
+Hayden.
