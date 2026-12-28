@@ -8,20 +8,27 @@ The everyday set-up jobs for Linux lab VMs in one Bash file, made for engineers 
 
 ## Start it
 
-Sign in to the VM (SSH or the VM's console) and type these two lines. The first one downloads the toolbox from GitHub into the folder you are in, the second one starts it. `sudo` runs it as administrator and may ask for your password once:
+Sign in to the VM (SSH or the VM's console) and paste this line. It downloads the newest version from GitHub into the folder you are in and starts it. `sudo` runs it as administrator and may ask for your password once. Nothing is installed:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh
-sudo bash cyberlab-toolbox.sh
+curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh && sudo bash cyberlab-toolbox.sh
 ```
 
-No internet on the VM? Download `cyberlab-toolbox.sh` on your Windows PC, copy it to the VM, and start it there with the second line. To copy it, type this in PowerShell, in the folder where the file is. `NAME` is your account on the VM, `ADDRESS` is the VM's address, and the colon at the end belongs to it:
+The file stays in that folder. To start it again, `sudo bash cyberlab-toolbox.sh` is enough.
+
+**Security software blocks this line or reports it?** It can look malicious, because malware also downloads a script and runs it in one go. Then download the toolbox and run it the normal way. This is also the way for a VM without internet:
+
+1. On your PC, open [cyberlab-toolbox.sh](https://github.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/blob/main/cyberlab-toolbox.sh) and click the download button (**Download raw file**).
+2. Copy the file to the VM. In PowerShell, go to the folder with the file (for example `cd $env:USERPROFILE\Downloads`) and type the line below. `NAME` is your account on the VM, `ADDRESS` is the VM's address, and the colon at the end belongs to it. WinSCP does the same with the mouse. If your lab platform has its own way to bring a file into a VM, an upload or a paste, that is fine too.
+3. Sign in to the VM and start it with the second line.
 
 ```powershell
 scp .\cyberlab-toolbox.sh NAME@ADDRESS:
 ```
 
-WinSCP does the same with the mouse. If your lab platform has its own way to bring a file into a VM, an upload or a paste, that is fine too.
+```bash
+sudo bash cyberlab-toolbox.sh
+```
 
 Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyberlab command** and press **I**. After that, `sudo cyberlab` starts it from any folder.
 

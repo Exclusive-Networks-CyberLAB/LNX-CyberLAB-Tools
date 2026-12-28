@@ -15,14 +15,17 @@ How to use every part of the toolbox, one menu item at a time. The short version
 
 The toolbox is one file, `cyberlab-toolbox.sh`. You start it on a Linux lab VM and get a menu, like the CyberLAB Toolbox on Windows. It was tested in full on Ubuntu Server 24.04; [Where it was tested](#where-it-was-tested) says what to expect on other systems. You need an account that may use `sudo`, the Linux way to run a program as administrator.
 
-**With internet on the VM.** Sign in to the VM (SSH or the VM's console) and type these two lines. The first one downloads the file from GitHub into the folder you are in. It prints nothing when it worked. The second one starts the toolbox, and `sudo` may ask for your password once:
+**With internet on the VM.** Sign in to the VM (SSH or the VM's console) and paste this line. It downloads the newest version from GitHub into the folder you are in and starts it. `sudo` may ask for your password once:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh
-sudo bash cyberlab-toolbox.sh
+curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh && sudo bash cyberlab-toolbox.sh
 ```
 
-**Without internet on the VM.** Download `cyberlab-toolbox.sh` on your Windows PC and copy it to the VM. In PowerShell, in the folder where the file is:
+The file stays in that folder. To start it again, `sudo bash cyberlab-toolbox.sh` is enough.
+
+Security software can block or report this line, because malware also downloads a script and runs it in one go. Then use the next way.
+
+**Without internet on the VM, or when the line is blocked.** On your PC, open [cyberlab-toolbox.sh](https://github.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/blob/main/cyberlab-toolbox.sh), click the download button (**Download raw file**) and copy the file to the VM. In PowerShell, in the folder where the file is:
 
 ```powershell
 scp .\cyberlab-toolbox.sh NAME@ADDRESS:
