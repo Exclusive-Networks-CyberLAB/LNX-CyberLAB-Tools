@@ -6,7 +6,7 @@
 #  #        #   #   # #     #  #  #     #   # #   #
 #   ####    #   ####  ##### #   # ##### #   # ####
 #
-#  CyberLAB Toolbox for Linux v1.3.0 (2026-12-29)
+#  CyberLAB Toolbox for Linux v1.4.0 (2026-12-29)
 #  The everyday set-up jobs for Linux lab VMs in one tool.
 #
 #  Start it:   sudo bash cyberlab-toolbox.sh
@@ -38,7 +38,7 @@ set -u
 umask 022
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.3.0'
+CL_VERSION='1.4.0'
 CL_DATE='2026-12-29'
 
 # ======================================================================================
@@ -328,6 +328,8 @@ cl_detect_system() {
     elif [ "$CL_ID" = 'rhel' ] && [[ $CL_VER =~ ^10([.]|$) ]]; then
         CL_TRIED=1; CL_TRIED_NAME='Red Hat'
         CL_TRIED_TEXT='On Red Hat every page was tried too (Red Hat Enterprise Linux 10.3), also joining a Windows domain and a shared folder. VNC is not offered there yet, because Red Hat took its VNC server out of this version. Not tried there: updates from Red Hat itself, because the test computer was not registered.'
+        # (VNC is offered and was tried on one kind of machine only: see cl_vnc_rh)
+        if cl_vnc_rh; then CL_TRIED_TEXT='On Red Hat every page was tried too (Red Hat Enterprise Linux 10.3), also joining a Windows domain, a shared folder, and VNC with a small desktop from EPEL. Not tried there: updates from Red Hat itself, because the test computer was not registered.'; fi
     fi
     return 0
 }
@@ -467,6 +469,15 @@ cl_need_family() {
     done
     CL_OUT="This job is not available on $CL_PRETTY yet. This version of the toolbox makes changes of this kind on $names systems only. Nothing was changed."
     return 1
+}
+
+cl_offered_here() {
+    # 0 on a system where the jobs that change something are offered -> CL_OUT: the sentence for the ones that nobody tested. 1 on every other system
+    local what='Everything is'
+    cl_need_family debian rhel || return 1
+    # (VNC: on Red Hat 10 itself, but not on the systems made from it: see cl_vnc_rh)
+    if [ "$CL_FAMILY" = 'rhel' ] && ! cl_vnc_rh; then what='Everything but VNC is'; fi
+    CL_OUT="$what offered here as well, but none of it was tested on this system: read each question before you say yes."
 }
 
 # ======================================================================================
@@ -986,6 +997,7 @@ cl_at_exit() {
     trap '' HUP INT TERM
     cl_ui_stop
     cl_update_exit
+    cl_vnc_rh_clean
     if [ "${S_ASKPASS:-}" != '' ]; then rm -f -- "$S_ASKPASS" 2>/dev/null; fi
     if [ -n "$CL_ERRFILE" ]; then
         screen=1
@@ -2358,6 +2370,8 @@ cl_undo_restore_files() {
 
 CL_PERSON=''
 
+CL_FUSE_HELPER="${CL_FUSE_HELPER:-/sbin/mount.fuse}"    # (the tests point it at a file of their own)
+
 cl_person() {
     # Who started the toolbox? With sudo that is the person behind it -> CL_PERSON
     local name=${SUDO_USER:-}
@@ -2393,6 +2407,19 @@ cl_unit_masked() {
     local state
     state=$(LC_ALL=C systemctl is-enabled "$1" 2>/dev/null) || true
     case $state in masked | masked-runtime) return 0 ;; esac
+    return 1
+}
+
+cl_unit_excused() {
+    # cl_unit_excused UNIT - a part that fails on every fresh system of a kind and that nothing else needs -> CL_OUT: what to say about it.
+    # 1: not one of those
+    CL_OUT=''
+    # (the desktop part of VMware Tools of Red Hat 10 mounts this with a program of the package fuse, and does not ask for that package:
+    # docs/facts-rhel/desktop.txt)
+    if [ "$CL_FAMILY" = 'rhel' ] && [ "$1" = 'run-vmblock\x2dfuse.mount' ] && [ ! -e "$CL_FUSE_HELPER" ]; then
+        CL_OUT='One helper of VMware Tools does not run, because a small package is missing: the one for dragging files into the window of the VM. Nothing else needs it. If this line bothers you: sudo dnf install fuse and then a restart.'
+        return 0
+    fi
     return 1
 }
 
@@ -2625,6 +2652,9 @@ cl_restart_waits() {
         line=1
         if [ "$when" -gt "$boot" ] && [[ " $list " != *" $name "* ]]; then list+="${list:+ }$name"; fi
     done <<<"$CL_OUT"
+    # (dbus-daemon comes along with a desktop. Red Hat 10 runs its message bus with the other program, so no restart is needed for this one;
+    # dnf needs-restarting asks for one all the same)
+    if [[ " $list " == *' dbus-daemon '* ]] && cl_unit_active dbus-broker.service; then list=" $list "; list=${list/ dbus-daemon / }; list=${list# }; list=${list% }; fi
     CL_OUT=$list
     [ -n "${line:-}" ] || return 2
     [ -n "$list" ]
@@ -2742,8 +2772,8 @@ cl_guard_pending() {
 }
 
 cl_put_back() {
-    # cl_put_back RECORD_DIR - puts a record back: the saved files, then the job's own after-step
-    # (cl_undo_after_<tag>: load the settings again). Marks the record as put back. -> 0 when everything went back;
+    # cl_put_back RECORD_DIR - puts a record back: the job's own first step (cl_undo_before_<tag>, where there is one: it only looks), the saved
+    # files, then the job's own after-step (cl_undo_after_<tag>: load the settings again). Marks the record as put back. -> 0 when everything went back;
     # CL_OUT names what did not.
     local dir=$1 tag rc=0 problem=''
     [ -f "$dir/done" ] || { CL_OUT='this record was never finished'; return 1; }
@@ -2751,6 +2781,7 @@ cl_put_back() {
     : >"$dir/putting-back" 2>/dev/null
     tag=$(head -n 1 "$dir/tag.txt" 2>/dev/null)
     cl_log INFO "putting back: $dir ($(head -n 1 "$dir/what.txt" 2>/dev/null))"
+    if [ -n "$tag" ] && declare -F "cl_undo_before_$tag" >/dev/null; then "cl_undo_before_$tag" "$dir"; fi
     if ! cl_undo_restore_files "$dir"; then rc=1; problem="could not put back $CL_OUT"; fi
     if [ -n "$tag" ] && declare -F "cl_undo_after_$tag" >/dev/null; then
         if ! "cl_undo_after_$tag" "$dir"; then rc=1; problem="${problem:+$problem; }${CL_OUT:-the settings could not be loaded again}"; fi
@@ -4529,6 +4560,7 @@ O_PEOPLE_NAMES=''
 O_FAILED=''
 O_FAILED_NAMES=''
 O_FAILED_ELSE=''
+O_FAILED_FINE=''
 O_SVC_FD=''
 O_RESTART=0
 O_RESTART_WHY=''
@@ -4614,13 +4646,15 @@ cl_overview_updates_begin() {
     # O_UPD: none (no counter on this computer) | unknown (no usable answer in time) | count (O_UPD_ALL, O_UPD_SEC)
     # Red Hat has no such counter: there dnf is asked, by what is on the disk only. How many are security updates would be a second
     # question, one after the other, so it is not asked here (O_UPD_SEC ''). O_UPD: quiet (no answer in time: the page says nothing) |
-    # nosource (this computer has no package source) | count
+    # nosource (this computer has no package source) | nolist (dnf has no list of what there is) | count
     local tool="$O_ROOT/usr/lib/update-notifier/apt-check"
     if [ -n "$O_UPD_FD" ]; then exec {O_UPD_FD}<&-; fi 2>/dev/null
     O_UPD='none'; O_UPD_FD=''; O_UPD_ALL=0; O_UPD_SEC=0; O_UPD_AGE=''
     if cl_updates_has_dnf; then
         O_UPD='quiet'
-        { exec {O_UPD_FD}< <(cl_updates_dnf 2 check-update); } 2>/dev/null || O_UPD_FD=''
+        # (at every start dnf asks the DNS server for the name of this computer. Where nobody knows it, as in many labs, the answer takes one or two
+        # seconds: so it gets four, and the page waits for it not longer than two once everything else is read)
+        { exec {O_UPD_FD}< <(cl_updates_dnf 4 check-update); } 2>/dev/null || O_UPD_FD=''
         return 0
     fi
     [ -f "$tool" ] && [ -x "$tool" ] || return 0
@@ -4644,6 +4678,7 @@ cl_overview_updates_end() {
         elif [ -n "$P_COUNT" ] && { [ "$P_COUNT" -gt 0 ] || [ -z "$P_SKIPPED" ]; }; then
             O_UPD='count'; O_UPD_ALL=$P_COUNT; O_UPD_SEC=''
             if [ "$P_LISTS" = 'have' ] && cl_overview_words "$P_LISTS_AGE"; then O_UPD_AGE=$CL_OUT; fi
+        elif [ "$P_LISTS" = 'none' ] && [ -z "$P_SKIPPED" ]; then O_UPD='nolist'
         fi
         return 0
     fi
@@ -5115,9 +5150,9 @@ cl_overview_services_find() {
 
 cl_overview_read_services() {
     # The services that do not run as they should, the same ones as on the page Services -> O_FAILED ('' when the system cannot say),
-    # O_FAILED_NAMES; O_FAILED_ELSE: other parts of the system that failed
+    # O_FAILED_NAMES; O_FAILED_ELSE: other parts of the system that failed; O_FAILED_FINE: a sentence about one that nobody needs
     local unit out='' n=0 names='' re='^[A-Za-z0-9:_.@\\-]{1,200}[.][a-z]{3,12}$'
-    O_FAILED=''; O_FAILED_NAMES=''; O_FAILED_ELSE=''
+    O_FAILED=''; O_FAILED_NAMES=''; O_FAILED_ELSE=''; O_FAILED_FINE=''
     [ -n "$O_SVC_FD" ] || return 0
     IFS= read -r -d '' -t 6 -u "$O_SVC_FD" out
     exec {O_SVC_FD}<&-
@@ -5125,7 +5160,10 @@ cl_overview_read_services() {
     [[ $out == read$'\n'* ]] || return 0
     while IFS= read -r unit; do
         [[ $unit =~ $re ]] || continue
-        if [[ $unit != *.service ]]; then O_FAILED_ELSE+="${O_FAILED_ELSE:+, }$unit"; continue; fi
+        if [[ $unit != *.service ]]; then
+            if cl_unit_excused "$unit"; then O_FAILED_FINE=$CL_OUT; else O_FAILED_ELSE+="${O_FAILED_ELSE:+, }$unit"; fi
+            continue
+        fi
         n=$((n + 1))
         if [ "$n" -le 5 ]; then names+="${names:+, }${unit%.service}"; fi
     done <<<"${out#*$'\n'}"
@@ -5224,6 +5262,7 @@ cl_overview_attention() {
         if [[ ${O_FAILED_ELSE%%,*} != *'\'* ]]; then text+=" To see why, type: sudo systemctl --no-pager status ${O_FAILED_ELSE%%,*}"; fi
         cl_overview_attn WARN "$text"
     fi
+    [ -z "$O_FAILED_FINE" ] || cl_overview_attn NOTE "$O_FAILED_FINE"
     if [ "$O_UPD" = 'count' ] && [ "$O_UPD_ALL" -gt 0 ]; then
         cl_overview_updates_text
         cl_overview_attn INFO "$CL_OUT."
@@ -5233,7 +5272,7 @@ cl_overview_attention() {
     fi
     if [ "$CL_TESTED" != 1 ] && [ "$CL_TRIED" != 1 ]; then
         text='The pages that only read should work here too. A job that cannot be done here says so and changes nothing.'
-        ! cl_need_family debian rhel || text='Everything is offered here as well, but none of it was tested on this system: read each question before you say yes.'
+        ! cl_offered_here || text=$CL_OUT
         cl_overview_attn NOTE "The toolbox is not tested on this system ($CL_PRETTY); it was tested on Ubuntu Server 24.04 and tried on Kali 2026.3 and Red Hat Enterprise Linux 10.3. $text"
     fi
     return 0
@@ -5398,7 +5437,7 @@ cl_overview_page_net() {
 
 cl_overview_page_rest() {
     # Time, remote sign-in, people, updates.
-    local text n i
+    local text n i nolist='Whether updates wait is not known: this computer has no list of updates yet. C on the page Updates and software reads it.'
     cl_head 'Time'
     cl_overview_clock '%Y-%m-%d %H:%M'
     cl_kv 'Local time' "$CL_OUT"
@@ -5460,13 +5499,15 @@ cl_overview_page_rest() {
             text='No updates are waiting.'
             if [ "$O_UPD_ALL" -gt 0 ]; then cl_overview_updates_text; text="$CL_OUT."; fi
             if [ -n "$O_UPD_AGE" ]; then text+=" Counted from the list of updates this computer fetched $O_UPD_AGE ago."; fi
-            cl_updates_newest "$O_ROOT/var/lib/apt/lists"
-            if [ $? -eq 1 ]; then cl_line INFO 'Whether updates wait is not known: this computer has no list of updates yet. C on the page Updates and software reads it.'
+            # (Ubuntu's counter says "none" also when there is no list at all. dnf says that itself, and keeps its lists somewhere else)
+            cl_updates_has_dnf || cl_updates_newest "$O_ROOT/var/lib/apt/lists"
+            if [ $? -eq 1 ]; then cl_line INFO "$nolist"
             elif [ "$O_UPD_ALL" -gt 0 ]; then cl_line INFO "$text"; else cl_line OK "$text"; fi
             ;;
         unknown) cl_line '??' 'The waiting updates could not be counted this time (the counter gave no usable answer within two seconds).' ;;
         quiet) ;;
         nosource) cl_line INFO 'This computer has no package source yet, so it gets no updates. Updates and software says what to do.' ;;
+        nolist) cl_line INFO "$nolist" ;;
         *)
             if [ "$CL_FAMILY" = 'rhel' ]; then cl_line INFO 'Waiting updates are not counted here: of the Red Hat systems the toolbox counts them only on version 10.'
             else cl_line INFO 'Waiting updates are not counted here: the quick counter that Ubuntu brings along (apt-check) is not on this computer.'; fi
@@ -8091,9 +8132,9 @@ cl_ports_own_page() {
     [ -z "${CL_L_BOX[$1]}" ] || return 1
     case ${CL_L_UNIT[$1]} in ssh.service | sshd.service | ssh@*.service | sshd@*.service) CL_OUT='Remote access > Remote sign-in (SSH)'; return 0 ;; esac
     if [ "${CL_L_PROG[$1]}" = 'sshd' ] && [ -z "${CL_L_BY[$1]}" ]; then CL_OUT='Remote access > Remote sign-in (SSH)'; return 0; fi
-    # (what somebody starts on a VNC desktop runs on in the service of that desktop: then the program has another name. On Red Hat the
-    # page for VNC sets nothing up and opens nothing, so there such a port is opened here)
-    if [ "$CL_FAMILY" != 'rhel' ] && [[ ${CL_L_PROG[$1],,} == *vnc* || ( -z ${CL_L_PROG[$1]} && ${CL_L_UNIT[$1],,} == *vnc* ) ]]; then CL_OUT='Remote access > Remote desktop (VNC)'; return 0; fi
+    # (what somebody starts on a VNC desktop runs on in the service of that desktop: then the program has another name. On the systems
+    # made from Red Hat the page for VNC sets nothing up and opens nothing - see cl_vnc_rh -, so there such a port is opened here)
+    if { [ "$CL_FAMILY" != 'rhel' ] || cl_vnc_rh; } && [[ ${CL_L_PROG[$1],,} == *vnc* || ( -z ${CL_L_PROG[$1]} && ${CL_L_UNIT[$1],,} == *vnc* ) ]]; then CL_OUT='Remote access > Remote desktop (VNC)'; return 0; fi
     return 1
 }
 
@@ -8178,7 +8219,7 @@ cl_ports_first_line() {
         [ -z "${known[$key]:-}" ] || continue
         known[$key]=1; ports=$((ports + 1))
         [ "$PT_FW" = 'on' ] || continue
-        if cl_ports_published "$i" || cl_ports_docker_own "$i"; then boxes=1; continue; fi
+        if cl_ports_published "$i" || cl_ports_docker_own "$i"; then boxes=$((boxes + 1)); continue; fi
         if [ "${CL_L_V6[i]}" = 1 ]; then six=1; continue; fi
         [ "$looked" -lt "$PT_MAX" ] || continue
         cl_fw_read "${CL_L_PORT[i]}" "${CL_L_PROTO[i]}" any || continue
@@ -8218,7 +8259,11 @@ cl_ports_first_line() {
             ;;
     esac
     cl_line INFO "$text"
-    [ "$boxes" = 0 ] || cl_line INFO 'The ports of containers go past this firewall, so they are not counted there.'
+    case $boxes in
+        0) ;;
+        1) cl_line INFO 'The port of a container goes past this firewall, so it is not counted there.' ;;
+        *) cl_line INFO "$boxes ports of containers go past this firewall, so they are not counted there." ;;
+    esac
     [ "$six" = 0 ] || cl_line '??' 'The toolbox reads the rules of the firewall for IPv4 only. It does not judge the ports that are reached over IPv6 only.'
     return 0
 }
@@ -13190,6 +13235,10 @@ cl_job_ssh() {
 # on", start or stop the person's own server, its password, wait for a connection, and
 # put back what this page changed.
 #
+# Three ways of starting ("kinds"): tiger = TigerVNC as Debian, Ubuntu and Kali have it (the program tigervncserver), tight = TightVNC
+# (tightvncserver), unit = TigerVNC from the TigerVNC project on Red Hat Enterprise Linux 10, run by its own service vncserver@:N.service.
+# What Red Hat has in other places was measured on a real RHEL 10.3: docs/facts-rhel/vnc-trial.txt.
+#
 # Never done here: a VNC server without a password, a server for root, switching the
 # firewall off, TightVNC's extra X11 port left open for other computers when the toolbox
 # starts the server, a password shown or logged. The VNC password is kept in one place only: the person's own file.
@@ -13208,6 +13257,30 @@ V_PKG_SERVER='tigervnc-standalone-server tigervnc-common tigervnc-tools'
 V_PKG_DESKTOP='xfce4 xfce4-terminal dbus-x11'
 V_MARK='# Written by the CyberLAB toolbox (Remote desktop (VNC)).'
 
+# the first line of TigerVNC's list of displays (/etc/tigervnc/vncserver.users), when there is no such file and the toolbox makes it
+V_LIST_HEAD='# TigerVNC User assignment: <display>=<username>'
+
+# Red Hat with GNOME: the lines of the toolbox in TigerVNC's own sign-in file /etc/pam.d/tigervnc, and the two files they name (cl_vnc_gate_read)
+V_GATE_MARK='# CyberLAB toolbox, Remote desktop (VNC): with cyberlab-login.conf and cyberlab-desktop.conf GNOME lets the same person in at the screen'
+V_GATE_1='session    optional     pam_env.so conffile=/etc/tigervnc/cyberlab-login.conf readenv=0'
+V_GATE_2='session    optional     pam_env.so conffile=/etc/tigervnc/cyberlab-desktop.conf readenv=0'
+
+# Red Hat 10 has no VNC server and no small desktop of its own. The server comes from the TigerVNC project: these four files and no others,
+# each one compared with the sum (sha256) of the file that was tried on a real Red Hat 10.3 (package, place, sum). The desktop comes from
+# EPEL, the extra packages of the Fedora project for Red Hat; the rest from Red Hat itself.
+V_RH_FROM='https://downloads.sourceforge.net/project/tigervnc/stable/1.16.2/el10/RPMS'
+V_RH_FILES=(
+    'tigervnc-license noarch/tigervnc-license-1.16.2-1.el10.noarch.rpm 918dd5e6928797a51d28ff958c6b34f2d60e80dcb7e50b279e6d94a93be575a6'
+    'tigervnc-selinux noarch/tigervnc-selinux-1.16.2-1.el10.noarch.rpm 913d4b75dc8175cc0db7ee979d80851d2a48da902c3f0c25d9eb62b798bcc479'
+    'tigervnc-server-minimal x86_64/tigervnc-server-minimal-1.16.2-1.el10.x86_64.rpm b512ff471f552b60885c98a7356da53b7e0a501912f21b28607cf17624cb60e5'
+    'tigervnc-server x86_64/tigervnc-server-1.16.2-1.el10.x86_64.rpm 1ba3cb3aab1c24695c3310a6db7720a402c79f060f4f0008f9453adfe1211b16'
+)
+V_RH_EPEL='https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm'
+V_RH_OWN='xterm firefox nautilus libglvnd-gles'
+V_RH_SIZE='up to 180 packages, about 225 MB to download, about 730 MB on the disk (measured on a Red Hat 10.3 without a desktop; Firefox is more than half of the download)'
+V_LIST_BACK='In the list of TigerVNC (/etc/tigervnc/vncserver.users) only the line that the toolbox wrote is taken out; every other line stays.'
+
+V_ARCH=''
 V_AS=''
 V_UID=''
 V_GROUP=''
@@ -13217,9 +13290,31 @@ V_LANG='C.UTF-8'
 V_ROOTSELF=0
 V_PW='unknown'
 V_PW_OPEN=0
+V_CONFDIR=''
+V_CONF=''
+V_CF_DO=0
+V_CF_NEW=''
+V_CF_SAY=''
+V_CF_SYS=''
+V_CF_SIZE=$V_GEOMETRY
+V_CF_PORT=''
+V_CF_ADD=''
+V_CF_PW=''
+declare -A V_K=()
+V_K_NAME=''
+V_K_VALUE=''
 V_PWFILE=''
 V_DESK=''
 V_DESK_XFCE=0
+V_DESK_ICE=0
+V_DESK_FIRST=''
+V_GNOME=0
+V_SM_GNOME=0                                       # 1: Ubuntu, Debian, Kali: the desktop that a VNC server starts there is GNOME
+V_GATE=''
+V_GATE_NEW=''
+V_VNC_X11=0                                        # 1: a VNC session of the person runs that keeps them out of GNOME's sign-in screen
+V_5901_OF=''                                       # Red Hat: the other person whose VNC server has port 5901 (it need not run at the moment)
+V_GONE=''                                          # trial run of U: the records that it has gone through already
 V_DM=''
 V_GREETER=0
 V_AT_SCREEN=''
@@ -13228,6 +13323,7 @@ V_HAVE_TIGER=0
 V_HAVE_TIGHT=0
 V_VER_TIGER=''
 V_VER_TIGHT=''
+V_FROM=''
 V_OTHERS=''
 V_XRDP=0
 V_KIND=''
@@ -13251,7 +13347,10 @@ V_MY_START=''
 V_MY_KIND=''
 V_MY_X11=''
 V_NEW_DISP=''
+V_NEW_X1=0                                         # 1: display :1 is taken by something that is no VNC server (the desktop at the screen of the VM)
 V_NEW_WHY=''
+V_NEW_OWN=0
+V_USERS=()
 V_PORT=5901
 V_RFB=''
 V_RFB_VER=''
@@ -13270,13 +13369,24 @@ V_FW_OPEN=1
 V_FW_NOTE=''
 V_FW_DENY=0
 V_FW_RULE=''
+V_FW_ZONES=''
 V_PROBLEMS=()
 V_FIXES=()
+V_HAND=0
 V_UNREAD=0
 V_WHY=''
 V_B_FILES=()
+V_LIST_NOW=''                                      # put back: what stood in TigerVNC's list before the files of the record went back
+V_B_LIST=0                                         # 1: the person's name goes into TigerVNC's list for the start with the computer
 V_B_OWN=()
 V_B_UNIT=''
+V_I_FILES=()
+V_I_NAMES=()
+V_I_EPEL=0
+V_I_DESK=0
+V_I_XINIT=0
+V_I_SIZE=''
+V_I_DIR=''
 V_SECRET=''
 V_EV=''
 V_EV_ADDR=''
@@ -13347,6 +13457,21 @@ printf "ok|%s|%s|%s" "$hello" "${types% }" "${sub% }"'
 
 # ---- small helpers --------------------------------------------------------------------------
 
+cl_vnc_rh() {
+    # 0 on Red Hat Enterprise Linux 10 itself, on a 64-bit Intel or AMD machine: there F, S, P, W and U work with the kind "unit". The systems
+    # made from Red Hat (Rocky, AlmaLinux ...) and other machines (ARM) were not tried: they get cl_vnc_none
+    local CL_OUT='' CL_RC=0
+    [ "$CL_FAMILY" = 'rhel' ] && [ "$CL_ID" = 'rhel' ] && [[ $CL_VER =~ ^10([.]|$) ]] || return 1
+    if [ -z "$V_ARCH" ]; then cl_read uname -m; V_ARCH=${CL_OUT:-unread}; fi
+    [ "$V_ARCH" = 'x86_64' ]
+}
+
+cl_vnc_here() {
+    # 0 when the keys that change something can work on this system, else 1 with the sentence in CL_OUT
+    if cl_vnc_rh; then CL_OUT=''; return 0; fi
+    cl_need_family debian
+}
+
 cl_vnc_fix() {
     # cl_vnc_fix NAME - 0 when that step is on the list of what F would do
     [[ " ${V_FIXES[*]:-} " == *" $1 "* ]]
@@ -13354,11 +13479,11 @@ cl_vnc_fix() {
 
 cl_vnc_kind_name() {
     # cl_vnc_kind_name KIND -> CL_OUT, the name people know
-    case $1 in tiger) CL_OUT='TigerVNC' ;; tight) CL_OUT='TightVNC' ;; *) CL_OUT='VNC' ;; esac
+    case $1 in tiger | unit) CL_OUT='TigerVNC' ;; tight) CL_OUT='TightVNC' ;; *) CL_OUT='VNC' ;; esac
 }
 
 cl_vnc_wrapper() {
-    # cl_vnc_wrapper KIND -> CL_OUT, the program's own start command (never the "vncserver" alternative)
+    # cl_vnc_wrapper KIND -> CL_OUT, the program's own start command (never the "vncserver" alternative). 1: it has none (unit: a service)
     case $1 in tiger) CL_OUT='tigervncserver' ;; tight) CL_OUT='tightvncserver' ;; *) CL_OUT=''; return 1 ;; esac
 }
 
@@ -13385,17 +13510,21 @@ cl_vnc_inside() {
 }
 
 cl_vnc_person_env() {
-    # cl_vnc_person_env NAME -> V_AS, V_UID, V_GROUP, V_HOME, V_SHELL, V_LANG, V_PWFILE. 1 when the account is not
-    # known. The VNC server and its files belong to this account, never to root.
+    # cl_vnc_person_env NAME -> V_AS, V_UID, V_GROUP, V_HOME, V_SHELL, V_LANG, V_CONFDIR (the folder with the settings of the VNC
+    # server), V_CONF (that file, on Red Hat), V_PWFILE. 1 when the account is not known. The VNC server and its files belong to this account, never to root.
     local entry key value
-    V_AS=$1; V_UID=''; V_GROUP=''; V_HOME=''; V_SHELL='/bin/sh'; V_LANG='C.UTF-8'; V_PWFILE=''
+    V_AS=$1; V_UID=''; V_GROUP=''; V_HOME=''; V_SHELL='/bin/sh'; V_LANG='C.UTF-8'; V_CONFDIR=''; V_CONF=''; V_PWFILE=''
     cl_read getent passwd "$1" || return 1
     entry=${CL_OUT%%$'\n'*}
     IFS=: read -r _ _ V_UID V_GROUP _ V_HOME V_SHELL <<<"$entry"
     [[ $V_UID =~ ^[0-9]+$ && $V_GROUP =~ ^[0-9]+$ ]] || { V_UID=''; V_GROUP=''; V_HOME=''; return 1; }
     [ -n "$V_SHELL" ] || V_SHELL='/bin/sh'
     [ -d "$V_HOME" ] || { V_HOME=''; return 1; }
-    V_PWFILE="$V_HOME/.vnc/passwd"
+    V_CONFDIR="$V_HOME/.vnc"
+    # TigerVNC 1.16 (Red Hat) has a folder of its own for the password and the settings; it takes .vnc for both only when that one is
+    # missing and .vnc is there. So both files always go into the same folder
+    if cl_vnc_rh && { [ -e "$V_HOME/.config/tigervnc" ] || [ ! -e "$V_HOME/.vnc" ]; }; then V_CONFDIR="$V_HOME/.config/tigervnc"; fi
+    V_PWFILE="$V_CONFDIR/passwd"; V_CONF="$V_CONFDIR/config"
     # the language of the desktop: the one this computer is set to
     if [ -r "$V_ROOT/etc/default/locale" ]; then
         while IFS='=' read -r key value; do
@@ -13580,18 +13709,36 @@ cl_vnc_read_person() {
         mode=$(stat -c '%a' -- "$V_PWFILE" 2>/dev/null) || mode=''
         case $mode in '' | ?00) ;; *) V_PW_OPEN=1 ;; esac
     elif [ -e "$V_PWFILE" ]; then V_PW='none'
-    elif [ ! -e "$V_HOME/.vnc" ] || [ -x "$V_HOME/.vnc" ]; then V_PW='none'
+    elif [ ! -e "$V_CONFDIR" ] || [ -x "$V_CONFDIR" ]; then V_PW='none'
     fi
     return 0
 }
 
+cl_vnc_own_session() {
+    # Ubuntu, Debian, Kali: 0 when a line in one of TigerVNC's settings files names the desktop that its server starts
+    local file line re='^[[:space:]]*\$(session|vncStartup)[[:space:]]*='
+    for file in "$V_ROOT/etc/tigervnc/vncserver-config-defaults" "$V_HOME/.vnc/tigervnc.conf" "$V_HOME/.config/tigervnc/tigervnc.conf" "$V_ROOT/etc/tigervnc/vncserver-config-mandatory"; do
+        [ -e "$file" ] && cl_read_own "$V_AS" "$file" || continue
+        while IFS= read -r line; do if [[ $line =~ $re ]]; then return 0; fi; done <<<"$CL_OUT"
+    done
+    return 1
+}
+
 cl_vnc_read_desktop() {
     # Is there a desktop to show, a sign-in screen, somebody signed in at the screen of the VM?
-    local file name key value id list who class type remote seat n=0
-    V_DESK=''; V_DESK_XFCE=0; V_DM=''; V_GREETER=0; V_AT_SCREEN=''; V_SESS_READ=1
+    local file name key value id list who class type remote seat service state n=0 rh=0
+    V_SM_GNOME=0; V_VNC_X11=0; V_DESK=''; V_DESK_XFCE=0; V_DESK_ICE=0; V_DESK_FIRST=''; V_GNOME=0; V_DM=''; V_GREETER=0; V_AT_SCREEN=''; V_SESS_READ=1
+    if cl_vnc_rh; then rh=1; fi
     for file in "$V_ROOT/usr/share/xsessions/"*.desktop; do
         [ -r "$file" ] || continue
         case ${file##*/} in lightdm-xsession.desktop) continue ;; esac
+        if [ -z "$V_DESK_FIRST" ]; then V_DESK_FIRST=${file##*/}; V_DESK_FIRST=${V_DESK_FIRST%.desktop}; fi
+        # the small desktop for Red Hat comes with two of these files
+        if [ "$rh" = 1 ] && [[ ${file##*/} == icewm*.desktop ]]; then
+            [ "${file##*/}" = 'icewm-session.desktop' ] && V_DESK_ICE=1
+            [[ ", $V_DESK, " == *', IceWM, '* ]] || V_DESK+="${V_DESK:+, }IceWM"
+            continue
+        fi
         name=''
         while IFS='=' read -r key value; do
             if [ "$key" = 'Name' ]; then name=$value; break; fi
@@ -13602,7 +13749,11 @@ cl_vnc_read_desktop() {
         [[ ", $V_DESK, " == *", $name, "* ]] || V_DESK+="${V_DESK:+, }$name"
     done
     if cl_have startxfce4; then V_DESK_XFCE=1; fi
-    if [ -z "$V_DESK" ]; then
+    if [ "$rh" = 1 ]; then
+        # there a VNC server can only start what stands in that folder. GNOME, the desktop of the system, is not in it: it runs without an X
+        # server only, and what it still has of the old way ends at once inside a VNC server
+        for file in "$V_ROOT/usr/share/wayland-sessions/"gnome*.desktop; do if [ -e "$file" ]; then V_GNOME=1; fi; done
+    elif [ -z "$V_DESK" ]; then
         if [ "$V_DESK_XFCE" = 1 ]; then V_DESK='Xfce'
         elif cl_have gnome-session; then V_DESK='GNOME'
         elif cl_have startplasma-x11; then V_DESK='KDE Plasma'
@@ -13610,6 +13761,14 @@ cl_vnc_read_desktop() {
         elif cl_have cinnamon-session; then V_DESK='Cinnamon'
         elif cl_have startlxqt; then V_DESK='LXQt'
         elif cl_have startlxde; then V_DESK='LXDE'
+        fi
+    fi
+    if [ "$rh" = 0 ]; then
+        # the desktop that a VNC server starts there, when no settings and no start file of the person name another one
+        file=$(readlink -f -- "$V_ROOT/etc/alternatives/x-session-manager" 2>/dev/null) || file=''
+        if [[ $file == */gnome-session ]] && [ ! -e "$V_HOME/.vnc/Xtigervnc-session" ] && ! cl_vnc_own_session; then
+            # (the start file that the toolbox writes for TightVNC starts that one too)
+            if [ ! -e "$V_HOME/.vnc/xstartup" ] || { cl_read_own "$V_AS" "$V_HOME/.vnc/xstartup" && [[ $CL_OUT == *"$V_MARK"* ]]; }; then V_SM_GNOME=1; fi
         fi
     fi
     if cl_unit_active display-manager.service; then
@@ -13625,11 +13784,15 @@ cl_vnc_read_desktop() {
         [ -n "$id" ] || continue
         n=$((n + 1))
         [ "$n" -gt 40 ] && break
-        cl_read loginctl show-session "$id" -p Name -p Class -p Type -p Remote -p Seat || continue
-        who=''; class=''; type=''; remote=''; seat=''
+        cl_read loginctl show-session "$id" -p Name -p Class -p Type -p Remote -p Seat -p Service -p State || continue
+        who=''; class=''; type=''; remote=''; seat=''; service=''; state=''
         while IFS='=' read -r key value; do
-            case $key in Name) who=$value ;; Class) class=$value ;; Type) type=$value ;; Remote) remote=$value ;; Seat) seat=$value ;; esac
+            case $key in Name) who=$value ;; Class) class=$value ;; Type) type=$value ;; Remote) remote=$value ;; Seat) seat=$value ;; Service) service=$value ;; State) state=$value ;; esac
         done <<<"$CL_OUT"
+        # (what GNOME's sign-in screen asks: the same person, one of these two types, and in use)
+        if [ "$service" = 'tigervnc' ] && [ -n "$V_AS" ] && [ "$who" = "$V_AS" ]; then
+            case "$type $state" in 'x11 active' | 'x11 online' | 'wayland active' | 'wayland online') V_VNC_X11=1 ;; esac
+        fi
         if [ "$class" = 'greeter' ]; then V_GREETER=1; continue; fi
         [ "$class" = 'user' ] && [ "$remote" != 'yes' ] && [ -n "$seat" ] && [ -n "$who" ] || continue
         case $type in
@@ -13639,11 +13802,158 @@ cl_vnc_read_desktop() {
     return 0
 }
 
+cl_vnc_gate_text() {
+    # cl_vnc_gate_text login | desktop -> CL_OUT: what stands in that file
+    if [ "$1" = 'login' ]; then
+        CL_OUT="$V_MARK It belongs to the lines of the toolbox in /etc/pam.d/tigervnc.
+# A VNC session is registered without a type, so that GNOME lets the same person sign in at the screen of this computer.
+XDG_SESSION_TYPE OVERRIDE=unspecified"
+    else
+        CL_OUT="$V_MARK It belongs to the lines of the toolbox in /etc/pam.d/tigervnc.
+# The programs in the VNC session see an X11 desktop, and their windows open there, not on the screen of this computer.
+XDG_SESSION_TYPE OVERRIDE=x11
+GDK_BACKEND OVERRIDE=x11"
+    fi
+}
+
+cl_vnc_gdm() {
+    # Red Hat: is GNOME's sign-in screen the one at the screen of this computer, now or after the next start?
+    case $V_DM in
+        gdm*) return 0 ;;
+        '' | 'a sign-in screen') [ -e "$V_ROOT/usr/lib/systemd/system/gdm.service" ] && cl_read systemctl get-default && [ "$CL_OUT" = 'graphical.target' ] && cl_unit_enabled gdm.service ;;
+        *) return 1 ;;
+    esac
+}
+
+cl_vnc_text() {
+    # cl_vnc_text FILE -> CL_OUT: a file of the system letter for letter, with every line break at its end ('' when there is none). 1: it could not be read
+    CL_OUT=''
+    [ -e "$1" ] || return 0
+    cl_read sh -c 'cat -- "$1" && echo .' _ "$1" || return 1
+    CL_OUT=${CL_OUT%.}                                  # (this full stop kept the empty lines at the end)
+}
+
+cl_vnc_put_file() {
+    # cl_vnc_put_file FILE TEXT - a new text for a file of the system. One that was there keeps its rights and its owner, and a link stays a link
+    local file=$1 mode=0644 owner=''
+    if [ -L "$file" ]; then file=$(readlink -f -- "$1") && [ -n "$file" ] || file=$1; fi
+    if [ -e "$file" ] && cl_read stat -c '%a %u:%g' -- "$file" && [[ $CL_OUT =~ ^([0-7]{3,4})\ ([0-9]+:[0-9]+)$ ]]; then mode=${BASH_REMATCH[1]}; owner=${BASH_REMATCH[2]}; fi
+    cl_write_file "$file" "$mode" "${2%$'\n'}" || return 1
+    [ -z "$owner" ] || [ "$(stat -c '%u:%g' -- "$file" 2>/dev/null)" = "$owner" ] || cl_run chown "$owner" -- "$file"
+}
+
+cl_vnc_gate_read() {
+    # Red Hat with the desktop GNOME: its sign-in screen turns a person away who has a graphical session already ("Session Already Running"), and its button
+    # "Force Stop" cannot end a VNC session. TigerVNC registers its session as such a one. So a VNC server that starts with the computer would keep its owner
+    # out of the screen. One line in front of pam_systemd in TigerVNC's own sign-in file registers the session without a type, one behind it gives the type
+    # back to the programs in it (measured on Red Hat 10.3).
+    # -> V_GATE: '' nothing to do with it here | ok | missing | later (the VNC server is not installed yet) | no (the file is not the one the toolbox knows: it
+    # stays as it is). V_GATE_NEW (missing): the new text of the file
+    # The two lines may only go where they cannot change what the others mean. So "no" also for a file in which a line goes on in the next one, or in which a line
+    # up to pam_systemd counts lines ("success=1") or brings in another file, and for one that names pam_systemd in any other way.
+    local file="$V_ROOT/etc/pam.d/tigervnc" name line low old out='' n=0 re='^-?session[[:space:]]+(\[[^]]*\]|[a-z]+)[[:space:]]+([^[:space:]]*/)?pam_systemd\.so([[:space:]]|$)'
+    local more='\\[[:space:]]*$' counts='^[[:space:]]*-?session[[:space:]]+\[[^]]*=[[:space:]]*[0-9]' brings='^[[:space:]]*(-?session[[:space:]]+(include|substack)[[:space:]]|@include[[:space:]])'
+    V_GATE=''; V_GATE_NEW=''
+    cl_vnc_rh && cl_vnc_gdm || return 0
+    if [ ! -e "$file" ]; then
+        V_GATE='no'
+        [ "$V_HAVE_TIGER" = 1 ] || V_GATE='later'
+        return 0
+    fi
+    V_GATE='no'
+    cl_vnc_text "$file" || return 0
+    old=$CL_OUT
+    [ -z "$old" ] || [[ $old == *$'\n' ]] || old+=$'\n'
+    while IFS= read -r line; do
+        case $line in "$V_GATE_MARK" | "$V_GATE_1" | "$V_GATE_2") continue ;; esac    # (its own: put in anew, at the right place)
+        low=${line,,}
+        if [[ $line =~ $more ]] || { [ "$n" = 0 ] && [[ $low =~ $counts || $low =~ $brings ]]; }; then return 0; fi
+        if [[ $line =~ $re ]]; then n=$((n + 1)); out+="$V_GATE_MARK"$'\n'"$V_GATE_1"$'\n'"$line"$'\n'"$V_GATE_2"$'\n'
+        elif [[ $low == *pam_systemd.so* && ! $low =~ ^[[:space:]]*# ]]; then return 0
+        else out+="$line"$'\n'; fi
+    done <<<"${old%$'\n'}"
+    [ "$n" = 1 ] || return 0
+    V_GATE='ok'; V_GATE_NEW=$out
+    [ "$V_GATE_NEW" = "$old" ] || V_GATE='missing'
+    for name in login desktop; do
+        cl_vnc_gate_text "$name"; line=$CL_OUT
+        cl_read cat -- "$V_ROOT/etc/tigervnc/cyberlab-$name.conf" && [ "$CL_OUT" = "$line" ] || V_GATE='missing'
+    done
+    return 0
+}
+
+cl_vnc_gate_on() {
+    # Writes the lines and the two files (the caller has made the note "gate" in a record). -> 1 and V_WHY
+    local name file="$V_ROOT/etc/pam.d/tigervnc"
+    V_WHY=''
+    cl_vnc_gate_read
+    if [ "$CL_DRYRUN" = 1 ] && [ "$V_GATE" = 'later' ]; then cl_log DRY "two lines into $file, and the two files they name"; return 0; fi
+    case $V_GATE in
+        ok | '') return 0 ;;
+        missing) ;;
+        *) V_WHY="TigerVNC's sign-in file (/etc/pam.d/tigervnc) is not the one the toolbox knows, so it was left as it is"; return 1 ;;
+    esac
+    # (first the two files, then the lines that name them)
+    for name in login desktop; do
+        cl_vnc_gate_text "$name"
+        cl_write_file "$V_ROOT/etc/tigervnc/cyberlab-$name.conf" 0644 "$CL_OUT" || { V_WHY="the file /etc/tigervnc/cyberlab-$name.conf could not be written"; return 1; }
+    done
+    cl_vnc_put_file "$file" "$V_GATE_NEW" || { V_WHY='the file /etc/pam.d/tigervnc could not be written'; return 1; }
+    V_GATE='ok'
+}
+
+cl_vnc_gate_off() {
+    # Put back: takes the toolbox's own lines out of the file again, whatever else stands there, and the two files away. -> 1 and V_WHY
+    local name line old out='' n=0 file="$V_ROOT/etc/pam.d/tigervnc"
+    V_WHY=''
+    if [ -s "$file" ]; then
+        cl_vnc_text "$file" || { V_WHY='the file /etc/pam.d/tigervnc could not be read'; return 1; }
+        old=$CL_OUT
+        while IFS= read -r line; do
+            case $line in "$V_GATE_MARK" | "$V_GATE_1" | "$V_GATE_2") n=1 ;; *) out+="$line"$'\n' ;; esac
+        done <<<"${old%$'\n'}"
+        [ "$n" = 0 ] || cl_vnc_put_file "$file" "$out" || { V_WHY='the file /etc/pam.d/tigervnc could not be written'; return 1; }
+    fi
+    for name in login desktop; do
+        file="$V_ROOT/etc/tigervnc/cyberlab-$name.conf"
+        [ ! -e "$file" ] || cl_run rm -f -- "$file" || { V_WHY="the file /etc/tigervnc/cyberlab-$name.conf could not be taken away"; return 1; }
+    done
+    return 0
+}
+
+cl_vnc_noted() {
+    # cl_vnc_noted RECORD_DIR NOTE [VALUE] - 0 when another record of this page than RECORD_DIR ('': any) that is not put back yet has this note. VALUE: the
+    # note says exactly that; with a blank in front of it: it ends so (the name of a person)
+    local i CL_OUT=''
+    local -a CL_U_DIR=() CL_U_TEXT=() CL_U_TAG=() CL_U_WHEN=()                # (a list of its own: the caller goes through one, too)
+    cl_undo_list
+    for i in ${CL_U_DIR[@]+"${!CL_U_DIR[@]}"}; do
+        [ "${CL_U_TAG[i]}" = 'vnc' ] && [ "${CL_U_DIR[i]}" != "$1" ] && [[ $V_GONE != *"|${CL_U_DIR[i]}|"* ]] && cl_undo_get "${CL_U_DIR[i]}" "$2" || continue
+        case ${3-} in '') return 0 ;; ' '*) [[ $CL_OUT != *"$3" ]] || return 0 ;; *) [ "$CL_OUT" != "$3" ] || return 0 ;; esac
+    done
+    return 1
+}
+
+cl_vnc_saved() {
+    # cl_vnc_saved FILE - 0 when the toolbox has written in this file of the person already, and a record that is still open knows how it was before that.
+    # A second copy would only bring the toolbox's own lines back, when the older record goes first
+    local i path CL_OUT=''
+    local -a CL_U_DIR=() CL_U_TEXT=() CL_U_TAG=() CL_U_WHEN=()
+    cl_read_own "$V_AS" "$1" && [[ $CL_OUT == *"$V_MARK"* ]] || return 1
+    cl_undo_list
+    for i in ${CL_U_DIR[@]+"${!CL_U_DIR[@]}"}; do
+        [ "${CL_U_TAG[i]}" = 'vnc' ] || continue
+        while IFS=$'\t' read -r _ path _; do if [ "$path" = "$1" ]; then return 0; fi; done <"${CL_U_DIR[i]}/files.tsv"
+    done
+    return 1
+}
+
 cl_vnc_read_servers() {
     # Which VNC servers are installed? The toolbox drives TigerVNC and TightVNC; others are only named.
     local link ver
-    V_HAVE_TIGER=0; V_HAVE_TIGHT=0; V_VER_TIGER=''; V_VER_TIGHT=''; V_OTHERS=''; V_XRDP=0; V_KIND=''
-    if cl_have tigervncserver; then
+    V_HAVE_TIGER=0; V_HAVE_TIGHT=0; V_VER_TIGER=''; V_VER_TIGHT=''; V_FROM=''; V_OTHERS=''; V_XRDP=0; V_KIND=''
+    if cl_vnc_rh; then cl_vnc_read_unit
+    elif cl_have tigervncserver; then
         V_HAVE_TIGER=1
         if cl_read dpkg-query -W '-f=${Version}' tigervnc-standalone-server; then
             ver=${CL_OUT#*:}; ver=${ver%%[+~-]*}
@@ -13658,8 +13968,11 @@ cl_vnc_read_servers() {
         fi
     fi
     if cl_have x11vnc; then V_OTHERS+="${V_OTHERS:+, }x11vnc"; fi
-    if cl_have x0vncserver || cl_have x0tigervncserver; then V_OTHERS+="${V_OTHERS:+, }x0vncserver"; fi
-    if cl_have grdctl; then V_OTHERS+="${V_OTHERS:+, }the screen sharing of the GNOME desktop"; fi
+    if [ -n "$V_KIND" ] && cl_vnc_rh; then :         # (there x0vncserver belongs to the package of the server itself)
+    elif cl_have x0vncserver || cl_have x0tigervncserver; then V_OTHERS+="${V_OTHERS:+, }x0vncserver"; fi
+    if ! cl_have grdctl; then :
+    elif cl_vnc_rh; then V_OTHERS+="${V_OTHERS:+, }the remote desktop of GNOME (it speaks RDP, not VNC)"
+    else V_OTHERS+="${V_OTHERS:+, }the screen sharing of the GNOME desktop"; fi
     if cl_have krfb; then V_OTHERS+="${V_OTHERS:+, }the screen sharing of the KDE desktop (krfb)"; fi
     if cl_have wayvnc; then V_OTHERS+="${V_OTHERS:+, }wayvnc"; fi
     if [ "$V_HAVE_TIGER" = 0 ] && [ "$V_HAVE_TIGHT" = 0 ] && { cl_have vncserver || cl_have Xvnc; }; then
@@ -13669,7 +13982,8 @@ cl_vnc_read_servers() {
         V_XRDP=1
         if cl_unit_active xrdp.service; then V_XRDP=2; fi
     fi
-    if [ "$V_HAVE_TIGER" = 1 ] && [ "$V_HAVE_TIGHT" = 1 ]; then
+    if [ "$V_KIND" = 'unit' ]; then :
+    elif [ "$V_HAVE_TIGER" = 1 ] && [ "$V_HAVE_TIGHT" = 1 ]; then
         # both are there: the one this computer starts as "vncserver" is the one in use
         V_KIND='tiger'
         link=$(command -v vncserver 2>/dev/null) || link=''
@@ -13679,6 +13993,21 @@ cl_vnc_read_servers() {
         fi
     elif [ "$V_HAVE_TIGER" = 1 ]; then V_KIND='tiger'
     elif [ "$V_HAVE_TIGHT" = 1 ]; then V_KIND='tight'
+    fi
+    return 0
+}
+
+cl_vnc_read_unit() {
+    # Red Hat: is TigerVNC there, with the service that starts it? -> V_KIND unit, V_HAVE_TIGER, V_VER_TIGER, V_FROM (who made the package, when
+    # it is the TigerVNC project)
+    cl_have Xvnc || return 0
+    # (without its service it is not found out here how somebody starts it: named by cl_vnc_read_servers, not touched)
+    [ -e "$V_ROOT/usr/lib/systemd/system/vncserver@.service" ] || return 0
+    V_HAVE_TIGER=1; V_KIND='unit'
+    if cl_read rpm -q --qf '%{VERSION}' tigervnc-server && [[ $CL_OUT =~ ^[0-9][0-9.]{0,15}$ ]]; then V_VER_TIGER=$CL_OUT; fi
+    # (the packages of the project itself name nobody there; the ones of a system or of another package source do)
+    if cl_read rpm -q --qf '%{VENDOR}' tigervnc-server; then
+        case $CL_OUT in '(none)' | *[Tt]iger[Vv][Nn][Cc]*) V_FROM='TigerVNC project' ;; esac
     fi
     return 0
 }
@@ -13703,7 +14032,10 @@ cl_vnc_read_listen() {
         prog=''; pid=''
         if [[ $rest =~ $re ]]; then prog=${BASH_REMATCH[1]}; pid=${BASH_REMATCH[2]}; fi
         isvnc=0
-        case $prog in *[Vv][Nn][Cc]* | vino* | krfb* | gnome-remote* | wayvnc*) isvnc=1 ;; esac
+        case $prog in
+            gnome-remote*) cl_vnc_rh || isvnc=1 ;;      # (on Red Hat it speaks RDP only)
+            *[Vv][Nn][Cc]* | vino* | krfb* | wayvnc*) isvnc=1 ;;
+        esac
         host=${host%\%*}
         case $host in
             '0.0.0.0' | '*' | '[::]' | '::') scope='all' ;;
@@ -13757,45 +14089,138 @@ cl_vnc_read_listen() {
     return 0
 }
 
+cl_vnc_read_users() {
+    # Red Hat: who gets which display -> V_USERS[N] = the account. The list /etc/tigervnc/vncserver.users is read the way TigerVNC's own start
+    # program reads it: a line is ":1=anna", with blanks only in front of it and behind it (":1 = anna" is none), and of two lines for the
+    # same display the first one counts
+    local line n name file="$V_ROOT/etc/tigervnc/vncserver.users"
+    V_USERS=()
+    [ -r "$file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ $line =~ ^\ *:(0|[1-9][0-9]?)=(.*)$ ]] || continue
+        n=${BASH_REMATCH[1]}; name=${BASH_REMATCH[2]}
+        if [ -z "${V_USERS[n]+x}" ]; then V_USERS[n]=${name%"${name##*[! ]}"}; fi
+    done <"$file"
+    return 0
+}
+
+cl_vnc_port_of() {
+    # cl_vnc_port_of NAME DISPLAY - Red Hat -> CL_OUT: the port that the VNC server of NAME on that display gets. It need not run now. A line "rfbport" in its
+    # settings can name another one than the usual (the files are those of cl_vnc_conf_plan)
+    local port=$((5900 + $2)) home='' dir
+    local -A V_K=()
+    if [ -n "$1" ] && cl_read getent passwd "$1"; then IFS=: read -r _ _ _ _ _ home _ <<<"${CL_OUT%%$'\n'*}"; fi
+    cl_read cat -- "$V_ROOT/etc/tigervnc/vncserver-config-defaults" && cl_vnc_conf_read "$CL_OUT"
+    if [ -n "$home" ]; then
+        dir="$home/.config/tigervnc"
+        if [ ! -e "$dir" ] && [ -e "$home/.vnc" ]; then dir="$home/.vnc"; fi
+        if [ -e "$dir/config" ] && cl_read_own "$1" "$dir/config"; then cl_vnc_conf_read "$CL_OUT"; fi
+    fi
+    cl_read cat -- "$V_ROOT/etc/tigervnc/vncserver-config-mandatory" && cl_vnc_conf_read "$CL_OUT"
+    if cl_is_port "${V_K[rfbport]-}"; then port=$((10#${V_K[rfbport]})); fi
+    CL_OUT=$port
+}
+
 cl_vnc_find_mine() {
-    # The VNC server of the person (V_UID) among what listens -> V_MY_*, and the display a new start would take
-    # -> V_NEW_DISP (V_NEW_WHY says why it is not display :1).
-    local i n busy mine=-1
-    V_MY_PORT=''; V_MY_DISP=''; V_MY_SCOPE=''; V_MY_PROG=''; V_MY_PID=''; V_MY_START=''; V_MY_KIND=''; V_MY_X11=''
-    V_NEW_DISP=''; V_NEW_WHY=''
+    # cl_vnc_find_mine [DISPLAY] - the VNC server of the person (V_UID) among what listens (the one on DISPLAY, when there are several) -> V_MY_*, and the display a new start would take
+    # -> V_NEW_DISP (V_NEW_WHY says why it is not display :1; V_NEW_OWN=1: the list of TigerVNC gives it to the person already).
+    local i n busy mine=-1 rh=0 unit=-1
+    local -a order=() theirs=()
+    V_5901_OF=''; V_MY_PORT=''; V_MY_DISP=''; V_MY_SCOPE=''; V_MY_PROG=''; V_MY_PID=''; V_MY_START=''; V_MY_KIND=''; V_MY_X11=''
+    V_NEW_DISP=''; V_NEW_WHY=''; V_NEW_OWN=0; V_NEW_X1=0
+    if cl_vnc_rh; then
+        rh=1
+        cl_vnc_read_users
+        for n in ${V_USERS[@]+"${!V_USERS[@]}"}; do
+            if [ -n "$V_AS" ] && [ "${V_USERS[n]}" = "$V_AS" ]; then order+=("$n")
+            elif [ -n "${V_USERS[n]}" ]; then cl_vnc_port_of "${V_USERS[n]}" "$n"; theirs[CL_OUT]=${V_USERS[n]}; fi
+        done
+        if [ -n "${theirs[5901]+x}" ]; then cl_clean "${theirs[5901]:0:40}"; V_5901_OF=${CL_OUT:-somebody else}; fi
+    fi
     for i in "${!V_L_PORT[@]}"; do
         [ -n "$V_UID" ] && [ "${V_L_UID[i]}" = "$V_UID" ] || continue
         if [ "$mine" -lt 0 ] || [ "${V_L_PORT[i]}" = 5901 ]; then mine=$i; fi
+        if [ -n "${1:-}" ] && [ "${V_L_DISP[i]}" = "$1" ]; then mine=$i; break; fi
+        # (Red Hat: the one that the service runs goes before one that was started by hand: only that one can be stopped and started here)
+        if [ "$rh" = 1 ] && [ -z "${1:-}" ] && [ "${V_L_PROG[i]}" = 'Xvnc' ] && cl_unit_active "vncserver@:${V_L_DISP[i]}.service"; then
+            if [ "$unit" -lt 0 ] || [ "${V_L_PORT[i]}" = 5901 ]; then unit=$i; fi
+        fi
     done
+    [ "$unit" -lt 0 ] || mine=$unit
     if [ "$mine" -ge 0 ]; then
         V_MY_PORT=${V_L_PORT[mine]}; V_MY_DISP=${V_L_DISP[mine]}; V_MY_SCOPE=${V_L_SCOPE[mine]}
         V_MY_PROG=${V_L_PROG[mine]}; V_MY_PID=${V_L_PID[mine]}; V_MY_START=${V_L_START[mine]}
         case $V_MY_PROG in Xtigervnc) V_MY_KIND='tiger' ;; Xtightvnc) V_MY_KIND='tight' ;; *) V_MY_KIND='other' ;; esac
+        # Red Hat: the service of TigerVNC runs it. An Xvnc without that service was started by hand: named, never touched
+        if [ "$rh" = 1 ] && [ "$V_MY_PROG" = 'Xvnc' ] && [ -n "$V_MY_DISP" ] && cl_unit_active "vncserver@:$V_MY_DISP.service"; then V_MY_KIND='unit'; fi
         for i in "${!V_X_PORT[@]}"; do
             if [ "${V_X_PID[i]}" = "$V_MY_PID" ]; then V_MY_X11=${V_X_PORT[i]}; fi
         done
     fi
-    for n in 1 2 3 4 5 6 7 8 9; do
+    for n in ${order[@]+"${order[@]}"} 1 2 3 4 5 6 7 8 9; do
         busy=''
         for i in "${!V_L_PORT[@]}"; do
             if [ "${V_L_PORT[i]}" = "$((5900 + n))" ]; then busy="port $((5900 + n)) is in use by ${V_L_PROG[i]:-another program}${V_L_USER[i]:+ of ${V_L_USER[i]}}"; fi
         done
-        if [ -z "$busy" ] && [ -e "$V_ROOT/tmp/.X11-unix/X$n" ]; then busy="display :$n is in use on this computer"; fi
-        if [ -z "$busy" ]; then V_NEW_DISP=$n; break; fi
+        if [ -z "$busy" ] && [ -e "$V_ROOT/tmp/.X11-unix/X$n" ]; then
+            busy="display :$n is in use on this computer"
+            [ "$n" != 1 ] || V_NEW_X1=1
+        fi
+        if [ -z "$busy" ] && [ -n "${V_USERS[n]+x}" ] && [ "${V_USERS[n]}" != "$V_AS" ]; then
+            cl_clean "${V_USERS[n]:0:40}"
+            busy="display :$n is given to ${CL_OUT:-nobody} in /etc/tigervnc/vncserver.users"
+        fi
+        # (that server can have another display and only be stopped at the moment: two servers cannot share a port)
+        if [ -z "$busy" ] && [ -n "${theirs[5900 + n]+x}" ]; then cl_clean "${theirs[5900 + n]:0:40}"; busy="port $((5900 + n)) belongs to the VNC server of ${CL_OUT:-somebody else}"; fi
+        if [ -z "$busy" ]; then
+            V_NEW_DISP=$n
+            if [ -n "${V_USERS[n]+x}" ]; then V_NEW_OWN=1; fi
+            break
+        fi
         [ "$n" = 1 ] && V_NEW_WHY=$busy
     done
     return 0
 }
 
+cl_vnc_new_why() {
+    # -> CL_OUT: why a new server would not get display :1, one sentence ('' when it does)
+    CL_OUT=''
+    if [ -z "$V_NEW_DISP" ] || [ "$V_NEW_DISP" = 1 ]; then return 0; fi
+    if [ -n "$V_NEW_WHY" ]; then
+        CL_OUT="Display :1 cannot be used: $V_NEW_WHY."
+        [ "$V_CF_PORT" != 5901 ] || CL_OUT+=' The port is 5901 all the same.'
+    elif [ "$V_NEW_OWN" = 1 ]; then CL_OUT="It is display :$V_NEW_DISP because your name stands for it in /etc/tigervnc/vncserver.users."; fi
+    return 0
+}
+
+cl_vnc_tight_of() {
+    # 0 when the toolbox's own service for TightVNC is there for the VNC server of another account -> CL_OUT, its name. There is one such service per computer
+    local line
+    line=$(grep -m 1 '^User=' -- "$V_ROOT/etc/systemd/system/$V_TIGHT_UNIT" 2>/dev/null) || return 1
+    [ "$line" != "User=$V_UID" ] || return 1
+    cl_read getent passwd "${line#User=}" || CL_OUT=''
+    cl_clean "${CL_OUT%%:*}"; CL_OUT=${CL_OUT:0:40}
+    [ -n "$CL_OUT" ] || CL_OUT='another account'
+}
+
 cl_vnc_read_boot() {
     # Does the person's VNC server start by itself with the computer? V_BOOT: yes | no | na (no systemd here).
-    # V_UNIT_ACTIVE = the service that runs it now ('' when it was started by hand).
+    # V_UNIT_ACTIVE = the service that runs it now ('' when it was started by hand; on Red Hat the kind "unit" says that).
     local file line n unit
     V_BOOT='no'; V_BOOT_UNIT=''; V_BOOT_DISP=''; V_UNIT_ACTIVE=''
     if ! cl_have systemctl || [ ! -d "$V_ROOT/run/systemd/system" ]; then V_BOOT='na'; return 0; fi
     [ -n "$V_UID" ] || return 0
     # TigerVNC's own way: a line ":1=NAME" in its list of people, and its service for that display
     file="$V_ROOT/etc/tigervnc/vncserver.users"
+    if cl_vnc_rh; then
+        cl_vnc_read_users
+        for n in ${V_USERS[@]+"${!V_USERS[@]}"}; do
+            [ "${V_USERS[n]}" = "$V_AS" ] || continue
+            unit="vncserver@:$n.service"
+            if cl_unit_enabled "$unit"; then V_BOOT='yes'; V_BOOT_UNIT=$unit; V_BOOT_DISP=$n; fi
+        done
+        return 0
+    fi
     if [ -r "$file" ]; then
         while IFS= read -r line; do
             line=${line//[[:space:]]/}
@@ -13826,8 +14251,21 @@ cl_vnc_read_firewall() {
     # V_FW_DENY=1: a rule that refuses the port comes first (V_FW_RULE shows it).
     local port=$V_PORT out word
     local -a words=()
-    V_FW='none'; V_FW_OPEN=1; V_FW_NOTE=''; V_FW_DENY=0; V_FW_RULE=''
-    if cl_have ufw; then
+    V_FW='none'; V_FW_OPEN=1; V_FW_NOTE=''; V_FW_DENY=0; V_FW_RULE=''; V_FW_ZONES=''
+    if cl_vnc_rh; then
+        # through the door of 38-firewalld.sh, like the SSH page there. V_FW_OPEN 2: open for a part of the network, because a rule names only
+        # some senders (somebody's choice) or because two zones do not say the same (none). unknown: V_FW_NOTE says why, V_FW_RULE is
+        # then a special rule that cannot be judged
+        cl_fw_look
+        if [ -n "$CL_FW_NAME" ]; then
+            V_FW=$CL_FW_NAME
+            cl_fw_read "$port" tcp any || { V_FW='unknown'; V_FW_NOTE=$CL_OUT; }
+            V_FW_OPEN=$CL_UFW_OPEN; V_FW_DENY=$CL_UFW_TOP; V_FW_RULE=$CL_UFW_RULE; V_FW_ZONES=${CL_FWD_NEED[*]-}
+            [ "$V_FW" = 'unknown' ] || V_FW_NOTE=$CL_UFW_NOTE
+            return 0
+        fi
+        case $CL_FW in both | unread) V_FW='unknown'; V_FW_NOTE=$CL_FW_SAY; return 0 ;; esac
+    elif cl_have ufw; then
         if ! cl_read ufw status verbose; then V_FW='unknown'; return 0; fi
         out=$CL_OUT
         if [[ $out == *'Status: active'* ]]; then
@@ -13841,7 +14279,7 @@ cl_vnc_read_firewall() {
         elif [[ $out != *'Status: inactive'* ]]; then V_FW='unknown'; return 0
         fi
     fi
-    if cl_fwd_on; then
+    if ! cl_vnc_rh && cl_fwd_on; then
         V_FW='firewalld'; V_FW_OPEN=0
         if cl_read firewall-cmd --list-ports; then
             read -ra words <<<"${CL_OUT//$'\n'/ }"
@@ -13862,14 +14300,185 @@ cl_vnc_read_firewall() {
     return 0
 }
 
+cl_vnc_conf_line() {
+    # cl_vnc_conf_line LINE - Red Hat: one line of a settings file, read the way TigerVNC 1.16 reads it -> V_K_NAME (in small letters; '' when the
+    # line sets nothing) and V_K_VALUE. NAME=VALUE, or a word alone, which is a switch ("+" here). A line that begins with # is skipped
+    V_K_NAME=''; V_K_VALUE='+'
+    if [[ $1 == '#'* ]]; then return 0; fi
+    if [[ $1 =~ ^[[:space:]]*([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*(.*)$ ]]; then V_K_NAME=${BASH_REMATCH[1],,}; V_K_VALUE=${BASH_REMATCH[2]}
+    elif [[ $1 =~ ^[[:space:]]*([^[:space:]]+) ]]; then
+        V_K_NAME=${BASH_REMATCH[1],,}
+        # (TigerVNC puts a "-" in front of such a word, and its server takes "--localhost" and "--securitytypes=none" as well: so a line written like a command line counts)
+        if [[ $V_K_NAME =~ ^-([a-z0-9_]+)(=(.*))?$ ]]; then V_K_NAME=${BASH_REMATCH[1]}; [ -z "${BASH_REMATCH[2]}" ] || V_K_VALUE=${BASH_REMATCH[3]}; fi
+    fi
+    return 0
+}
+
+cl_vnc_conf_read() {
+    # cl_vnc_conf_read TEXT - adds the settings in TEXT to V_K. Of several lines with one name the last one counts
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        cl_vnc_conf_line "$line"
+        if [ -n "$V_K_NAME" ]; then V_K[$V_K_NAME]=$V_K_VALUE; fi
+    done <<<"$1"
+    return 0
+}
+
+cl_vnc_conf_local() {
+    # cl_vnc_conf_local VALUE - 0 when "localhost" with this value keeps every other computer out
+    case ${1,,} in 0 | no | off | false) return 1 ;; esac
+    return 0
+}
+
+cl_vnc_conf_nopass() {
+    # cl_vnc_conf_nopass KINDS - 0 when one of these kinds of sign-in ("vncauth,tlsvnc") asks for no password
+    local kinds=",${1//[[:space:]]/},"
+    case ${kinds,,} in *,none,* | *,tlsnone,* | *,x509none,*) return 0 ;; esac
+    return 1
+}
+
+cl_vnc_conf_pw() {
+    # From V_K -> V_CF_PW, a sentence, when a line makes the server ask for another password than the one this page knows and sets. (TigerVNC puts
+    # its own place, rfbauth, behind the settings: so a line "passwordfile" alone changes nothing.) What the line says is never shown
+    local key=''
+    case ${V_K[rfbauth]-} in '' | "$V_PWFILE") ;; *) key='rfbauth' ;; esac
+    [ -z "${V_K[password]-}" ] || key='password'
+    [ -z "$key" ] || V_CF_PW="The settings of your VNC server have a line \"$key\". So it asks for the password which that line names, and not for the one in $V_PWFILE that P sets. The toolbox does not change that line."
+}
+
+cl_vnc_5901() {
+    # Red Hat: 0 when a server that is started now gets another display than :1 although port 5901 is free. GNOME at the screen of the VM takes display
+    # :1 as well. The port need not follow the display, and 5901 is the one that people and lab platforms expect. (Not when it belongs to the server of
+    # somebody else, which may only be stopped at the moment. And not in the middle of F's "restart": that one keeps the port which its question named.)
+    [ "${do_start:-}" != 'restart' ] || return 1
+    [ -z "$V_MY_PORT" ] && [ "$V_NEW_X1" = 1 ] && [ -n "$V_NEW_DISP" ] && [ "$V_NEW_DISP" != 1 ] && [ -z "$V_5901_OF" ]
+}
+
+cl_vnc_5901_way() {
+    # For a person whose VNC server has another port than 5901 -> CL_OUT: how it gets that one, or who has it ('' when the toolbox knows no way)
+    local i own=0
+    CL_OUT=''
+    if cl_vnc_rh; then
+        if [ -n "$V_5901_OF" ]; then CL_OUT="Port 5901 belongs to the VNC server of $V_5901_OF."; return 0; fi
+        case $V_MY_KIND in '' | unit) ;; *) return 0 ;; esac            # (another server does not read these settings)
+        [ -z "$V_CF_PORT" ] && [ -n "$V_CONF" ] || return 0             # (somebody chose the port)
+        for i in ${V_L_PORT[@]+"${!V_L_PORT[@]}"}; do if [ "${V_L_PORT[i]}" = 5901 ]; then return 0; fi; done
+        CL_OUT="A line \"rfbport=5901\" in the settings file of your VNC server ($V_CONF) gives it that port from its next start on."
+        return 0
+    fi
+    [ "$V_NEW_X1" = 1 ] || return 0
+    if [ -n "$V_MY_PORT" ]; then
+        # (U helps only when it takes back an F of the person)
+        cl_undo_list
+        for i in ${CL_U_DIR[@]+"${!CL_U_DIR[@]}"}; do
+            if [ "${CL_U_TAG[i]}" = 'vnc' ] && cl_vnc_record_who "${CL_U_DIR[i]}" && [ "$CL_OUT" = "$CL_PERSON" ]; then own=1; fi
+        done
+    fi
+    CL_OUT='Display :1, which port 5901 belongs to, is in use, usually by the desktop at the screen of the VM.'
+    if [ -z "$V_MY_PORT" ]; then CL_OUT+=' Sign out there, then R and F.'
+    elif [ "$own" = 1 ]; then CL_OUT+=' Sign out there, then put back with U and press F again.'; fi
+}
+
+cl_vnc_conf_plan() {
+    # Red Hat: what the person's own settings file (V_CONF) needs, so that the server that the service starts is the one this page promises.
+    # TigerVNC reads three files: /etc/tigervnc/vncserver-config-defaults, the person's own, /etc/tigervnc/vncserver-config-mandatory; a later
+    # one wins. What is there stays as it is, only what is missing is added behind it.
+    # -> V_CF_DO 1: the file has to be written, V_CF_NEW: its new text, V_CF_ADD: what is added, in words. V_CF_SAY: lines that break the purpose and have to give way, in words.
+    # V_CF_SYS: a sentence about such a line in the last file: that one binds every account and is never changed here. V_CF_SIZE: how large
+    # the desktop gets. V_CF_PORT: the port, when a line "rfbport" names one ('' = the usual one of the display). V_CF_PW: see cl_vnc_conf_pw
+    local below='' old='' out='' add='' held=' ' line key='' size='' port='' sys="$V_ROOT/etc/tigervnc" re='^[0-9]{2,5}x[0-9]{2,5}$'
+    V_CF_DO=0; V_CF_NEW=''; V_CF_SAY=''; V_CF_SYS=''; V_CF_SIZE=$V_GEOMETRY; V_CF_PORT=''; V_CF_ADD=''; V_CF_PW=''
+    [ -n "$V_CONF" ] || return 0
+    # the file that wins over all others
+    V_K=()
+    cl_read cat -- "$sys/vncserver-config-mandatory" && cl_vnc_conf_read "$CL_OUT"
+    for line in ${V_K[@]+"${!V_K[@]}"}; do held+="$line "; done
+    if [ -n "${V_K[localhost]+x}" ] && cl_vnc_conf_local "${V_K[localhost]}"; then key='localhost'
+    elif cl_vnc_is_local "${V_K[interface]-}"; then cl_clean "${V_K[interface]:0:40}"; key="interface=$CL_OUT"; fi
+    if [ -n "$key" ]; then
+        V_CF_SYS="The file /etc/tigervnc/vncserver-config-mandatory has the line \"$key\". It counts for every account of this computer and keeps other computers out of every VNC server that is started here. The toolbox does not change that file: take the line out yourself, then press F."
+    elif cl_vnc_conf_nopass "${V_K[securitytypes]-}"; then
+        cl_clean "${V_K[securitytypes]:0:60}"
+        V_CF_SYS="The file /etc/tigervnc/vncserver-config-mandatory has the line \"securitytypes=$CL_OUT\". It counts for every account of this computer and lets people into every VNC server here without a password. The toolbox starts no such server and does not change that file: correct that line yourself, then press F."
+    fi
+    size=${V_K[geometry]-}; port=${V_K[rfbport]-}; cl_vnc_conf_pw
+    # the file for all accounts, then the person's own
+    V_K=()
+    cl_read cat -- "$sys/vncserver-config-defaults" && below=$CL_OUT
+    if [ -e "$V_CONF" ] && cl_read_own "$V_AS" "$V_CONF"; then old=$CL_OUT; fi
+    cl_vnc_conf_read "$below"; cl_vnc_conf_read "$old"; cl_vnc_conf_pw
+    out=$old
+    if [[ $held != *' localhost '* && -n ${V_K[localhost]+x} ]] && cl_vnc_conf_local "${V_K[localhost]}"; then
+        # the person's own line has to go ("Put it back" brings the file from before)
+        out=''
+        while IFS= read -r line || [ -n "$line" ]; do
+            cl_vnc_conf_line "$line"
+            if [ "$V_K_NAME" = 'localhost' ] && cl_vnc_conf_local "$V_K_VALUE"; then
+                cl_clean "${line:0:60}"; cl_trim "$CL_OUT"
+                V_CF_SAY="Your own settings file $V_CONF has the line \"$CL_OUT\", which keeps every other computer out: the toolbox takes that line out."
+                continue
+            fi
+            out+="$line"$'\n'
+        done <<<"$old"
+        out=${out%$'\n'}
+        V_K=(); cl_vnc_conf_read "$below"; cl_vnc_conf_read "$out"
+        if [ -n "${V_K[localhost]+x}" ] && cl_vnc_conf_local "${V_K[localhost]}"; then
+            add+=$'localhost=no\n'
+            V_CF_SAY+="${V_CF_SAY:+ }The settings for all accounts (/etc/tigervnc/vncserver-config-defaults) keep every other computer out (\"localhost\"): a line in your own settings file lets them in to your server."
+        fi
+    fi
+    if [[ $held != *' interface '* ]] && cl_vnc_is_local "${V_K[interface]-}"; then
+        cl_clean "${V_K[interface]:0:40}"
+        V_CF_SAY+="${V_CF_SAY:+ }The line \"interface=$CL_OUT\" in the settings of your VNC server keeps every other computer out: the toolbox writes a line behind it that counts instead."
+        add+=$'interface=all\n'
+    fi
+    if [[ $held != *' session '* && -z ${V_K[session]+x} ]]; then
+        key=$V_DESK_FIRST
+        if [ "$V_DESK_ICE" = 1 ] || [ -z "$key" ]; then key='icewm-session'; fi
+        add+="session=$key"$'\n'; V_CF_ADD='which desktop it shows'
+    fi
+    if [[ $held != *' securitytypes '* ]] && cl_vnc_conf_nopass "${V_K[securitytypes]-}"; then
+        cl_clean "${V_K[securitytypes]:0:60}"
+        V_CF_SAY+="${V_CF_SAY:+ }The line \"securitytypes=$CL_OUT\" in the settings of your VNC server lets people in without a password: the toolbox writes a line behind it that counts instead, so the VNC password is asked for."
+        add+=$'securitytypes=vncauth,tlsvnc\n'
+    elif [[ $held != *' securitytypes '* && -z ${V_K[securitytypes]+x} ]]; then
+        add+=$'securitytypes=vncauth,tlsvnc\n'; V_CF_ADD+="${V_CF_ADD:+, }the sign-in with the VNC password"
+    fi
+    [ -n "$size" ] || size=${V_K[geometry]-}
+    if [[ $size =~ $re ]]; then V_CF_SIZE=$size; fi
+    [ -n "$port" ] || port=${V_K[rfbport]-}
+    if [ -z "$port" ] && [[ $held != *' rfbport '* ]] && cl_vnc_5901; then port=5901; add+=$'rfbport=5901\n'; V_CF_ADD+="${V_CF_ADD:+, }the port 5901"; fi
+    if cl_is_port "$port"; then V_CF_PORT=$((10#$port)); fi
+    for line in "geometry=$V_GEOMETRY the size" 'depth=24 the colours' 'nolisten=tcp no extra port for X11 programs'; do
+        key=${line%%=*}
+        if [[ $held != *" $key "* && -z ${V_K[$key]+x} ]]; then add+="${line%% *}"$'\n'; V_CF_ADD+="${V_CF_ADD:+, }${line#* }"; fi
+    done
+    [ -n "$add" ] || [ "$out" != "$old" ] || return 0
+    V_CF_DO=1
+    if [ -n "$add" ]; then
+        [[ $out == *"$V_MARK"* ]] || add="$V_MARK To take it away: U on that page."$'\n'"$add"
+        out+="${out:+$'\n'}${add%$'\n'}"
+    fi
+    V_CF_NEW=$out
+    return 0
+}
+
+cl_vnc_fw_part() {
+    # 0 when the firewall lets the port in for some senders only because a rule names them: a choice, and not a fault (Red Hat; the same rule as
+    # on the SSH page)
+    [ "$V_FW_OPEN" = 2 ] && { [ "$V_FW" = 'ufw' ] || [[ $V_FW_NOTE == 'a rule of the zone '* ]]; }
+}
+
 cl_vnc_judge() {
     # From what was read: what stands in the way (V_PROBLEMS), what F would do (V_FIXES, in the order F does it),
-    # and how many things could not be read (V_UNREAD).
-    local install=0 password=0 start='' ufw=0 boot=0 kind=$V_KIND
-    V_PROBLEMS=(); V_FIXES=(); V_UNREAD=0
+    # and how many things could not be read (V_UNREAD). V_HAND: how many of the problems are left to the person.
+    local install=0 password=0 rights=0 start='' fw='' boot=0 kind=$V_KIND rh=0
+    V_PROBLEMS=(); V_FIXES=(); V_HAND=0; V_UNREAD=0
     if [ "$V_ROOTSELF" = 1 ] || [ -z "$V_HOME" ]; then return 0; fi
+    if cl_vnc_rh; then rh=1; fi
     if [ -z "$V_DESK" ]; then
-        V_PROBLEMS+=('No desktop is installed, so a VNC server has nothing to show.')
+        if [ "$V_GNOME" = 1 ]; then V_PROBLEMS+=('The desktop of this system (GNOME) does not run inside a VNC server, and no other one is installed, so a VNC server has nothing to show.')
+        else V_PROBLEMS+=('No desktop is installed, so a VNC server has nothing to show.'); fi
         install=1
     fi
     if [ "$V_SS_OK" != 1 ]; then V_UNREAD=$((V_UNREAD + 1))
@@ -13878,6 +14487,7 @@ cl_vnc_judge() {
             V_PROBLEMS+=('No VNC server that the toolbox can start is installed.')
             install=1
             kind='tiger'
+            if [ "$rh" = 1 ]; then kind='unit'; fi
         fi
         V_PROBLEMS+=('Your VNC server is not running.')
         start='start'
@@ -13885,21 +14495,21 @@ cl_vnc_judge() {
         if [ "$V_MY_KIND" = 'other' ]; then kind=''; else kind=$V_MY_KIND; fi
         if [ "$V_MY_SCOPE" = 'local' ]; then
             V_PROBLEMS+=('Your VNC server listens only for this computer itself, so no other computer can connect to it.')
-            [ "$V_MY_KIND" = 'other' ] || start='restart'
+            if [ "$V_MY_KIND" != 'other' ]; then start='restart'; else V_HAND=$((V_HAND + 1)); fi
         fi
         case $V_RFB in
             ok)
                 case $V_RFB_SIGN in
                     nopass)
                         V_PROBLEMS+=('Your VNC server lets people in without a password.')
-                        [ "$V_MY_KIND" = 'other' ] || start='restart'
+                        if [ "$V_MY_KIND" != 'other' ]; then start='restart'; else V_HAND=$((V_HAND + 1)); fi
                         ;;
                     own | other) ;;
                     *) V_UNREAD=$((V_UNREAD + 1)) ;;
                 esac
                 ;;
             refused) V_UNREAD=$((V_UNREAD + 1)) ;;
-            *) V_PROBLEMS+=("Port $V_MY_PORT is open, but it does not answer like a VNC server.") ;;
+            *) V_PROBLEMS+=("Port $V_MY_PORT is open, but it does not answer like a VNC server."); V_HAND=$((V_HAND + 1)) ;;
         esac
     fi
     if [ -n "$start" ] || [ "$install" = 1 ]; then
@@ -13908,23 +14518,66 @@ cl_vnc_judge() {
             unknown) V_UNREAD=$((V_UNREAD + 1)) ;;
         esac
     fi
+    # (TigerVNC 1.16 looks at that before every start, and does not start then)
+    if [ "$rh" = 1 ] && [ "$V_PW_OPEN" = 1 ] && [ "$V_MY_KIND" != 'other' ]; then
+        V_PROBLEMS+=('Other people on this computer can read your VNC password file. With such a file the VNC server does not start.')
+        rights=1
+    fi
     case $V_FW in
         ufw | firewalld)
-            if [ "$V_FW_OPEN" = 0 ]; then
-                if [ "$V_FW_DENY" = 1 ]; then V_PROBLEMS+=("The firewall of this computer (ufw) has a rule that refuses port $V_PORT ($V_FW_RULE).")
+            if cl_vnc_fw_part; then :                   # somebody's choice: the page says so, and it stays
+            elif [ "$V_FW_OPEN" != 1 ]; then
+                if [ "$V_FW_DENY" = 1 ]; then V_PROBLEMS+=("The firewall of this computer ($V_FW) has a rule that refuses port $V_PORT ($V_FW_RULE).")
+                elif [ "$V_FW_OPEN" = 2 ]; then V_PROBLEMS+=("The firewall of this computer ($V_FW) lets port $V_PORT in for only a part of the network: $V_FW_NOTE.")
                 else V_PROBLEMS+=("The firewall of this computer ($V_FW) is on and does not let port $V_PORT in."); fi
-                [ "$V_FW" = 'ufw' ] && ufw=1
+                # firewalld: only through the door (Red Hat), and not past a rule that refuses: it comes before all others there
+                if [ "$V_FW" = 'ufw' ] || { [ "$rh" = 1 ] && [ "$V_FW_DENY" != 1 ]; }; then fw=$V_FW; else V_HAND=$((V_HAND + 1)); fi
             fi
             ;;
         other | unknown) V_UNREAD=$((V_UNREAD + 1)) ;;
     esac
-    if [ "$V_BOOT" = 'no' ] && { [ "$kind" = 'tiger' ] || [ "$kind" = 'tight' ]; }; then boot=1; fi
+    if [ "$V_BOOT" = 'no' ]; then case $kind in tiger | unit) boot=1 ;; tight) cl_vnc_tight_of || boot=1 ;; esac; fi
+    if [ -n "$V_CF_SYS" ]; then
+        # with such a line in the file that binds every account no server can be started here as this page promises it
+        V_PROBLEMS=("$V_CF_SYS" ${V_PROBLEMS[@]+"${V_PROBLEMS[@]}"})
+        return 0
+    fi
     [ "$install" = 1 ] && V_FIXES+=('install')
     [ "$password" = 1 ] && V_FIXES+=('password')
+    [ "$rights" = 1 ] && V_FIXES+=('rights')
+    # (not in the way of VNC, so not one of the problems)
+    if [ -n "$start" ] || [ "$kind" = 'unit' ]; then case $V_GATE in missing | later) V_FIXES+=('gate') ;; esac; fi
     [ -n "$start" ] && V_FIXES+=("$start")
-    [ "$ufw" = 1 ] && V_FIXES+=('ufw')
+    [ -n "$fw" ] && V_FIXES+=("$fw")
     [ "$boot" = 1 ] && V_FIXES+=('boot')
     return 0
+}
+
+cl_vnc_coming() {
+    # After a start of the computer the service of the person's VNC server counts as started some seconds before the server listens (6 seconds
+    # were measured on Red Hat 10.3). A page that is opened right then waits for it, as long as that service is younger than 30 seconds.
+    local state born now said=0 line
+    while [ -z "$V_MY_PORT" ] && [ "$V_SS_OK" = 1 ] && [ -n "$V_BOOT_UNIT" ]; do
+        cl_read -t 5 systemctl show -p ActiveState -p InactiveExitTimestampMonotonic "$V_BOOT_UNIT" || break
+        state=''; born=''; now=''
+        while IFS= read -r line; do
+            case $line in
+                ActiveState=*) state=${line#*=} ;;
+                InactiveExitTimestampMonotonic=*) born=${line#*=} ;;
+            esac
+        done <<<"$CL_OUT"
+        case $state in active | activating) ;; *) break ;; esac
+        { read -r now _ <"$V_ROOT/proc/uptime"; } 2>/dev/null || break
+        now=${now%%.*}
+        [[ $now =~ ^[0-9]{1,10}$ && $born =~ ^[0-9]{1,17}$ ]] || break
+        now=$((10#$now - 10#$born / 1000000))
+        if [ "$now" -lt 0 ] || [ "$now" -ge 30 ]; then break; fi
+        [ "$said" = 1 ] || cl_busy 'Your VNC server is just starting. Waiting until it answers...'
+        said=1
+        sleep 1
+        cl_vnc_read_listen; cl_vnc_find_mine
+    done
+    [ "$said" = 0 ] || cl_vnc_read_boot
 }
 
 cl_vnc_read() {
@@ -13934,16 +14587,20 @@ cl_vnc_read() {
     cl_vnc_read_person
     cl_vnc_read_desktop
     cl_vnc_read_servers
+    cl_vnc_gate_read
+    cl_vnc_read_boot
     cl_vnc_read_listen
     cl_vnc_find_mine
+    cl_vnc_coming
+    case $V_MY_KIND in '' | tiger | tight) ;; *) V_SM_GNOME=0 ;; esac      # (a server of another kind, x11vnc, shows what it wants)
+    if cl_vnc_rh; then cl_vnc_conf_plan; fi
     V_PORT=5901
     if [ -n "$V_MY_PORT" ]; then
         V_PORT=$V_MY_PORT
         case $V_MY_SCOPE in all | local) ;; *) host=${V_MY_SCOPE#[}; host=${host%]} ;; esac
         cl_vnc_ask "$host" "$V_MY_PORT" "$V_MY_PID" "$V_MY_START"
-    elif [ -n "$V_NEW_DISP" ]; then V_PORT=$((5900 + V_NEW_DISP))
+    elif [ -n "$V_NEW_DISP" ]; then V_PORT=${V_CF_PORT:-$((5900 + V_NEW_DISP))}
     fi
-    cl_vnc_read_boot
     cl_vnc_read_firewall
     cl_vnc_judge
     return 0
@@ -13963,6 +14620,12 @@ cl_vnc_logfile() {
     done
     CL_OUT=$best
     [ -n "$best" ]
+}
+
+cl_vnc_log_place() {
+    # -> CL_OUT: where cl_vnc_logfile looks, in words
+    CL_OUT='the folder .vnc of your home folder'
+    if cl_vnc_rh; then CL_OUT='the folders .local/state/tigervnc and .vnc of your home folder'; fi
 }
 
 cl_vnc_log_line() {
@@ -13989,11 +14652,12 @@ cl_vnc_log_line() {
         esac
     else
         case $line in
-            ' Connections: accepted: '*) V_EV='arrive'; addr=${line#*accepted: } ;;
-            ' VNCSConnST:'*'closing '*': '*[Aa]'uthentication fail'*) V_EV='wrong'; addr=${line#*closing }; addr=${addr%%: *} ;;
+            # (these words begin with a capital letter since TigerVNC 1.16)
+            ' Connections: '[Aa]'ccepted: '*) V_EV='arrive'; addr=${line#*[Aa]ccepted: } ;;
+            ' VNCSConnST:'*[Cc]'losing '*': '*[Aa]'uthentication fail'*) V_EV='wrong'; addr=${line#*[Cc]losing }; addr=${addr%%: *} ;;
             ' VNCSConnST:'*'Client pixel format'*) V_EV='in'; addr=$V_LG_ADDR ;;
-            ' Connections: closed: '*) V_EV='gone'; addr=${line#*closed: } ;;
-            ' Connections: blacklisted: '*) V_EV='locked'; addr=${line#*blacklisted: } ;;
+            ' Connections: '[Cc]'losed: '*) V_EV='gone'; addr=${line#*[Cc]losed: } ;;
+            ' Connections: '[Bb]'lacklisted: '*) V_EV='locked'; addr=${line#*[Bb]lacklisted: } ;;
             *) return 0 ;;
         esac
         if [[ $addr =~ $re_port ]]; then addr=${BASH_REMATCH[1]}; fi
@@ -14038,12 +14702,15 @@ cl_vnc_log_count() {
 
 cl_vnc_tries() {
     # LAST TRIES FROM OUTSIDE -> page lines
-    local file text where='the log' total
+    local file text where='the log' total disp
     cl_head 'Last tries from outside'
     if [ "$V_ROOTSELF" = 1 ] || [ -z "$V_HOME" ]; then cl_line INFO 'Shown for your own VNC server only, and there is none for this account.'; return 0; fi
-    if ! cl_vnc_logfile "${V_MY_DISP:-${V_BOOT_DISP:-1}}"; then
+    disp=${V_MY_DISP:-${V_BOOT_DISP:-1}}
+    if [ -z "$V_MY_DISP$V_BOOT_DISP" ] && [ "$V_NEW_OWN" = 1 ]; then disp=$V_NEW_DISP; fi
+    if ! cl_vnc_logfile "$disp"; then
+        cl_vnc_log_place
         if [ -z "$V_MY_PORT" ]; then cl_line INFO 'Your VNC server is not running and has left no log, so there is nothing to show.'
-        else cl_line '??' 'The toolbox found no log of your VNC server (it looks in the folder .vnc of your home folder), so it cannot show who tried to connect.'; fi
+        else cl_line '??' "The toolbox found no log of your VNC server (it looks in $CL_OUT), so it cannot show who tried to connect."; fi
         return 0
     fi
     file=$CL_OUT
@@ -14075,9 +14742,23 @@ cl_vnc_tries() {
 
 # ---- the page -------------------------------------------------------------------------------
 
+cl_vnc_fwd_line() {
+    # cl_vnc_fwd_line PORT - the line about firewalld on Red Hat, when it does not let the port in
+    local port=$1 zone='' fw='The firewall of this computer (firewalld)'
+    if [ "$V_FW_DENY" = 1 ]; then
+        # such a rule comes before everything that lets a port in, so opening the port would not help
+        for zone in $V_FW_ZONES; do [[ ${CL_FWD_TEXT[$zone]:-} != *"$V_FW_RULE"* ]] || break; done
+        cl_line FAIL "$fw has a rule in the zone $zone that refuses port $port: $V_FW_RULE. Somebody may have wanted that, so the toolbox does not take it away. To take it away yourself: sudo firewall-cmd --zone=$zone --remove-rich-rule='$V_FW_RULE' and then the same line once more with --permanent (or the rule is back after the next start)."
+    elif [ "$V_FW_OPEN" = 2 ]; then cl_line FAIL "$fw lets port $port in for only a part of the network: $V_FW_NOTE. F opens that one port; the firewall stays on."
+    else cl_line FAIL "$fw is on and does not let port $port in${V_FW_ZONES:+ (zone $V_FW_ZONES)}. F opens that one port; the firewall stays on."; fi
+}
+
 cl_vnc_page() {
     # Builds the page from what cl_vnc_read found.
-    local n=${#V_PROBLEMS[@]} i row text port=$V_PORT scope addr
+    local n=${#V_PROBLEMS[@]} i row text port=$V_PORT scope addr rh=0 bys=1
+    if cl_vnc_rh; then rh=1; fi
+    # (bys: S can stop and start this server. It leaves another program alone, and on Red Hat also one that the service of TigerVNC does not run)
+    if [ "$V_MY_KIND" = 'other' ] || { [ "$rh" = 1 ] && [ "$V_MY_KIND" != 'unit' ]; }; then bys=0; fi
     cl_page_begin 'Remote desktop (VNC)'
     if [ "$V_ROOTSELF" = 1 ]; then
         cl_line INFO 'You are working as root itself. The page shows what is on this computer, but the toolbox never starts a VNC server for root: sign in with your own account and start the toolbox from there with sudo.'
@@ -14090,8 +14771,14 @@ cl_vnc_page() {
         [ "$V_RFB_SIGN" = 'other' ] && text='asks for a sign-in'
         cl_line OK "VNC is ready here on port $port: your VNC server answers and $text, and nothing on this computer keeps other computers away from it. Whether a connection from outside arrives shows under \"Last tries from outside\" and with W."
         if cl_vnc_fix boot; then cl_line INFO 'One thing is left: it does not start by itself when the computer starts. F sets that up.'; fi
+        if cl_vnc_fix gate; then cl_line INFO 'At the screen of the VM GNOME does not let you sign in while your VNC server runs. F sets that right.'; fi
+        if [ "$V_SM_GNOME" = 1 ]; then cl_line WARN 'But the desktop it shows is GNOME, and that one did not come up in VNC when it was tried. "The desktop" says what helps.'; fi
     elif [ "${#V_FIXES[@]}" -eq 0 ]; then
         cl_line FAIL 'Something stands in the way of VNC here, and the toolbox cannot set it right by itself. The lines below say what it is.'
+    elif [ "$V_HAND" -ge "$n" ]; then
+        if [ "$n" -eq 1 ]; then cl_line FAIL 'One thing stands in the way of VNC here, and the toolbox cannot set it right by itself. The lines below say what it is.'
+        else cl_line FAIL "$n things stand in the way of VNC here, and the toolbox cannot set them right by itself. The lines below say what they are."; fi
+    elif [ "$V_HAND" -gt 0 ]; then cl_line FAIL "$n things stand in the way of VNC here. F sets up what the toolbox can; the lines below say what is left to you."
     elif [ "$n" -eq 1 ]; then cl_line FAIL 'One thing stands in the way of VNC here. F sets it up.'
     else cl_line FAIL "$n things stand in the way of VNC here. F sets it up."; fi
 
@@ -14099,19 +14786,50 @@ cl_vnc_page() {
     cl_line '' 'VNC shows a desktop: windows, a mouse pointer. A VNC server of the usual kind makes a desktop of its own for you; it is not the picture on the screen of the VM.'
     if [ -n "$V_DESK" ]; then
         cl_line OK "A desktop is installed: $V_DESK."
-        if [ "$V_DESK_XFCE" != 1 ]; then cl_line INFO 'The toolbox was tried with the Xfce desktop only. Other desktops can need settings of their own for VNC.'; fi
+        if [ "$rh" = 1 ]; then
+            if [ "$V_DESK_ICE" != 1 ]; then cl_line INFO 'On Red Hat the toolbox was tried with the small desktop IceWM only. Other desktops can need settings of their own for VNC.'; fi
+        elif [ "$V_SM_GNOME" = 1 ]; then :
+        elif [ "$V_DESK_XFCE" != 1 ]; then cl_line INFO 'The toolbox was tried with the Xfce desktop only. Other desktops can need settings of their own for VNC.'; fi
+    elif [ "$rh" = 1 ]; then
+        cl_line FAIL 'No desktop that a VNC server can show is installed. F installs a small one (IceWM, with a terminal window, Firefox and a file manager).'
     else
         cl_line FAIL 'No desktop is installed. A server without one (Ubuntu Server as it is delivered) has nothing to show over VNC. F installs a small one (Xfce).'
     fi
+    if [ "$V_SM_GNOME" = 1 ]; then
+        cl_line WARN 'A VNC server shows GNOME here, and GNOME did not come up in it when that was tried on Ubuntu 24.04: the VNC window only said "Oh no! Something has gone wrong". The small desktop Xfce works in VNC, and the screen of the VM keeps GNOME. This lets VNC show Xfce:'
+        [ "$V_DESK_XFCE" = 1 ] || cl_kv 'Install it' 'sudo apt install xfce4 xfce4-terminal dbus-x11'
+        cl_kv 'Choose it' 'sudo update-alternatives --config x-session-manager'
+        cl_line '' 'It shows a list: type the number of startxfce4. After that S starts your VNC server with it (when it runs already, press S twice: stop, then start).'
+    fi
+    [ "$V_GNOME" = 1 ] && cl_line INFO 'The desktop of the system itself (GNOME) does not run inside a VNC server on this version of Red Hat. So VNC shows a small desktop of its own, not the one from the screen of the VM.'
     if [ -n "$V_DM" ]; then
         if [ "$V_GREETER" = 1 ]; then cl_line INFO "The screen of the VM shows a sign-in screen ($V_DM). VNC does not use it."
         else cl_line INFO "A sign-in screen runs for the screen of the VM ($V_DM). VNC does not use it."; fi
     elif [ -n "$V_DESK" ]; then cl_line INFO 'No sign-in screen runs for the screen of the VM (it shows text only). VNC does not need one.'; fi
+    text='GNOME does not let you sign in at the screen of the VM (it says "Session Already Running", and its button "Force Stop" does not help).'
+    if [[ $V_DM != gdm* ]]; then :                      # (GNOME's sign-in screen does not run)
+    elif [ "$rh" = 1 ]; then
+        # only for a server that the service of TigerVNC runs, or will run after a restart: another one does not stand in the way of GNOME
+        if [ "$V_MY_KIND" != 'unit' ] && { [ -n "$V_MY_PORT" ] || [ "$V_BOOT" != 'yes' ]; }; then :
+        elif cl_vnc_fix gate; then cl_line WARN "While your VNC server runs, $text F changes that. Until then stop the VNC server first, with S."
+        elif [ "$V_GATE" = 'missing' ]; then cl_line WARN "While your VNC server runs, $text Stop the VNC server first, with S."
+        elif [ "$V_GATE" = 'no' ]; then
+            # (somebody has changed that file: what counts is whether the session of this server is in the way)
+            if [ "$V_VNC_X11" = 1 ]; then cl_line WARN "While your VNC server runs, $text Stop the VNC server first, with S. The toolbox does not change that here, because TigerVNC's sign-in file (/etc/pam.d/tigervnc) is not the one it knows. And while you are signed in at the screen, the windows of some programs that you open in VNC appear there."; fi
+        elif [ "$V_GATE" = 'ok' ] && [ "$V_VNC_X11" = 1 ]; then cl_line WARN "Your VNC server was started before the toolbox set the sign-in at the screen right. Until its next start $text S pressed twice (stop, then start) starts it again."
+        elif [ "$V_GATE" = 'ok' ]; then cl_line OK 'You can sign in at the screen of the VM while your VNC server runs: GNOME lets you in.'; fi
+    elif [ "$V_VNC_X11" = 1 ]; then
+        cl_line WARN "Your VNC server was started by its service, as after a start of the computer. While it runs, $text S stops it: use the toolbox in a text window at the screen (Ctrl+Alt+F3) or over SSH for that. Then sign in, and S starts it again: VNC and GNOME work side by side until the next restart."
+    elif [ "$V_BOOT" = 'yes' ] && [ "$V_KIND" != 'tight' ]; then
+        cl_line INFO 'After a restart of the computer GNOME does not let you sign in at the screen of the VM while your VNC server runs (it says "Session Already Running"). Then S stops the server, and after the sign-in S starts it again.'
+    fi
     if [ "$V_SESS_READ" != 1 ]; then
         if [ -n "$V_DESK" ]; then cl_line '??' 'Who is signed in at the screen of the VM could not be read.'; fi
     elif [ -n "$V_AT_SCREEN" ]; then
         cl_line INFO "Signed in at the desktop on the screen of the VM: $V_AT_SCREEN."
-        if [[ " $V_AT_SCREEN " == *" $CL_PERSON "* ]]; then cl_line WARN 'That is you. Some desktops do not start a second time for the same person: if the VNC window stays grey or empty, sign out at the screen of the VM first.'; fi
+        if [[ " $V_AT_SCREEN " != *" $CL_PERSON "* ]]; then :
+        elif [ "$rh" = 1 ] && { [ "$V_DESK_ICE" = 1 ] || [ -z "$V_DESK" ]; }; then cl_line INFO 'That is you. The small desktop in VNC can be open at the same time. As long as you are signed in at the screen, the browser symbol in its bar does nothing: there Firefox opens from the menu.'
+        else cl_line WARN 'That is you. Some desktops do not start a second time for the same person: if the VNC window stays grey or empty, sign out at the screen of the VM first.'; fi
     elif [ -n "$V_DM" ]; then cl_line INFO 'Nobody is signed in at the desktop on the screen of the VM.'; fi
 
     cl_head 'The VNC server'
@@ -14121,7 +14839,10 @@ cl_vnc_page() {
     if [ -n "$text" ]; then
         cl_line OK "Installed: $text."
         if [ "$V_HAVE_TIGER" = 1 ] && [ "$V_HAVE_TIGHT" = 1 ]; then cl_vnc_kind_name "$V_KIND"; cl_line INFO "The toolbox uses $CL_OUT, the one this computer starts as \"vncserver\"."; fi
+        [ -n "$V_FROM" ] && cl_line INFO "It comes from the $V_FROM (tigervnc.org), not from Red Hat. It gets no updates together with the system."
+    elif [ "$rh" = 1 ]; then cl_line FAIL 'No VNC server that the toolbox can start is installed. This version of Red Hat has none of its own; F installs the one of the TigerVNC project.'
     else cl_line FAIL 'No VNC server that the toolbox can start is installed. F installs one (TigerVNC).'; fi
+    [ -n "$V_CF_SYS" ] && cl_line FAIL "$V_CF_SYS"
     [ -n "$V_OTHERS" ] && cl_line INFO "Also installed: $V_OTHERS. The toolbox shows these when they listen, but does not set them up."
     case $V_XRDP in
         1) cl_line INFO 'xrdp is installed. That is Remote Desktop (the Windows kind, port 3389), not VNC; this page does not deal with it.' ;;
@@ -14132,7 +14853,9 @@ cl_vnc_page() {
     elif [ "${#V_L_PORT[@]}" -eq 0 ]; then
         cl_line INFO 'No VNC server is running on this computer right now.'
     else
-        cl_line '' 'Running now (display :1 is port 5901, display :2 is port 5902, and so on):'
+        text=' (display :1 is port 5901, display :2 is port 5902, and so on)'
+        for i in "${!V_L_PORT[@]}"; do if [ -n "${V_L_DISP[i]}" ] && [ "${V_L_PORT[i]}" != "$((5900 + V_L_DISP[i]))" ]; then text=''; fi; done
+        cl_line '' "Running now$text:"
         printf -v row '%-8s %-6s %-14s %-12s %s' 'Display' 'Port' 'Whose' 'Program' 'Who can connect'
         cl_row "$row"
         for i in "${!V_L_PORT[@]}"; do
@@ -14150,7 +14873,12 @@ cl_vnc_page() {
     if [ -n "$V_MY_PORT" ]; then
         case $V_MY_SCOPE in
             all) cl_line OK "Your server listens for other computers on port $V_MY_PORT." ;;
-            local) cl_line FAIL "Your server listens only for this computer itself (that is how TigerVNC starts when it is not told otherwise). No other computer can connect. F starts it again so that others can." ;;
+            local)
+                if [ "$rh" != 1 ] && [ "$bys" = 1 ]; then cl_line FAIL "Your server listens only for this computer itself (that is how TigerVNC starts when it is not told otherwise). No other computer can connect. F starts it again so that others can."
+                elif [ "$V_MY_KIND" = 'unit' ] && [ -n "$V_CF_SAY" ]; then cl_line FAIL 'Your server listens only for this computer itself (its settings say so). No other computer can connect. F puts the settings right and starts it again.'
+                elif [ "$V_MY_KIND" = 'unit' ] && [ -z "$V_CF_SYS" ]; then cl_line FAIL 'Your server listens only for this computer itself. No other computer can connect. Its settings do not say that any more, so a new start is enough: F starts it again.'
+                else cl_line FAIL 'Your server listens only for this computer itself. No other computer can connect.'; fi
+                ;;
             *) cl_line INFO "Your server listens only on the address $V_MY_SCOPE of this computer." ;;
         esac
         case $V_RFB in
@@ -14159,19 +14887,34 @@ cl_vnc_page() {
                 text="Asked from this computer, the port answers as a VNC server ($V_RFB_VER)."
                 [ -n "$V_RFB_KEPT" ] && text="Asked from this computer on $V_RFB_KEPT, the port answered as a VNC server ($V_RFB_VER)."
                 case $V_RFB_SIGN in
-                    nopass) cl_line FAIL "$text It lets people in WITHOUT a password (the sign-in it offers: $CL_OUT). F starts it again so that it asks for one." ;;
+                    nopass)
+                        text+=" It lets people in WITHOUT a password (the sign-in it offers: $CL_OUT)."
+                        if [ "$bys" = 1 ] && [ -z "$V_CF_SYS" ]; then text+=' F starts it again so that it asks for one.'; fi
+                        cl_line FAIL "$text"
+                        ;;
                     own) cl_line OK "$text It has a password of its own; the sign-in it offers: $CL_OUT." ;;
                     other) cl_line OK "$text It asks for a sign-in, but not for a VNC password of its own; it offers: $CL_OUT." ;;
                     *) cl_line '??' "The port answers as a VNC server ($V_RFB_VER), but the toolbox could not read which kind of sign-in it asks for${CL_OUT:+ (it offers: $CL_OUT)}. So it cannot say that a password is needed.${V_RFB_KEPT:+ That was on $V_RFB_KEPT.}" ;;
                 esac
-                if [ -n "$V_RFB_KEPT" ]; then cl_line '' 'The toolbox asks a running server only once: a VNC server counts every look that ends without a sign-in. After S (stop, then start) it asks again.'; fi
+                if [ -n "$V_RFB_KEPT" ]; then
+                    text='S (stop, then start)'; [ "$bys" = 1 ] || text='a new start of that server'
+                    cl_line '' "The toolbox asks a running server only once: a VNC server counts every look that ends without a sign-in. After $text it asks again."
+                fi
                 ;;
             refused) cl_line '??' "The port answers as a VNC server, but it turned the toolbox's look away${V_RFB_TEXT:+ (it says: $V_RFB_TEXT)}, so the toolbox cannot say which sign-in it asks for. A VNC server does that for a while to an address that connected several times without a correct sign-in. Here that address is this computer itself, so a connection through an SSH tunnel can meet the same; other computers are not touched by it. It passes by itself, a correct sign-in clears it, and so does S (stop, then start)." ;;
-            half) cl_line FAIL "The port starts to answer like a VNC server ($V_RFB_VER) and then says nothing more. S stops and starts your server." ;;
+            half) text="The port starts to answer like a VNC server ($V_RFB_VER) and then says nothing more."; [ "$bys" = 0 ] || text+=' S stops and starts your server.'; cl_line FAIL "$text" ;;
             other) cl_line FAIL "Port $V_MY_PORT answers, but not like a VNC server (it says: $V_RFB_TEXT)." ;;
-            *) cl_line FAIL "Port $V_MY_PORT is open, but nothing answered the toolbox there within a few seconds. S stops and starts your server." ;;
+            *) text="Port $V_MY_PORT is open, but nothing answered the toolbox there within a few seconds."; [ "$bys" = 0 ] || text+=' S stops and starts your server.'; cl_line FAIL "$text" ;;
         esac
-        if [ -n "$V_MY_X11" ]; then cl_line WARN "Your server also holds port $V_MY_X11 open for other computers. That port is for X11 programs, VNC does not need it, and it is better closed. Stop the server and start it again with S: the toolbox starts it without that port."; fi
+        if [ "$V_MY_KIND" = 'unit' ] || [ "$V_MY_KIND" = 'tiger' ]; then cl_line '' 'Logging out inside the VNC desktop ends the VNC server; S starts it again.'
+        elif [ "$V_MY_KIND" = 'tight' ]; then cl_line '' 'After a log-out inside the VNC desktop its window stays empty. S pressed twice (stop, then start) brings a new desktop.'
+        elif [ "$rh" = 1 ]; then cl_line INFO "The service of TigerVNC does not run it: it was started by hand, or it is another program (${V_MY_PROG:-not known}). The toolbox does not stop or change it."
+        elif [ "$V_MY_KIND" = 'other' ]; then cl_line INFO "It is not one of the VNC servers that the toolbox sets up (${V_MY_PROG:-not known}). The toolbox does not stop or change it."; fi
+        if [ -n "$V_MY_X11" ]; then
+            text="Your server also holds port $V_MY_X11 open for other computers. That port is for X11 programs, VNC does not need it, and it is better closed."
+            [ "$bys" = 0 ] || text+=' Stop the server and start it again with S: the toolbox starts it without that port.'
+            cl_line WARN "$text"
+        fi
     fi
     case $V_BOOT in
         yes) cl_line OK "It starts by itself when the computer starts (the service $V_BOOT_UNIT${V_BOOT_DISP:+, display :$V_BOOT_DISP})." ;;
@@ -14179,6 +14922,7 @@ cl_vnc_page() {
         *)
             if [ "$V_ROOTSELF" = 1 ] || [ -z "$V_HOME" ]; then :
             elif cl_vnc_fix boot; then cl_line WARN 'The toolbox found nothing that starts your VNC server when the computer starts: after a restart it is gone until somebody starts it. F sets that up.'
+            elif [ "${V_MY_KIND:-$V_KIND}" = 'tight' ] && cl_vnc_tight_of; then cl_line INFO "Your VNC server does not start by itself when the computer starts: there is one service for that ($V_TIGHT_UNIT), and it starts the VNC server of $CL_OUT. S starts yours."
             else cl_line INFO 'The toolbox found nothing that starts your VNC server when the computer starts.'; fi
             ;;
     esac
@@ -14188,12 +14932,21 @@ cl_vnc_page() {
         none) cl_line OK 'No firewall on this computer is in the way (none is switched on).' ;;
         ufw | firewalld)
             if [ "$V_FW_OPEN" = 1 ]; then cl_line OK "The firewall of this computer ($V_FW) lets port $port in${V_FW_NOTE:+ ($V_FW_NOTE)}."
+            elif cl_vnc_fw_part; then cl_line INFO "The firewall of this computer ($V_FW) lets port $port in for only a part of the network: $V_FW_NOTE${V_FW_RULE:+ ($V_FW_RULE)}. That looks like a choice somebody made, so it does not count as a fault."
+            elif [ "$V_FW" = 'firewalld' ] && [ "$rh" = 1 ]; then cl_vnc_fwd_line "$port"
             elif [ "$V_FW" = 'ufw' ] && [ "$V_FW_DENY" = 1 ]; then cl_line FAIL "The firewall of this computer (ufw) has a rule that refuses port $port ($V_FW_RULE). F opens the port all the same, after its question; U brings that rule back."
             elif [ "$V_FW" = 'ufw' ]; then cl_line FAIL "The firewall of this computer (ufw) is on and does not let port $port in. F opens that one port; the firewall stays on."
             else cl_line FAIL "The firewall of this computer (firewalld) is on and does not let port $port in. The toolbox does not change firewalld: port $port (TCP) has to be added to its settings by hand."; fi
             ;;
-        other) cl_line '??' "This computer has firewall rules of another kind (nftables or iptables, not ufw or firewalld) that refuse some connections. The toolbox does not read them, so it cannot say whether port $port is let in." ;;
-        *) cl_line '??' "The firewall of this computer could not be read, so the toolbox cannot say whether port $port is let in." ;;
+        other)
+            text='ufw or firewalld'
+            [ "$rh" = 1 ] && text='firewalld'
+            cl_line '??' "This computer has firewall rules of another kind (nftables or iptables, not $text) that refuse some connections. The toolbox does not read them, so it cannot say whether port $port is let in."
+            ;;
+        *)
+            if [ -n "$V_FW_RULE" ] && [ -n "$V_FW_NOTE" ]; then cl_line '??' "The firewall of this computer is on, but $V_FW_NOTE ($V_FW_RULE). So the toolbox cannot say whether port $port is let in, and F does not touch it."
+            else cl_line '??' "The firewall of this computer could not be read${V_FW_NOTE:+ ($V_FW_NOTE)}, so the toolbox cannot say whether port $port is let in."; fi
+            ;;
     esac
 
     cl_head "You ($CL_PERSON)"
@@ -14205,7 +14958,9 @@ cl_vnc_page() {
         case $V_PW in
             has)
                 cl_line OK "You have a VNC password (kept scrambled in $V_PWFILE). It is a password of its own, not the one of your account. P sets a new one."
-                [ "$V_PW_OPEN" = 1 ] && cl_line WARN 'Other people on this computer can read your VNC password file. P writes it again so that only you can.'
+                if [ "$V_PW_OPEN" != 1 ]; then :
+                elif [ "$rh" = 1 ]; then cl_line FAIL 'Other people on this computer can read your VNC password file. With such a file TigerVNC does not start. F corrects its rights, so that only you can read it.'
+                else cl_line WARN 'Other people on this computer can read your VNC password file. P writes it again so that only you can.'; fi
                 ;;
             none)
                 if [ -n "$V_MY_PORT" ]; then cl_line INFO "The toolbox found no VNC password file of yours ($V_PWFILE). Your running server asks for a password it got elsewhere. P sets one here; the toolbox needs it to start the server again."
@@ -14213,8 +14968,11 @@ cl_vnc_page() {
                 ;;
             *) cl_line '??' 'Whether you have a VNC password could not be read.' ;;
         esac
+        [ -n "$V_CF_PW" ] && cl_line WARN "$V_CF_PW"
         if [ -n "$V_MY_PORT" ]; then
-            cl_line OK "Your VNC server is running: display :${V_MY_DISP:-?}, port $V_MY_PORT. S stops it."
+            text=' S stops it.'
+            [ "$bys" = 1 ] || text=''
+            cl_line OK "Your VNC server is running: display :${V_MY_DISP:-?}, port $V_MY_PORT.$text"
             if [ "$V_MY_SCOPE" != 'local' ]; then
                 cl_vnc_addresses
                 if [ -z "$CL_OUT" ]; then cl_line WARN 'This computer has no network address, so nobody can reach it. See Network and firewall > Network.'
@@ -14226,8 +14984,10 @@ cl_vnc_page() {
             fi
         elif [ "$V_SS_OK" = 1 ]; then
             cl_line FAIL 'Your VNC server is not running. F sets up everything that is missing and starts it; S only starts it.'
-            [ -n "$V_NEW_WHY" ] && [ -n "$V_NEW_DISP" ] && cl_line INFO "Display :1 cannot be used ($V_NEW_WHY), so the toolbox would take display :$V_NEW_DISP, port $((5900 + V_NEW_DISP))."
+            [ -n "$V_NEW_WHY" ] && [ -n "$V_NEW_DISP" ] && cl_line INFO "Display :1 cannot be used ($V_NEW_WHY), so the toolbox would take display :$V_NEW_DISP, port $port."
+            [ -z "$V_NEW_WHY" ] && [ "$V_NEW_OWN" = 1 ] && [ "$V_NEW_DISP" != 1 ] && cl_line INFO "Your name stands for display :$V_NEW_DISP in TigerVNC's list (/etc/tigervnc/vncserver.users), so the toolbox takes that one, port $port."
         fi
+        [ -n "$V_CF_SAY" ] && [ -n "$V_KIND" ] && cl_line WARN "$V_CF_SAY F and S do that before they start the server; U brings the file from before back."
         cl_vnc_tunnel_line "$port"
         cl_line '' "VNC itself is not encrypted. Across a network you do not trust, send it through SSH instead. On your PC:  $CL_OUT  and then the VNC program to  localhost:$port"
     fi
@@ -14236,8 +14996,13 @@ cl_vnc_page() {
 
     cl_head 'If this is a CloudShare machine'
     cl_line '' "CloudShare's help says: in the settings of the VM, \"Allow VNC\" must be ON. Then you connect in the browser with CloudShare's own VNC client, or with any VNC program."
-    cl_line '' "It says to use port 5901 (that is display :1) and the VNC password: the one of the VNC server, not the one of your account."
-    if [ -n "$V_HOME" ] && [ "$V_ROOTSELF" != 1 ] && [ "$port" != 5901 ]; then cl_line WARN "Your VNC server uses port $port, not 5901. CloudShare's help names 5901 only."; fi
+    text=' (that is display :1)'
+    if [ "$port" = 5901 ] && [ "${V_MY_DISP:-${V_NEW_DISP:-1}}" != 1 ]; then text=''; fi
+    cl_line '' "It says to use port 5901$text and the VNC password: the one of the VNC server, not the one of your account."
+    if [ -n "$V_HOME" ] && [ "$V_ROOTSELF" != 1 ] && [ "$port" != 5901 ]; then
+        cl_vnc_5901_way
+        cl_line WARN "Your VNC server uses port $port, not 5901. CloudShare's help names 5901 only.${CL_OUT:+ $CL_OUT}"
+    fi
     cl_line '' 'The toolbox cannot see or change the settings in CloudShare. This is taken from its help pages; it was not tried from here.'
     cl_blank
     cl_line '' 'Never done by this page: a VNC server without a password or for root, an extra port (X11) left open for other computers, the firewall switched off, a password shown or written to the log. The VNC password is kept in one place only: your own password file.'
@@ -14282,8 +15047,10 @@ cl_vnc_write_password() {
     # the password goes in on standard input, as the person, into a new file that takes the place of the old one
     # only when it is not empty. Only the person can read the file (rights 600). The password is cleared afterwards.
     local tool=$1 rc
-    cl_run_in "$V_SECRET" runuser -u "$V_AS" -- env -i "HOME=$V_HOME" "USER=$V_AS" "LOGNAME=$V_AS" "PATH=$V_PATH" \
-        /bin/sh -c 'umask 077; cd "$HOME" || exit 1; mkdir -p .vnc || exit 1; rm -f .vnc/passwd.cyberlab-new; "$1" -f >.vnc/passwd.cyberlab-new && [ -s .vnc/passwd.cyberlab-new ] && chmod 600 .vnc/passwd.cyberlab-new && mv -f .vnc/passwd.cyberlab-new .vnc/passwd && exit 0; rm -f .vnc/passwd.cyberlab-new; exit 1' sh "$tool"
+    local text='umask 077; cd "$HOME" || exit 1; mkdir -p .vnc || exit 1; rm -f .vnc/passwd.cyberlab-new; "$1" -f >.vnc/passwd.cyberlab-new && [ -s .vnc/passwd.cyberlab-new ] && chmod 600 .vnc/passwd.cyberlab-new && mv -f .vnc/passwd.cyberlab-new .vnc/passwd && exit 0; rm -f .vnc/passwd.cyberlab-new; exit 1'
+    # (the folder is one of two fixed names, .vnc or .config/tigervnc: cl_vnc_person_env)
+    text=${text//.vnc/"${V_CONFDIR#"$V_HOME/"}"}
+    cl_run_in "$V_SECRET" runuser -u "$V_AS" -- env -i "HOME=$V_HOME" "USER=$V_AS" "LOGNAME=$V_AS" "PATH=$V_PATH" /bin/sh -c "$text" sh "$tool"
     rc=$?
     V_SECRET=''
     CL_OUT=''
@@ -14319,6 +15086,7 @@ cl_vnc_stop() {
     # runs afterwards.
     local kind=$V_MY_KIND disp=$V_MY_DISP port=$V_MY_PORT wrapper pid
     V_WHY=''
+    if [ "$kind" = 'unit' ]; then cl_vnc_unit_down; return; fi
     if ! cl_vnc_wrapper "$kind"; then V_WHY="it is another kind of VNC server (${V_MY_PROG:-not known}) that the toolbox does not stop"; return 1; fi
     wrapper=$CL_OUT
     [[ $disp =~ ^[0-9]{1,2}$ ]] || { V_WHY='the toolbox could not tell which display it uses'; return 1; }
@@ -14346,34 +15114,253 @@ cl_vnc_stop() {
     return 1
 }
 
+cl_vnc_scope() {
+    # cl_vnc_scope PID -> CL_OUT: the session (like session-20.scope) in which this process of the person (V_UID) runs, '' when there is none
+    local line='' re='^0::/user\.slice/user-([0-9]+)\.slice/(session-[A-Za-z0-9]+\.scope)(/|$)'
+    CL_OUT=''
+    [[ $1 =~ ^[0-9]+$ ]] || return 1
+    { IFS= read -r line <"$V_ROOT/proc/$1/cgroup"; } 2>/dev/null
+    [[ $line =~ $re ]] && [ "${BASH_REMATCH[1]}" = "$V_UID" ] || return 1
+    CL_OUT=${BASH_REMATCH[2]}
+}
+
+cl_vnc_unit_down() {
+    # Red Hat: cl_vnc_stop for a server that TigerVNC's service runs (V_MY_*). The service ends the server and its desktop. A helper program of
+    # that session (ssh-agent) stays behind, one more with every start: so the rest of exactly this session is ended too, and no other one
+    local disp=$V_MY_DISP port=$V_MY_PORT scope id
+    [[ $disp =~ ^[0-9]{1,2}$ ]] || { V_WHY='the toolbox could not tell which display it uses'; return 1; }
+    cl_vnc_scope "$V_MY_PID"; scope=$CL_OUT             # (after the stop nothing says any more which session it was)
+    cl_run systemctl stop "vncserver@:$disp.service"
+    if [ "$CL_DRYRUN" != 1 ]; then
+        sleep 1
+        cl_vnc_read_listen; cl_vnc_find_mine "$disp"
+        if [ "$V_MY_PORT" = "$port" ]; then V_WHY="it still listens on port $port"; return 1; fi
+    fi
+    if [ -n "$scope" ] && cl_unit_active "$scope"; then
+        id=${scope#session-}; id=${id%.scope}
+        cl_read loginctl show-session "$id" -p Service --value
+        if [ "$CL_OUT" = 'tigervnc' ]; then cl_run systemctl stop "$scope"; fi
+    fi
+    return 0
+}
+
+cl_vnc_list_text() {
+    # TigerVNC's list of the displays letter for letter -> CL_OUT, with the line break at its end ('' when there is no list). 1 and V_WHY: it could not be read
+    cl_vnc_text "$V_ROOT/etc/tigervnc/vncserver.users" || { V_WHY='the file /etc/tigervnc/vncserver.users could not be read'; return 1; }
+    [ -z "$CL_OUT" ] || [[ $CL_OUT == *$'\n' ]] || CL_OUT+=$'\n'
+    return 0
+}
+
+cl_vnc_list_write() {
+    # cl_vnc_list_write TEXT - the new text of that list; it keeps its rights. '': the list is taken away. -> 1 and V_WHY
+    local file="$V_ROOT/etc/tigervnc/vncserver.users"
+    V_WHY='the file /etc/tigervnc/vncserver.users could not be written'
+    if [ -z "$1" ]; then cl_run rm -f -- "$file"; else cl_vnc_put_file "$file" "$1"; fi
+}
+
+cl_vnc_list_put() {
+    # cl_vnc_list_put DISPLAY - the person's name for that display goes into the list, behind everything that stands there. The list holds the lines of
+    # everybody, so a record never keeps a copy of it, only the note "list N NAME" (cl_vnc_list_take). -> 1 and V_WHY
+    cl_vnc_list_text || return 1
+    [ -n "$CL_OUT" ] || CL_OUT=$V_LIST_HEAD$'\n'
+    cl_vnc_list_write "$CL_OUT:$1=$V_AS"$'\n'
+}
+
+cl_vnc_list_take() {
+    # cl_vnc_list_take DISPLAY NAME - put back: takes the line that cl_vnc_list_put wrote out of the list again. Every other line stays letter for letter,
+    # also one that came later. Of a list that the toolbox made itself nothing is left. -> 1 and V_WHY
+    local old new='' line name
+    cl_vnc_list_text || return 1
+    old=$CL_OUT
+    [ -n "$old" ] || return 0
+    while IFS= read -r line; do
+        if [[ $line =~ ^\ *:$1=(.*)$ ]]; then name=${BASH_REMATCH[1]}; [ "${name%"${name##*[! ]}"}" != "$2" ] || continue; fi
+        new+="$line"$'\n'
+    done <<<"${old%$'\n'}"
+    [ "$new" != "$old" ] || return 0                # (somebody has taken it out already)
+    [ "$new" != "$V_LIST_HEAD"$'\n' ] || new=''
+    cl_vnc_list_write "$new"
+}
+
+cl_vnc_list_in() {
+    # cl_vnc_list_in RECORD_DIR - does this record have to do with TigerVNC's list? 0: yes, by its note | 2: yes, it is from 1.3.0 or older and holds a copy
+    # of the whole list | 1: no
+    cl_undo_get "$1" list && return 0
+    ! grep -Fq "$V_ROOT/etc/tigervnc/vncserver.users" "$1/files.tsv" 2>/dev/null || return 2
+    return 1
+}
+
+cl_vnc_list_old() {
+    # cl_vnc_list_old RECORD_DIR UNIT - put back, after the files of a record of 1.3.0 or older: its old copy of the whole list is back now, and the lines
+    # of people who came later are gone. So what stood there a moment ago (V_LIST_NOW, from cl_undo_before_vnc) is written again, without the line of
+    # this record. -> 1 and V_WHY
+    local now=$V_LIST_NOW n=${2#*vncserver@:} who copy
+    V_LIST_NOW=''
+    n=${n%.service}
+    [ -n "$now" ] && [[ $n =~ ^[0-9]{1,2}$ ]] && cl_vnc_record_who "$1" || return 0
+    who=$CL_OUT
+    cl_vnc_list_text || return 1
+    copy=$CL_OUT
+    cl_vnc_list_write "$now" && cl_vnc_list_take "$n" "$who" && cl_vnc_list_text || return 1
+    # (those versions lost the empty lines at the end of the list: when nothing else is different, the copy is the right one)
+    now=$(printf '%s' "$CL_OUT")
+    [ "$now" != "$(printf '%s' "$copy")" ] || cl_vnc_list_write "$copy"
+}
+
+cl_vnc_record_who() {
+    # cl_vnc_record_who RECORD_DIR -> CL_OUT: for whom F made this record, by its title. 1: not known
+    local what=''
+    CL_OUT=''
+    { IFS= read -r what <"$1/what.txt"; } 2>/dev/null
+    [[ $what =~ set\ up\ for\ (.+)\ on\ port\ [0-9]+$ ]] || return 1
+    CL_OUT=${BASH_REMATCH[1]}
+}
+
+cl_vnc_record_for() {
+    # cl_vnc_record_for RECORD_DIR -> CL_OUT: whose VNC a record of this page is about, by its title (every version writes the name there). 1: not known
+    local what=''
+    CL_OUT=''
+    { IFS= read -r what <"$1/what.txt"; } 2>/dev/null
+    [[ $what =~ ^Remote\ desktop\ \(VNC\):\ .*\ for\ (.+)$ ]] || return 1
+    what=${BASH_REMATCH[1]% (there was none before)}
+    if [[ $what =~ ^(.+)\ on\ port\ [0-9]+$ ]]; then what=${BASH_REMATCH[1]}; fi
+    CL_OUT=$what
+}
+
+cl_vnc_unit_theirs() {
+    # cl_vnc_unit_theirs UNIT NAME - put back: does the list give the display of that service of TigerVNC to somebody else than NAME by now?
+    # Then the service and its start with the computer are theirs. -> 0 and CL_OUT = who
+    local n=${1#*vncserver@:}; n=${n%.service}
+    [[ $1 == *vncserver@:*.service && $n =~ ^[0-9]{1,2}$ ]] && [ -n "$2" ] || return 1
+    cl_vnc_read_users
+    [ -n "${V_USERS[n]:-}" ] && [ "${V_USERS[n]}" != "$2" ] || return 1
+    CL_OUT=${V_USERS[n]}
+}
+
+cl_vnc_unit_line() {
+    # cl_vnc_unit_line DISPLAY - Red Hat: the person's name for that display in the list of TigerVNC, when it is not there yet. -> 1 and V_WHY
+    local disp=$1
+    [ "$CL_DRYRUN" = 1 ] || cl_vnc_read_users           # (a trial run writes nothing: there the line is only remembered)
+    if [ -n "${V_USERS[disp]+x}" ]; then
+        [ "${V_USERS[disp]}" != "$V_AS" ] || return 0
+        V_WHY="display :$disp is given to somebody else in /etc/tigervnc/vncserver.users"
+        return 1
+    fi
+    cl_vnc_list_put "$disp" || return 1
+    V_USERS[disp]=$V_AS
+}
+
+cl_vnc_unit_files() {
+    # cl_vnc_unit_files DISPLAY START - Red Hat: looks once more, right before the record, and tells the caller what will be written: enter=1 (the
+    # person's name in TigerVNC's list), own (files in the home folder). START '': the server is not started, and only a start writes the settings
+    cl_vnc_read_users; cl_vnc_conf_plan
+    [ -n "${V_USERS[$1]+x}" ] || enter=1
+    if [ -n "$2" ] && [ "$V_CF_DO" = 1 ] && ! cl_vnc_saved "$V_CONF"; then own+=("$V_CONF"); fi
+}
+
+cl_vnc_unit_words() {
+    # cl_vnc_unit_words DISPLAY -> CL_OUT: what cl_vnc_unit_up would write, as sentences behind another one ('' when nothing)
+    local text=''
+    [ -n "${V_USERS[$1]+x}" ] || text=" For that your name is entered for display :$1 in TigerVNC's list (/etc/tigervnc/vncserver.users)."
+    if [ -n "$V_CF_ADD" ] && [ -e "$V_CONF" ]; then text+=" Your settings file $V_CONF gets the lines that are missing in it ($V_CF_ADD)."
+    elif [ -n "$V_CF_ADD" ]; then text+=" And your settings file for it is written, $V_CONF ($V_CF_ADD)."; fi
+    CL_OUT="$text${V_CF_SAY:+ $V_CF_SAY}"
+}
+
+cl_vnc_unit_up() {
+    # cl_vnc_unit_up DISPLAY - Red Hat: writes what TigerVNC's service needs, starts it and waits for the server (V_MY_*). What it writes was
+    # saved for "Put it back" by the caller. -> 1 and V_WHY
+    local disp=$1 mode='' since try
+    cl_vnc_unit_line "$disp" || return 1
+    cl_vnc_conf_plan
+    if [ -n "$V_CF_SYS" ]; then V_WHY='a line in /etc/tigervnc/vncserver-config-mandatory is in the way (the page names it)'; return 1; fi
+    if [ "$V_CF_DO" = 1 ]; then
+        cl_as "$V_AS"
+        if [ -e "$V_CONF" ]; then
+            cl_read_own "$V_AS" "$V_CONF" || { V_WHY="your settings file $V_CONF could not be read"; return 1; }
+            cl_read ${CL_AS[@]+"${CL_AS[@]}"} stat -L -c %a -- "$V_CONF"; mode=$CL_OUT
+        fi
+        [[ $mode =~ ^[0-7]{3,4}$ ]] || mode=0644
+        cl_write_own "$V_AS" "$V_CONF" "$mode" "$V_CF_NEW" || { V_WHY="your settings file $V_CONF could not be written"; return 1; }
+    fi
+    printf -v since '%(%s)T' -1
+    if ! cl_run systemctl start "vncserver@:$disp.service"; then
+        cl_clean "${CL_OUT%%$'\n'*}"
+        V_WHY="the service vncserver@:$disp could not be started.${CL_OUT:+ The system said: ${CL_OUT:0:200}}"
+        return 1
+    fi
+    [ "$CL_DRYRUN" != 1 ] || return 0
+    # the service says "started" also when the server refuses a moment later: so the toolbox looks for the server itself
+    for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        sleep 1
+        cl_vnc_read_listen; cl_vnc_find_mine "$disp"
+        if [ "$V_MY_KIND" = 'unit' ] && [ "$V_MY_DISP" = "$disp" ]; then return 0; fi
+        cl_unit_active "vncserver@:$disp.service" || break
+    done
+    cl_vnc_unit_why "$disp" "$since"
+    V_WHY="the service was started, but no VNC server of yours came up: $CL_OUT"
+    # (a server that comes up later would run without the checks behind every start)
+    if cl_unit_active "vncserver@:$disp.service"; then cl_run systemctl stop "vncserver@:$disp.service"; V_WHY+='. The toolbox stopped the service again'; fi
+    return 1
+}
+
+cl_vnc_unit_why() {
+    # cl_vnc_unit_why DISPLAY SINCE - Red Hat: why no server came up after the start at SINCE (seconds since 1970), from the end of its log
+    # -> CL_OUT, a part of a sentence. systemctl does not say it
+    local file line text='' re='couldn.t find "([A-Za-z0-9_.-]+)" on your PATH' none='the toolbox found no log that says why'
+    if ! cl_vnc_logfile "$1"; then CL_OUT=$none; return 0; fi
+    file=$CL_OUT
+    cl_as "$V_AS"
+    cl_read ${CL_AS[@]+"${CL_AS[@]}"} stat -L -c %Y -- "$file"
+    # (what an older log says is not the reason for this one)
+    if ! [[ $CL_OUT =~ ^[0-9]{1,12}$ ]] || [ "$CL_OUT" -lt "$2" ] || ! cl_read ${CL_AS[@]+"${CL_AS[@]}"} tail -n 40 -- "$file"; then CL_OUT=$none; return 0; fi
+    case $CL_OUT in
+        *'no password file created'*) CL_OUT='it found no VNC password file' ;;
+        *'must NOT be accessible by others'*) CL_OUT='other people on this computer can read your VNC password file, and then it does not start (F corrects the rights of that file)' ;;
+        *'server is already running as'*) CL_OUT="something on this computer uses display :$1 already" ;;
+        *'Could not find a desktop session to run'* | *"Couldn't find suitable Xsession"* | *'No command specified for desktop session'*) CL_OUT='it found no desktop that it can show' ;;
+        *)
+            if [[ $CL_OUT =~ $re ]]; then CL_OUT="the program ${BASH_REMATCH[1]}, which it needs, is not on this computer"; return 0; fi
+            while IFS= read -r line; do if [ -n "${line//[[:space:]]/}" ]; then text=$line; fi; done <<<"$CL_OUT"
+            cl_hide "$text"; cl_clean "$CL_OUT"; cl_trim "$CL_OUT"
+            if [ -n "$CL_OUT" ]; then CL_OUT="the last line of its log says: ${CL_OUT:0:200}"; else CL_OUT='its log is empty'; fi
+            ;;
+    esac
+}
+
 cl_vnc_start() {
     # cl_vnc_start KIND DISPLAY - starts the person's VNC server so that other computers can connect, with a
     # password, without the extra X11 port. Then it looks: no answer, a server without a password or an open X11
     # port means the start has failed, and in the last two cases the server is stopped again. -> 1 and V_WHY
-    local kind=$1 disp=$2 port=$((5900 + $2)) wrapper said try
+    local kind=$1 disp=$2 port=$((5900 + $2)) wrapper said='' try
     V_WHY=''
-    cl_vnc_wrapper "$kind" || { V_WHY='the toolbox does not know how to start this VNC server'; return 1; }
+    [ "$kind" = 'unit' ] || cl_vnc_wrapper "$kind" || { V_WHY='the toolbox does not know how to start this VNC server'; return 1; }
     wrapper=$CL_OUT
     if [ "$CL_PERSON" = 'root' ] || [ "$V_AS" = 'root' ] || [ "$V_UID" = 0 ]; then V_WHY='the toolbox never starts a VNC server for root'; return 1; fi
     # never a server without a password
     if [ "$CL_DRYRUN" != 1 ] && [ ! -s "$V_PWFILE" ]; then V_WHY='there is no VNC password, and the toolbox starts no VNC server without one'; return 1; fi
-    if [ "$kind" = 'tiger' ]; then
+    if [ "$kind" = 'unit' ]; then cl_vnc_unit_up "$disp" || return 1
+    elif [ "$kind" = 'tiger' ]; then
         cl_vnc_as "$wrapper" ":$disp" -localhost no -SecurityTypes VncAuth,TLSVnc -geometry "$V_GEOMETRY" -depth 24
     else
         cl_vnc_as "$wrapper" ":$disp" -geometry "$V_GEOMETRY" -depth 24 -nolisten tcp
     fi
     [ "$CL_DRYRUN" = 1 ] && return 0
-    cl_clean "$(printf '%s' "$CL_OUT" | tail -n 4 | tr '\n' ' ')"
-    said=${CL_OUT:0:300}
-    for try in 1 2 3 4; do
-        sleep 1
-        cl_vnc_read_listen; cl_vnc_find_mine
-        [ "$V_MY_PORT" = "$port" ] && break
-    done
+    if [ "$kind" = 'unit' ]; then port=$V_MY_PORT           # (it runs; a line in the settings can give it another port)
+    else
+        cl_clean "$(printf '%s' "$CL_OUT" | tail -n 4 | tr '\n' ' ')"
+        said=${CL_OUT:0:300}
+        for try in 1 2 3 4; do
+            sleep 1
+            cl_vnc_read_listen; cl_vnc_find_mine
+            [ "$V_MY_PORT" = "$port" ] && break
+        done
+    fi
     if [ "$V_MY_PORT" != "$port" ]; then V_WHY="it did not come up: nothing of yours listens on port $port.${said:+ The program said: $said}"; return 1; fi
     if [ -n "$V_MY_X11" ]; then
+        said=$V_MY_X11                  # (the stop reads the ports again)
         cl_vnc_stop
-        V_WHY="it opened a second port ($V_MY_X11, for X11 programs) for other computers although it was told not to. The toolbox stopped it again"
+        V_WHY="it opened a second port ($said, for X11 programs) for other computers although it was told not to. The toolbox stopped it again"
         return 1
     fi
     cl_vnc_ask 127.0.0.1 "$port" "$V_MY_PID" "$V_MY_START"
@@ -14387,25 +15374,33 @@ cl_vnc_start() {
 
 cl_vnc_boot_plan() {
     # cl_vnc_boot_plan KIND DISPLAY -> V_B_FILES and V_B_OWN (the files the step "start with the computer" writes, for the
-    # record), V_B_UNIT. 1 and V_WHY when the step cannot be done.
+    # record), V_B_LIST 1 (a line goes into TigerVNC's list), V_B_UNIT. 1 and V_WHY when the step cannot be done.
     local kind=$1 disp=$2 file line
-    V_B_FILES=(); V_B_OWN=(); V_B_UNIT=''; V_WHY=''
+    V_B_FILES=(); V_B_OWN=(); V_B_LIST=0; V_B_UNIT=''; V_WHY=''
+    if [ "$kind" = 'unit' ]; then
+        V_B_UNIT="vncserver@:$disp.service"
+        V_B_FILES=("$V_ROOT/etc/systemd/system/multi-user.target.wants/$V_B_UNIT")
+        return 0
+    fi
     if [[ ! $V_HOME =~ ^/[A-Za-z0-9._/@+-]+$ ]]; then V_WHY='the home folder of your account has a name with unusual characters'; return 1; fi
     if [ "$kind" = 'tiger' ]; then
         V_B_UNIT="tigervncserver@:$disp.service"
         file="$V_ROOT/etc/tigervnc/vncserver.users"
+        V_B_LIST=1
         if [ -r "$file" ]; then
-            while IFS= read -r line; do
+            while IFS= read -r line || [ -n "$line" ]; do
                 line=${line//[[:space:]]/}
                 case $line in
-                    ":$disp=$V_AS") ;;
+                    ":$disp=$V_AS") V_B_LIST=0 ;;
                     ":$disp="*) V_WHY="display :$disp is already given to ${line#*=} in /etc/tigervnc/vncserver.users"; return 1 ;;
                 esac
             done <"$file"
         fi
-        V_B_FILES=("$file" "$V_ROOT/etc/systemd/system/multi-user.target.wants/$V_B_UNIT")
+        V_B_FILES=("$V_ROOT/etc/systemd/system/multi-user.target.wants/$V_B_UNIT")
         V_B_OWN=("$V_HOME/.vnc/tigervnc.conf")
     else
+        # (F does not take it away from somebody else)
+        if cl_vnc_tight_of; then V_WHY="the service $V_TIGHT_UNIT is there already, for the VNC server of $CL_OUT"; return 1; fi
         V_B_UNIT=$V_TIGHT_UNIT
         V_B_FILES=("$V_ROOT/etc/systemd/system/$V_TIGHT_UNIT" "$V_ROOT/etc/systemd/system/multi-user.target.wants/$V_TIGHT_UNIT")
     fi
@@ -14417,16 +15412,15 @@ cl_vnc_boot_on() {
     # server offers. The files were saved for "Put it back" by the caller. -> 1 and V_WHY
     local kind=$1 disp=$2 file old text bin
     V_WHY=''
+    if [ "$kind" = 'unit' ]; then
+        cl_vnc_unit_line "$disp" || return 1
+        cl_run systemctl enable "vncserver@:$disp.service" || { V_WHY="the service vncserver@:$disp could not be switched on"; return 1; }
+        return 0
+    fi
     if [ "$kind" = 'tiger' ]; then
         # 1. the person in TigerVNC's list
-        file="$V_ROOT/etc/tigervnc/vncserver.users"
-        old=''
-        [ -r "$file" ] && old=$(cat -- "$file" 2>/dev/null)
-        if ! printf '%s\n' "$old" | tr -d ' \t' | grep -Fxq ":$disp=$V_AS"; then
-            [ -n "$old" ] || old='# TigerVNC User assignment: <display>=<username>'
-            cl_write_file "$file" 0644 "$old
-:$disp=$V_AS" || { V_WHY="the file /etc/tigervnc/vncserver.users could not be written"; return 1; }
-        fi
+        cl_read cat -- "$V_ROOT/etc/tigervnc/vncserver.users" || CL_OUT=''
+        if ! printf '%s\n' "$CL_OUT" | tr -d ' \t' | grep -Fxq ":$disp=$V_AS"; then cl_vnc_list_put "$disp" || return 1; fi
         # 2. listen for other computers, also when the service starts it (the person's own file: their rights, not root's)
         file="$V_HOME/.vnc/tigervnc.conf"
         cl_read_own "$V_AS" "$file"
@@ -14500,13 +15494,166 @@ cl_vnc_pkg_servers() {
     return 1
 }
 
+# ---- the installation on Red Hat ------------------------------------------------------------
+
+cl_vnc_rh_need() {
+    # Red Hat, before the question: what is missing, and can the package sources deliver it? -> V_I_FILES (rows of V_RH_FILES to fetch), V_I_NAMES (what
+    # dnf fetches), V_I_DESK 1: a desktop is one of them, V_I_XINIT 1: the server brings a package of EPEL along, V_I_EPEL 1: EPEL has to be added first,
+    # V_I_SIZE. 1: it cannot be done now, V_WHY = why
+    local row name word none
+    local -a own=() extra=()
+    V_I_FILES=(); V_I_NAMES=(); V_I_EPEL=0; V_I_DESK=0; V_I_XINIT=0; V_I_SIZE=''; V_WHY=''
+    if [ -z "$V_DESK" ]; then
+        V_I_DESK=1
+        for name in $V_RH_OWN; do cl_pkg_installed "$name" || own+=("$name"); done
+        cl_pkg_installed icewm || extra+=('icewm')
+    fi
+    if [ -z "$V_KIND" ]; then
+        for row in "${V_RH_FILES[@]}"; do cl_pkg_installed "${row%% *}" || V_I_FILES+=("$row"); done
+        # (the server needs it, and Red Hat does not have it)
+        if [ "${#V_I_FILES[@]}" -gt 0 ] && ! cl_pkg_installed xorg-x11-xinit; then V_I_XINIT=1; extra+=('xorg-x11-xinit'); fi
+        if [ "${#V_I_FILES[@]}" -gt 0 ] && ! cl_have curl; then V_WHY='The program that fetches files from the internet (curl) is missing. To install it: sudo dnf install curl'; return 1; fi
+    fi
+    if [ "${#V_I_FILES[@]}" -eq 0 ] && [ "${#own[@]}" -eq 0 ] && [ "${#extra[@]}" -eq 0 ]; then
+        V_WHY='The package tool says that all of it is installed, but its files are not where they belong. Take the packages away, then press F again: sudo dnf remove tigervnc-server-minimal icewm'
+        return 1
+    fi
+    V_I_NAMES=(${own[@]+"${own[@]}"})
+    [[ " ${extra[*]-} " != *' icewm '* ]] || V_I_NAMES+=('icewm')           # (xinit comes along with the server by itself)
+    if [ $((${#own[@]} + ${#extra[@]})) -gt 0 ] && ! cl_pkg_plan --no-install-recommends ${own[@]+"${own[@]}"} ${extra[@]+"${extra[@]}"}; then
+        V_WHY=$CL_OUT
+        [[ $CL_OUT == 'The package sources of this computer do not have: '* && ${#extra[@]} -gt 0 ]] || return 1
+        # what is not there: something of EPEL? Then the question is whether Red Hat's own sources have the rest
+        none=" ${CL_OUT#*' do not have: '} "; none=${none//./ }
+        for word in "${extra[@]}"; do if [[ $none == *" $word "* ]]; then V_I_EPEL=1; fi; done
+        if [ "${#own[@]}" -gt 0 ] && ! cl_pkg_plan --no-install-recommends "${own[@]}"; then V_WHY=$CL_OUT; return 1; fi
+        [ "$V_I_EPEL" = 1 ] || return 1
+        if cl_pkg_installed epel-release; then
+            V_WHY='The package source EPEL is set up on this computer, but it is switched off, or it did not answer. The toolbox does not switch on what somebody has switched off. To do that yourself: in the file /etc/yum.repos.d/epel.repo, below the line [epel], make enabled=1 out of enabled=0'
+            return 1
+        fi
+        V_WHY=''
+    fi
+    # how big it is: dnf can say it only when it knows all of it already
+    if [ "${#V_I_FILES[@]}" -eq 0 ] && [ "$V_I_EPEL" = 0 ]; then V_I_SIZE=$CL_OUT
+    elif [ "$V_I_DESK" = 1 ]; then V_I_SIZE=$V_RH_SIZE
+    else V_I_SIZE='1.6 MB for the VNC server, and the packages of Red Hat that it needs (how many that are shows only during the installation)'; fi
+    return 0
+}
+
+cl_vnc_rh_text() {
+    # -> CL_OUT: the installation on Red Hat, for the question: what comes from where, what stays, how big it is
+    local out='' text='Install' from=''
+    [ "${#V_I_FILES[@]}" -eq 0 ] || { text+=' a VNC server'; out='the VNC server from the TigerVNC project (tigervnc.org, 1.6 MB)'; }
+    if [ "$V_I_DESK" = 1 ]; then
+        [ "$text" = 'Install' ] || text+=' and'
+        text+=' a small desktop (IceWM, with a terminal window, Firefox and a file manager)'
+    fi
+    if [[ " ${V_I_NAMES[*]-} " == *' icewm '* ]]; then from='the small desktop IceWM and its helper packages'
+    elif [ "$V_I_XINIT" = 1 ]; then from='a small helper program for it (xinit)'; fi
+    [ -z "$from" ] || out+="${out:+, and }$from from EPEL, the extra packages that the Fedora project makes for Red Hat"
+    text+='.'
+    if [ "${#V_I_FILES[@]}" -gt 0 ] && [ -n "$from" ]; then text+=" Two things come from outside Red Hat, and Red Hat gives no support for them: $out."
+    elif [ -n "$out" ]; then text+=" One thing comes from outside Red Hat, and Red Hat gives no support for it: $out."; fi
+    [ "$V_I_EPEL" = 0 ] || text+=' EPEL becomes a package source of this computer and stays one, also after U.'
+    [ "${#V_I_FILES[@]}" -eq 0 ] || text+=' The VNC server gets no updates together with the system.'
+    CL_OUT="$text Size: $V_I_SIZE. It comes without the recommended extras, and it can take some minutes. These programs stay on the computer when you put the rest back."
+}
+
+cl_vnc_rh_clean() {
+    # throws the folder with the downloaded files away
+    if [ -n "$V_I_DIR" ]; then rm -rf -- "$V_I_DIR" 2>/dev/null; fi
+    V_I_DIR=''
+}
+
+cl_vnc_rh_get() {
+    # cl_vnc_rh_get ADDRESS FILE - fetches one file: HTTPS only, also where the answer leads on to another address. -> 1 and V_WHY
+    local VN_TOOL='curl' VN_HOST=${1#https://} VN_KIND='' VN_WHY=''
+    VN_HOST=${VN_HOST%%/*}
+    cl_run -t 200 curl -q -f -s -S -L --proto '=https' --proto-redir '=https' --max-redirs 10 --connect-timeout 15 -m 180 --max-filesize 20000000 -o "$2" "$1" && return 0
+    cl_update_why "$CL_RC"
+    [ "$CL_RC" != 63 ] || VN_WHY='the file there is much larger than the one that was tested'
+    V_WHY="The file ${1##*/} could not be fetched from $VN_HOST: $VN_WHY."
+    return 1
+}
+
+cl_vnc_rh_fetch() {
+    # Red Hat, after the yes: fetches the files that dnf does not get by itself into a new folder that only root can open, and checks them. Nothing is
+    # installed here. -> V_I_DIR; 1 and V_WHY (the folder is gone then)
+    local row name place sum dir='NEW-FOLDER'
+    cl_vnc_rh_clean
+    [ "$V_I_EPEL" = 1 ] || [ "${#V_I_FILES[@]}" -gt 0 ] || return 0
+    if [ "$CL_DRYRUN" != 1 ]; then
+        V_I_DIR=$(mktemp -d 2>/dev/null) || V_I_DIR=''
+        if [ -z "$V_I_DIR" ]; then V_WHY='A folder for the download could not be made. Is the disk full? See Disk space.'; return 1; fi
+        dir=$V_I_DIR
+    fi
+    for row in ${V_I_FILES[@]+"${V_I_FILES[@]}"}; do
+        read -r name place sum <<<"$row"
+        cl_busy "Fetching $name from the TigerVNC project..."
+        cl_vnc_rh_get "$V_RH_FROM/$place" "$dir/${place##*/}" || { cl_vnc_rh_clean; return 1; }
+        [ "$CL_DRYRUN" != 1 ] || continue
+        cl_read -t 30 sha256sum -- "$dir/${place##*/}"
+        if [ "${CL_OUT%%[[:space:]]*}" != "$sum" ]; then
+            cl_log WARN "not the tested file: ${place##*/}, sha256 ${CL_OUT%%[[:space:]]*}, expected $sum"
+            V_WHY="The file ${place##*/} that came is not the one that was tested with the toolbox (its sum, sha256, is another one). The toolbox does not install it."
+            cl_vnc_rh_clean; return 1
+        fi
+    done
+    [ "$V_I_EPEL" = 1 ] || return 0
+    cl_busy 'Fetching the package that adds EPEL...'
+    cl_vnc_rh_get "$V_RH_EPEL" "$dir/${V_RH_EPEL##*/}" || { cl_vnc_rh_clean; return 1; }
+    [ "$CL_DRYRUN" != 1 ] || return 0
+    # (this file gets a new version now and then, so there is no sum: what it says about itself has to fit)
+    cl_read -t 30 rpm -qp --qf '%{NAME} %{VERSION}' -- "$dir/${V_RH_EPEL##*/}"
+    if [ "$CL_OUT" != 'epel-release 10' ]; then
+        V_WHY="The file ${V_RH_EPEL##*/} that came is not the package that adds EPEL for Red Hat 10. The toolbox does not install it."
+        cl_vnc_rh_clean; return 1
+    fi
+    return 0
+}
+
+cl_vnc_rh_install() {
+    # Red Hat, after the yes: fetch, then EPEL, then everything else in one go. -> 1 and V_WHY (whole sentences, with what has changed)
+    local row name place dir=NEW-FOLDER missing='' note='Nothing was changed.' some=''
+    local -a files=()
+    if ! cl_vnc_rh_fetch; then V_WHY+=" $note"; return 1; fi
+    [ -z "$V_I_DIR" ] || dir=$V_I_DIR
+    for row in ${V_I_FILES[@]+"${V_I_FILES[@]}"}; do read -r _ place _ <<<"$row"; files+=("$dir/${place##*/}"); done
+    cl_show_begin 'Installing what VNC needs'
+    if [ "$V_I_EPEL" = 1 ]; then
+        cl_dnf install "$dir/${V_RH_EPEL##*/}"
+        if [ "$CL_DRYRUN" != 1 ] && ! cl_pkg_installed epel-release; then missing='EPEL could not be added as a package source.'
+        else note='EPEL is a package source of this computer now and stays one. To take it away: sudo dnf remove epel-release'; fi
+    fi
+    if [ -z "$missing" ]; then
+        # (dnf does not look at the signature of a file that is given by its name: the sum was the check)
+        cl_dnf install --setopt=install_weak_deps=False ${files[@]+"${files[@]}"} ${V_I_NAMES[@]+"${V_I_NAMES[@]}"}
+        if [ "$CL_DRYRUN" != 1 ]; then
+            for name in ${V_I_FILES[@]+"${V_I_FILES[@]%% *}"} ${V_I_NAMES[@]+"${V_I_NAMES[@]}"}; do
+                if cl_pkg_installed "$name"; then some='What was installed stays on the computer. '; else missing+="${missing:+, }$name"; fi
+            done
+            if [ -n "$missing" ]; then
+                missing="Not everything could be installed (missing: $missing)."
+                if [ "$V_I_EPEL" = 1 ]; then note="$some$note"; elif [ -n "$some" ]; then note=${some% }; fi
+            fi
+        fi
+    fi
+    cl_vnc_rh_clean
+    if [ -z "$missing" ]; then cl_show_end 'Installed.'; return 0; fi
+    cl_show_end 'Not everything could be installed. The lines above say why.'
+    V_WHY="$missing The reason is in the lines the package tool printed (also in the log). $note"
+    return 1
+}
+
 # ---- F: force it on -------------------------------------------------------------------------
 
 cl_vnc_force() {
     # "Force VNC on": everything on the list of fixes, after one question.
-    local fix kind disp port n=0 size='' wrapper tool text line do_start='' pw_ok=1 start_ok=1 dir rc asks
+    local fix kind disp port n=0 size='' wrapper tool text line do_start='' pw_ok=1 pw_why='there is no VNC password' start_ok=1 dir rc asks rh=0 noted=0 fw=0 enter=0 boot_why=''
     local -a plan=() pkgs=() did=() failed=() files=() own=()
-    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_vnc_here || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    if cl_vnc_rh; then rh=1; fi
     cl_busy 'Reading again what VNC needs on this computer...'
     cl_vnc_read
     if [ "$V_ROOTSELF" = 1 ]; then cl_note INFO 'Not for root' 'You are working as root itself. The toolbox never starts a VNC server for root. Sign in with your own account and start the toolbox from there with sudo.' 'Nothing was changed.'; return 0; fi
@@ -14521,10 +15668,11 @@ cl_vnc_force() {
     # ---- the plan, fixed now from this reading ----
     kind=$V_KIND
     [ -n "$V_MY_PORT" ] && [ "$V_MY_KIND" != 'other' ] && kind=$V_MY_KIND
-    [ -n "$kind" ] || kind='tiger'
+    [ -n "$kind" ] || { kind='tiger'; [ "$rh" = 0 ] || kind='unit'; }
     if cl_vnc_fix restart || { [ -n "$V_MY_PORT" ] && ! cl_vnc_fix start; }; then disp=$V_MY_DISP; else disp=$V_NEW_DISP; fi
     if [[ ! $disp =~ ^[0-9]{1,2}$ ]]; then cl_note FAIL 'Not changed' 'The displays :1 to :9 (ports 5901 to 5909) are all in use on this computer, so there is no room for another VNC server. Nothing was changed.'; return 0; fi
     port=$((5900 + disp))
+    [ "$rh" = 0 ] || port=$V_PORT                   # (a line in the settings can name another port than the usual one)
     if cl_vnc_fix restart && cl_vnc_inside "$disp"; then
         cl_note FAIL 'Not from inside this VNC desktop' "Your VNC server has to be stopped and started again, and you are working in a window of that very VNC desktop (display :$disp). Stopping it closes this window and the toolbox with it, before the server is started again." 'Start the toolbox from the console of the VM or over SSH and press F there. Nothing was changed.'
         return 0
@@ -14534,6 +15682,12 @@ cl_vnc_force() {
         n=$((n + 1))
         case $fix in
             install)
+                if [ "$rh" = 1 ]; then
+                    cl_busy 'Asking the package tool what is missing and where it comes from...'
+                    if ! cl_vnc_rh_need; then cl_note FAIL 'Not changed' 'VNC needs programs that are not on this computer, and they cannot be installed right now.' "$V_WHY" 'Nothing was changed.'; return 0; fi
+                    cl_vnc_rh_text; plan+=("$n. $CL_OUT")
+                    continue
+                fi
                 text=''
                 if [ -z "$V_KIND" ] && [ -z "$V_MY_PORT" ]; then
                     for line in $V_PKG_SERVER; do pkgs+=("$line"); done
@@ -14559,28 +15713,46 @@ cl_vnc_force() {
             password)
                 plan+=("$n. Ask you for a VNC password and keep it, scrambled by the VNC program itself, in your own file $V_PWFILE (only you can read it). It is a password of its own, not the one of your account, and VNC only uses its first 8 characters.")
                 ;;
+            rights)
+                plan+=("$n. Set the rights of your VNC password file ($V_PWFILE) so that only you can read it: with a file that others can read, TigerVNC does not start. U does not take that back.")
+                ;;
             start)
                 cl_vnc_kind_name "$kind"
-                text="$n. Start a VNC server ($CL_OUT) for $CL_PERSON on display :$disp, which is port $port, $V_GEOMETRY large, so that other computers can connect to it with the VNC password."
-                [ "$disp" != 1 ] && [ -n "$V_NEW_WHY" ] && text+=" Display :1 cannot be used: $V_NEW_WHY."
+                text="$n. Start a VNC server ($CL_OUT) for $CL_PERSON on display :$disp, which is port $port, $V_CF_SIZE large, so that other computers can connect to it with the VNC password."
+                cl_vnc_new_why; text+=${CL_OUT:+ $CL_OUT}
+                if [ "$kind" = 'unit' ]; then cl_vnc_unit_words "$disp"; text+=$CL_OUT; fi
                 if [ "$kind" = 'tight' ] && [ ! -e "$V_HOME/.vnc/xstartup" ]; then text+=" For that the toolbox writes the small start file of the VNC desktop ($V_HOME/.vnc/xstartup)."; fi
+                if [ "$V_SM_GNOME" = 1 ]; then text+=' The desktop it shows is GNOME, and that one did not come up in VNC when it was tried: the page names what helps.'; fi
                 plan+=("$text")
                 do_start='start'
                 ;;
+            gate)
+                text="$n. Let GNOME sign you in at the screen of the VM while your VNC server runs. Without this it says \"Session Already Running\" and does not let you in. Two lines go into TigerVNC's sign-in file (/etc/pam.d/tigervnc) and two small files into /etc/tigervnc. They count for VNC sessions only."
+                if [ -n "$V_MY_PORT" ] && ! cl_vnc_fix restart; then text+=' Your VNC server is not stopped for that: it counts from its next start on.'; fi
+                plan+=("$text")
+                ;;
             restart)
-                plan+=("$n. Stop your VNC server on display :$disp and start it again so that other computers can connect (port $port) and it asks for the VNC password. The programs that are open in that VNC desktop are closed, and work in them that is not saved is lost. That cannot be put back.")
+                text="$n. Stop your VNC server on display :$disp and start it again so that other computers can connect (port $port) and it asks for the VNC password."
+                if [ "$kind" = 'unit' ]; then cl_vnc_unit_words "$disp"; text+=$CL_OUT; fi
+                plan+=("$text The programs that are open in that VNC desktop are closed, and work in them that is not saved is lost. That cannot be put back.")
                 do_start='restart'
                 ;;
             ufw)
                 if [ "$V_FW_DENY" = 1 ]; then plan+=("$n. Open port $port in the firewall of this computer (ufw) although one of its rules refuses it: $V_FW_RULE. Somebody may have wanted that; U brings that rule back. The firewall stays on.")
                 else plan+=("$n. Open port $port for incoming connections in the firewall of this computer (ufw). Only that one port; the firewall stays on."); fi
                 ;;
+            firewalld) plan+=("$n. Open port $port for incoming connections in the firewall of this computer (firewalld${V_FW_ZONES:+, zone $V_FW_ZONES}), now and for the next start. Only that one port; the firewall stays on.") ;;
             boot)
                 if ! cl_vnc_boot_plan "$kind" "$disp"; then
-                    plan+=("$n. (Not done: start with the computer. The reason: $V_WHY.)")
+                    boot_why=$V_WHY
+                    if [ "${#V_FIXES[@]}" -eq 1 ]; then cl_note INFO 'Not changed' "Your VNC server does not start by itself when the computer starts, and the toolbox cannot set that up: $boot_why." 'Nothing was changed.'; return 0; fi
+                    plan+=("$n. (Not done: start with the computer. The reason: $boot_why.)")
                     V_B_FILES=(); V_B_OWN=(); V_B_UNIT=''
+                elif [ "$kind" = 'unit' ]; then
+                    plan+=("$n. Make it start by itself when the computer starts: TigerVNC's own service $V_B_UNIT is switched on.")
                 elif [ "$kind" = 'tiger' ]; then
                     plan+=("$n. Make it start by itself when the computer starts, the way TigerVNC offers: your name is entered for display :$disp in /etc/tigervnc/vncserver.users, \"listen for other computers\" goes into your settings file $V_HOME/.vnc/tigervnc.conf, and the service $V_B_UNIT is switched on.")
+                    if [[ $V_DM == gdm* ]]; then plan+=('   Good to know for the screen of the VM: after a restart GNOME does not let you sign in there while your VNC server runs ("Session Already Running"). Then S on this page stops the server, and after the sign-in S starts it again.'); fi
                 else
                     plan+=("$n. Make it start by itself when the computer starts: a small service of the toolbox's own (/etc/systemd/system/$V_TIGHT_UNIT) that starts TightVNC as $CL_PERSON.")
                 fi
@@ -14598,7 +15770,16 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
     fi
 
     # ---- install (cannot be put back; the question said so) ----
-    if cl_vnc_fix install; then
+    if cl_vnc_fix install && [ "$rh" = 1 ]; then
+        if ! cl_vnc_rh_install; then
+            V_SECRET=''
+            cl_note FAIL 'Not installed' "$V_WHY" 'The other steps were not started: they need these programs.'
+            return 0
+        fi
+        did+=('The programs were installed.')
+        cl_vnc_read_desktop
+        cl_vnc_gate_read
+    elif cl_vnc_fix install; then
         if ! cl_pkg_install 'Installing what VNC needs' --no-install-recommends "${pkgs[@]}"; then
             V_SECRET=''
             cl_note FAIL 'Not installed' "$CL_OUT" 'The other steps were not started: they need these programs. Nothing else was changed.'
@@ -14619,28 +15800,58 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
     if [ -n "$do_start" ]; then
         [ "$kind" = 'tight' ] && [ ! -e "$V_HOME/.vnc/xstartup" ] && own+=("$V_HOME/.vnc/xstartup")
         cl_undo_note stop "$kind $disp $CL_PERSON"
+        noted=1
+    fi
+    if [ "$kind" = 'unit' ] && { [ -n "$do_start" ] || cl_vnc_fix boot; }; then cl_vnc_unit_files "$disp" "$do_start"; fi
+    # the lines for GNOME's sign-in screen count for everybody's VNC server: each record that sets one up says so, and they leave with the last one
+    if [ "$kind" = 'unit' ]; then
+        case $V_GATE in
+            missing | later) if cl_vnc_fix gate; then cl_undo_note gate 1; noted=1; fi ;;
+            ok) if [ -n "$do_start" ] || cl_vnc_fix boot; then cl_undo_note gate 1; fi ;;
+        esac
     fi
     # the firewall: the record holds the port, and "Put it back" takes exactly that one rule out again. The rule
     # files themselves are not put back: that would also throw away every rule made after this one (the SSH port,
     # for example), and could shut the person out.
-    if cl_vnc_fix ufw && ! cl_ufw_note "$port"; then
-        cl_undo_drop
-        V_SECRET=''
-        cl_note FAIL 'Not changed' 'The rules of the firewall (ufw) could not be read or noted for "Put it back", so the toolbox changed no settings.'
-        return 0
+    if cl_vnc_fix ufw; then
+        if ! cl_ufw_note "$port"; then
+            cl_undo_drop
+            V_SECRET=''
+            cl_note FAIL 'Not changed' 'The rules of the firewall (ufw) could not be read or noted for "Put it back", so the toolbox changed no settings.'
+            return 0
+        fi
+        noted=1
+    fi
+    if cl_vnc_fix firewalld; then
+        cl_fw_note "$port" tcp any; fw=$?
+        case $fw in
+            0) noted=1 ;;
+            2) ;;                                   # (somebody has opened it while the question was on the screen)
+            *)
+                cl_undo_drop
+                V_SECRET=''
+                cl_note FAIL 'Not changed' "Port $port cannot be opened in the firewall of this computer: $CL_OUT. So the toolbox changed no settings."
+                return 0
+                ;;
+        esac
     fi
     if cl_vnc_fix boot && [ -n "$V_B_UNIT" ]; then
         files+=("${V_B_FILES[@]}")
-        own+=(${V_B_OWN[@]+"${V_B_OWN[@]}"})
-        cl_undo_note unit "$V_B_UNIT"
+        for line in ${V_B_OWN[@]+"${V_B_OWN[@]}"}; do cl_vnc_saved "$line" || own+=("$line"); done
+        if [ "$kind" = 'unit' ]; then cl_undo_note unit "$V_B_UNIT $V_AS"; else cl_undo_note unit "$V_B_UNIT"; fi
+        # (the line in the list is there already, by another record of the toolbox: this one needs it as well, so it may only leave with the last of them)
+        if [ "$V_B_LIST" = 1 ] || cl_vnc_noted '' list "$disp $V_AS"; then enter=1; fi
+        noted=1
     fi
-    if { [ "${#files[@]}" -gt 0 ] && ! cl_undo_save "${files[@]}"; } || { [ "${#own[@]}" -gt 0 ] && ! cl_undo_save_own "$V_AS" "${own[@]}"; }; then
+    [ "$enter" = 0 ] || noted=1
+    if { [ "$enter" = 1 ] && ! cl_undo_note list "$disp $V_AS"; } || { [ "${#files[@]}" -gt 0 ] && ! cl_undo_save "${files[@]}"; } || { [ "${#own[@]}" -gt 0 ] && ! cl_undo_save_own "$V_AS" "${own[@]}"; }; then
         cl_undo_drop
         V_SECRET=''
         cl_note FAIL 'Not changed' 'A copy of the settings as they are now could not be saved, so the toolbox changed no settings.'
         return 0
     fi
-    cl_undo_end
+    # (nothing to put back: only the rights of the password file, or a port that is open by now)
+    if [ "$noted" = 0 ] && [ "${#files[@]}" -eq 0 ] && [ "${#own[@]}" -eq 0 ]; then cl_undo_drop; else cl_undo_end; fi
 
     # ---- the steps; one that fails is written down and the next still runs ----
     if cl_vnc_fix password; then
@@ -14652,8 +15863,19 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
         else pw_ok=0; failed+=('The VNC password could not be stored in your password file.'); fi
     fi
     V_SECRET=''
+    if cl_vnc_fix rights; then
+        cl_busy 'Setting the rights of your VNC password file...'
+        if cl_change_own "$V_HOME" "$V_PWFILE" chmod 600; then did+=('Your VNC password file can only be read by you now.')
+        else pw_ok=0; pw_why='other people can still read your VNC password file'; failed+=("The rights of your VNC password file could not be set: ${CL_OUT:0:200}."); fi
+    fi
+    if cl_vnc_fix gate; then
+        cl_busy "Setting up the sign-in at the screen..."
+        if ! cl_vnc_gate_on; then failed+=("GNOME still does not let you sign in at the screen of the VM while your VNC server runs: $V_WHY. Stop the VNC server first, with S.")
+        elif [ -n "$V_MY_PORT" ] && [ -z "$do_start" ]; then did+=('GNOME lets you sign in at the screen of the VM from the next start of your VNC server on (S pressed twice, or a restart of the computer).')
+        else did+=('GNOME lets you sign in at the screen of the VM while your VNC server runs.'); fi
+    fi
     if [ -n "$do_start" ]; then
-        if [ "$pw_ok" = 0 ]; then failed+=('The VNC server was not started: there is no VNC password.')
+        if [ "$pw_ok" = 0 ]; then failed+=("The VNC server was not started: $pw_why.")
         else
             rc=0
             if [ "$do_start" = 'restart' ]; then
@@ -14677,9 +15899,15 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
         if cl_ufw_open "$port" 'VNC (CyberLAB toolbox)'; then did+=("Port $port was opened in the firewall of this computer (ufw).")
         else failed+=("Port $port could not be opened in the firewall (ufw).${CL_OUT:+ It said: ${CL_OUT:0:200}}"); fi
     fi
+    if cl_vnc_fix firewalld; then
+        cl_busy 'Opening the port in the firewall...'
+        if [ "$fw" = 2 ]; then did+=("Port $port is open in the firewall of this computer (firewalld) already.")
+        elif cl_fw_open "$port" 'VNC (CyberLAB toolbox)' tcp any; then did+=("Port $port was opened in the firewall of this computer (firewalld).")
+        else failed+=("Port $port could not be opened in the firewall (firewalld).${CL_OUT:+ It said: ${CL_OUT:0:200}}"); fi
+    fi
     if cl_vnc_fix boot; then
-        if [ -z "$V_B_UNIT" ]; then failed+=("Start with the computer was not set up: $V_WHY.")
-        elif [ "$pw_ok" = 0 ]; then failed+=('Start with the computer was not set up: there is no VNC password.')
+        if [ -z "$V_B_UNIT" ]; then failed+=("Start with the computer was not set up: $boot_why.")
+        elif [ "$pw_ok" = 0 ]; then failed+=("Start with the computer was not set up: $pw_why.")
         elif [ "$start_ok" = 0 ]; then
             # what could not be started now (or had to be stopped again) is not made to start by itself, unseen
             failed+=('Start with the computer was not set up: the VNC server could not be started just now, and the toolbox does not make something start by itself that it could not start and check here.')
@@ -14714,12 +15942,14 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
 
 cl_vnc_startstop() {
     # S: stop the person's VNC server when it runs, start it when it does not.
-    local kind disp port text
-    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    local kind disp port text gate=0 enter=0 stops=0
+    local -a files=() own=()
+    cl_vnc_here || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ "$V_ROOTSELF" = 1 ]; then cl_note INFO 'Not for root' 'You are working as root itself. The toolbox never starts a VNC server for root. Sign in with your own account and start the toolbox from there with sudo.'; return 0; fi
     if [ -z "$V_HOME" ]; then cl_note FAIL 'Not changed' "The home folder of your account ($CL_PERSON) was not found."; return 0; fi
     if [ "$V_SS_OK" != 1 ]; then cl_note FAIL 'Not changed' 'The toolbox could not read which programs listen on this computer, so it does not know whether your VNC server runs. Nothing was changed.'; return 0; fi
     if [ -n "$V_MY_PORT" ]; then
+        if [ "$V_MY_KIND" = 'other' ] && cl_vnc_rh; then cl_note INFO 'Not stopped' "The service of TigerVNC does not run your VNC server (${V_MY_PROG:-not known}): it was started by hand, or it is another program. The toolbox only stops what that service runs. Nothing was changed."; return 0; fi
         if [ "$V_MY_KIND" = 'other' ]; then cl_note INFO 'Not stopped' "Your VNC server is of another kind (${V_MY_PROG:-not known}). The toolbox only stops TigerVNC and TightVNC. Nothing was changed."; return 0; fi
         port=$V_MY_PORT
         text=''
@@ -14739,9 +15969,22 @@ cl_vnc_startstop() {
     disp=$V_NEW_DISP
     if [[ ! $disp =~ ^[0-9]{1,2}$ ]]; then cl_note FAIL 'Not started' 'The displays :1 to :9 (ports 5901 to 5909) are all in use on this computer.'; return 0; fi
     port=$((5900 + disp))
+    if [ "$kind" = 'unit' ]; then
+        port=$V_PORT
+        if [ -n "$V_CF_SYS" ]; then cl_note FAIL 'Not started' "$V_CF_SYS" 'Nothing was changed.'; return 0; fi
+        if [ "$V_PW_OPEN" = 1 ]; then cl_note FAIL 'Not started' 'Other people on this computer can read your VNC password file, and with such a file TigerVNC does not start.' 'F corrects the rights of that file and starts the server. Nothing was changed.'; return 0; fi
+    fi
     cl_vnc_kind_name "$kind"
     text="Your VNC server ($CL_OUT) is started on display :$disp, which is port $port, so that other computers can connect to it with the VNC password."
-    [ "$disp" != 1 ] && [ -n "$V_NEW_WHY" ] && text+=" Display :1 cannot be used: $V_NEW_WHY."
+    cl_vnc_new_why; text+=${CL_OUT:+ $CL_OUT}
+    if [ "$kind" = 'unit' ]; then
+        cl_vnc_unit_words "$disp"
+        if [ "$V_GATE" = 'missing' ]; then
+            gate=1
+            CL_OUT+=" Two lines go into TigerVNC's sign-in file (/etc/pam.d/tigervnc) and two small files into /etc/tigervnc: without them GNOME does not let you sign in at the screen of the VM while the server runs."
+        fi
+        text+="$CL_OUT${CL_OUT:+ U takes that back.}"
+    fi
     if [ "$kind" = 'tight' ] && [ ! -e "$V_HOME/.vnc/xstartup" ]; then text+=" The toolbox writes the small start file of the VNC desktop first ($V_HOME/.vnc/xstartup); U takes it away again."; fi
     cl_vnc_tunnel_line "$port"
     cl_confirm 'Start your VNC server?' "$text" "VNC itself is not encrypted. In a closed lab network, or through the lab platform's own connection, that is how it is used. Across an open network use an SSH tunnel instead. On your PC:
@@ -14755,10 +15998,31 @@ cl_vnc_startstop() {
         cl_vnc_xstartup_text
         if ! cl_write_own "$V_AS" "$V_HOME/.vnc/xstartup" 0755 "$CL_OUT"; then cl_note FAIL 'Not started' "The start file $V_HOME/.vnc/xstartup could not be written."; return 0; fi
     fi
+    if [ "$kind" = 'unit' ]; then
+        cl_vnc_unit_files "$disp" start
+        # (F has set this person up on another display, and its record says "the server is stopped": so U has to know this one, too)
+        if cl_vnc_noted '' stop " $V_AS" && ! cl_vnc_noted '' stop "unit $disp $V_AS"; then stops=1; fi
+    fi
+    if [ "${#files[@]}" -gt 0 ] || [ "${#own[@]}" -gt 0 ] || [ "$gate" = 1 ] || [ "$enter" = 1 ] || [ "$stops" = 1 ]; then
+        if ! { cl_undo_begin vnc "Remote desktop (VNC): settings of the VNC server written for $CL_PERSON" &&
+            { [ "$enter" != 1 ] || cl_undo_note list "$disp $V_AS"; } && { [ "$stops" != 1 ] || cl_undo_note stop "unit $disp $V_AS"; } &&
+            { [ "$V_GATE" != 'ok' ] && [ "$V_GATE" != 'missing' ] || cl_undo_note gate 1; } &&
+            { [ "${#files[@]}" -eq 0 ] || cl_undo_save "${files[@]}"; } && { [ "${#own[@]}" -eq 0 ] || cl_undo_save_own "$V_AS" "${own[@]}"; } && cl_undo_end; }; then
+            cl_undo_drop
+            cl_note FAIL 'Not started' 'The record for "Put it back" could not be made, so nothing was changed.'
+            return 0
+        fi
+    fi
+    text=''
+    if [ "$gate" = 1 ] && ! cl_vnc_gate_on; then text="GNOME does not let you sign in at the screen of the VM while it runs: $V_WHY."; fi
     cl_busy 'Starting your VNC server...'
     if cl_vnc_start "$kind" "$disp"; then
         if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
-        if [ "$V_RFB" = 'ok' ] && [ "$V_RFB_SIGN" = 'own' ]; then cl_note OK 'Started' "Your VNC server runs on display :$disp, port $port, and asks for the VNC password."
+        if [ "$kind" = 'unit' ]; then
+            port=$V_MY_PORT
+            if [ "$V_MY_SCOPE" = 'local' ]; then cl_note WARN 'Started' "Your VNC server runs on display :$disp, port $port, but it listens only for this computer itself. No other computer can connect."; return 0; fi
+        fi
+        if [ "$V_RFB" = 'ok' ] && [ "$V_RFB_SIGN" = 'own' ]; then cl_note OK 'Started' "Your VNC server runs on display :$disp, port $port, and asks for the VNC password." "$text"
         else cl_note WARN 'Started' "Your VNC server runs on display :$disp and listens on port $port, but the toolbox could not yet read what it answers there. The page shows it: look at the lines under \"The VNC server\"."; fi
     else cl_note FAIL 'Not started' "Your VNC server was not started: $V_WHY."; fi
     return 0
@@ -14766,18 +16030,20 @@ cl_vnc_startstop() {
 
 cl_vnc_password() {
     # P: a new VNC password for the person.
-    local tool kind=$V_KIND fresh=0 long=0
-    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    local tool kind=$V_KIND fresh=0 long=0 old='A VNC server that runs now may still ask for the old one until it is stopped and started'
+    cl_vnc_here || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ "$V_ROOTSELF" = 1 ]; then cl_note INFO 'Not for root' 'You are working as root itself. The toolbox sets up no VNC server and no VNC password for root. Sign in with your own account and start the toolbox from there with sudo.'; return 0; fi
     if [ -z "$V_HOME" ]; then cl_note FAIL 'Not changed' "The home folder of your account ($CL_PERSON) was not found."; return 0; fi
     [ -n "$V_MY_PORT" ] && [ "$V_MY_KIND" != 'other' ] && kind=$V_MY_KIND
+    # (S leaves a server of another kind alone, and on Red Hat one that the service of TigerVNC does not run)
+    if [ "$V_MY_KIND" = 'other' ]; then old+='.'; else old+=' (S).'; fi
     cl_vnc_pwtool "$kind"; tool=$CL_OUT
     if [ -z "$tool" ]; then cl_note INFO 'No VNC server is installed' "The password is written by the VNC server's own tool, and that is not on this computer yet. F installs a VNC server and asks for the password on the way."; return 0; fi
     if [ "$V_PW" = 'has' ]; then
-        cl_confirm "Set a new VNC password for $CL_PERSON?" 'It takes the place of the VNC password you have now. The old one cannot be put back: the toolbox keeps no copy of a password.' 'It is a password of its own, not the one of your account, and VNC only uses its first 8 characters.' || return 0
+        cl_confirm "Set a new VNC password for $CL_PERSON?" 'It takes the place of the VNC password you have now. The old one cannot be put back: the toolbox keeps no copy of a password.' 'It is a password of its own, not the one of your account, and VNC only uses its first 8 characters.' ${V_CF_PW:+"$V_CF_PW"} || return 0
     else
         fresh=1
-        cl_confirm "Set a VNC password for $CL_PERSON?" "It is kept, scrambled by the VNC program itself, in your own file $V_PWFILE (only you can read it)." 'It is a password of its own, not the one of your account, and VNC only uses its first 8 characters.' || return 0
+        cl_confirm "Set a VNC password for $CL_PERSON?" "It is kept, scrambled by the VNC program itself, in your own file $V_PWFILE (only you can read it)." 'It is a password of its own, not the one of your account, and VNC only uses its first 8 characters.' ${V_CF_PW:+"$V_CF_PW"} || return 0
     fi
     cl_vnc_ask_password || return 0
     [ "${#V_SECRET}" -gt 8 ] && long=1
@@ -14796,8 +16062,8 @@ cl_vnc_password() {
     cl_busy 'Storing the VNC password...'
     if ! cl_vnc_write_password "$tool"; then cl_note FAIL 'Not changed' 'The VNC password could not be stored in your password file. The one from before, if there was one, is still in place.'; return 0; fi
     if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
-    if [ "$long" = 1 ]; then cl_note OK 'VNC password set' 'Your VNC password was stored. It was longer than 8 characters: VNC only uses the first 8, so type only those (or all of it; most VNC programs cut it themselves).' 'A VNC server that runs now may still ask for the old one until it is stopped and started (S).'
-    else cl_note OK 'VNC password set' 'Your VNC password was stored.' 'A VNC server that runs now may still ask for the old one until it is stopped and started (S).'; fi
+    if [ "$long" = 1 ]; then cl_note OK 'VNC password set' 'Your VNC password was stored. It was longer than 8 characters: VNC only uses the first 8, so type only those (or all of it; most VNC programs cut it themselves).' "$old"
+    else cl_note OK 'VNC password set' 'Your VNC password was stored.' "$old"; fi
     return 0
 }
 
@@ -14834,7 +16100,11 @@ cl_vnc_wait() {
     local file limit=$V_WAIT n=0 addr
     if [ "$V_ROOTSELF" = 1 ] || [ -z "$V_HOME" ]; then cl_note INFO 'Nothing to wait for' 'There is no VNC server for this account.'; return 0; fi
     if [ -z "$V_MY_PORT" ]; then cl_note INFO 'Nothing to wait for' 'Your VNC server is not running, so no connection can arrive. F sets it up; S starts it.'; return 0; fi
-    if ! cl_vnc_logfile "$V_MY_DISP"; then cl_note INFO 'Cannot watch' 'The toolbox found no log of your VNC server (it looks in the folder .vnc of your home folder), so it cannot show what arrives.'; return 0; fi
+    if ! cl_vnc_logfile "$V_MY_DISP"; then
+        cl_vnc_log_place
+        cl_note INFO 'Cannot watch' "The toolbox found no log of your VNC server (it looks in $CL_OUT), so it cannot show what arrives."
+        return 0
+    fi
     file=$CL_OUT
     [[ $limit =~ ^[0-9]{1,4}$ ]] && [ "$limit" -ge 1 ] || limit=60
     V_W_ARR=0; V_W_LOCAL=0
@@ -14875,13 +16145,23 @@ cl_vnc_wait() {
 }
 
 cl_vnc_putback() {
-    # U: puts back everything this page changed (the records of the tag "vnc"), newest first.
-    local i text='' warn='' ok=0 bad='' stops=0 inside=0 kind disp name
+    # U: puts back what this page changed for the person (the records of the tag "vnc"), newest first. The VNC of somebody else stays: ending
+    # it would close the desktop of a colleague (Toolbox > Put it back takes back every change). Only root itself, who has no VNC of its own
+    # here, puts back all of it, and what was set up for an account that is gone goes along with everybody's.
+    local i text='' warn='' ok=0 bad='' stops=0 inside=0 kind disp name stay list='' who theirs=''
     local -a dirs=()
-    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    cl_vnc_here || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_undo_list
     for i in "${!CL_U_DIR[@]}"; do
         [ "${CL_U_TAG[i]}" = 'vnc' ] || continue
+        if [ "$V_ROOTSELF" != 1 ] && cl_vnc_record_for "${CL_U_DIR[i]}" && [ "$CL_OUT" != "$CL_PERSON" ]; then
+            who=$CL_OUT
+            if cl_read getent passwd "$who"; then
+                cl_clean "${who:0:40}"
+                [[ ", $theirs, " == *", $CL_OUT, "* ]] || theirs+="${theirs:+, }$CL_OUT"
+                continue
+            fi
+        fi
         dirs+=("${CL_U_DIR[i]}")
         text+="${text:+$'\n'}- ${CL_U_WHEN[i]}  ${CL_U_TEXT[i]}"
         if cl_undo_get "${CL_U_DIR[i]}" stop && [ -n "$CL_OUT" ]; then
@@ -14889,19 +16169,65 @@ cl_vnc_putback() {
             read -r kind disp name <<<"$CL_OUT"
             if cl_vnc_inside "$disp"; then inside=1; fi
         fi
+        cl_vnc_list_in "${CL_U_DIR[i]}"; [ $? = 1 ] || list=" $V_LIST_BACK"
     done
-    if [ "${#dirs[@]}" -eq 0 ]; then cl_note INFO 'Nothing to put back' 'This page has not changed anything on this computer (or everything is back already).'; return 0; fi
+    if [ "${#dirs[@]}" -eq 0 ]; then
+        if [ -n "$theirs" ]; then cl_note INFO 'Nothing to put back' "This page has not changed anything for you (or it is back already). What it set up for $theirs stays. To put that back: Toolbox > Put it back."
+        else cl_note INFO 'Nothing to put back' 'This page has not changed anything on this computer (or everything is back already).'; fi
+        return 0
+    fi
     [ "$stops" = 1 ] && warn='The VNC server that the toolbox started is stopped: everybody who is connected is cut off, the programs open in that VNC desktop are closed, and work in them that is not saved is lost.'
     [ "$inside" = 1 ] && warn='You are working in a window of the VNC desktop that the toolbox started. The toolbox does not stop that desktop from inside it (it would end the toolbox in the middle): everything else is put back, and the VNC server keeps running until you stop it with S, from the console of the VM or over SSH.'
-    cl_confirm 'Put back what this page changed?' "$text" 'The files the toolbox wrote are taken away or get their old content, the port it opened in the firewall is closed again (the other rules of the firewall stay), and the VNC server no longer starts with the computer. What somebody changed in those files since then is lost too.' "$warn" 'What stays: programs that were installed, and a VNC password that took the place of an older one.' || return 0
+    cl_vnc_stays; stay="What stays: programs that were installed, and a VNC password that took the place of an older one.${CL_OUT:+ $CL_OUT}"
+    cl_confirm 'Put back what this page changed?' "$text" 'The files the toolbox wrote are taken away or get their old content, the port it opened in the firewall is closed again (the other rules of the firewall stay), and the VNC server no longer starts with the computer. What somebody changed in those files since then is lost too.'"$list" "$warn" "$stay" ${theirs:+"What this page set up for $theirs stays, too. To put that back: Toolbox > Put it back."} || return 0
     cl_busy 'Putting it back...'
+    V_GONE=''
     for i in "${!dirs[@]}"; do
         if cl_put_back "${dirs[i]}"; then ok=$((ok + 1))
         else bad+="${bad:+; }$CL_OUT"; fi
+        # (a trial run marks no record as put back: the next one must not count on this one)
+        [ "$CL_DRYRUN" != 1 ] || V_GONE+="|${dirs[i]}|"
     done
+    V_GONE=''
     if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed. The log lists what the toolbox would have put back.'; return 0; fi
-    if [ -z "$bad" ]; then cl_note OK 'Put back' "$text" 'The settings are as they were before this page changed them. Installed programs are still there.'
+    # (the person can have started another one since then, on another display: the records do not know it)
+    warn=''
+    if [ "$stops" = 1 ] && cl_vnc_person_env "$CL_PERSON"; then
+        cl_vnc_read_listen; cl_vnc_find_mine
+        case $V_MY_KIND in tiger | tight | unit) warn="A VNC server of yours still runs on display :$V_MY_DISP (port $V_MY_PORT): it was started later. S stops it." ;; esac
+    fi
+    if [ -z "$bad" ]; then cl_note OK 'Put back' "$text" 'The settings are as they were before this page changed them. Installed programs are still there.' ${warn:+"$warn"}
     else cl_note FAIL 'Not everything is back' "$bad" 'Everything else was put back. The page shows how things stand now, and every step is in the log (Toolbox > What the toolbox did).'; fi
+    return 0
+}
+
+cl_vnc_stays() {
+    # -> CL_OUT: what "Put it back" does not take away on Red Hat, by its names, for the question ('' elsewhere)
+    local text=''
+    CL_OUT=''
+    cl_vnc_rh || return 0
+    if cl_pkg_installed tigervnc-server; then text='TigerVNC'; fi
+    if cl_pkg_installed icewm; then text+="${text:+, }the small desktop IceWM"; fi
+    if cl_pkg_installed epel-release; then CL_OUT="Among them: ${text:+$text, }the package source EPEL. To take EPEL away: sudo dnf remove epel-release"
+    elif [ -n "$text" ]; then CL_OUT="Among them: $text."; fi
+    return 0
+}
+
+cl_vnc_gate_back() {
+    # cl_vnc_gate_back RECORD_DIR - the lines for GNOME's sign-in screen leave with the last record that counts on them. -> 1 and V_WHY
+    V_WHY=''
+    cl_undo_get "$1" gate || return 0
+    if cl_vnc_noted "$1" gate; then cl_log INFO "the lines for GNOME's sign-in screen stay: another VNC server that the toolbox set up counts on them"; return 0; fi
+    cl_vnc_gate_off
+}
+
+cl_undo_before_vnc() {
+    # Before the files of a record go back: TigerVNC's list belongs to everybody who has a VNC server here, and a record of 1.3.0 or older brings an old
+    # copy of all of it back. What stands there now is remembered for cl_undo_after_vnc
+    V_LIST_NOW=''
+    [ "$CL_DRYRUN" != 1 ] || return 0
+    cl_vnc_list_in "${1:-}"
+    if [ $? -eq 2 ] && cl_vnc_list_text; then V_LIST_NOW=$CL_OUT; fi
     return 0
 }
 
@@ -14909,16 +16235,60 @@ cl_undo_after_vnc() {
     # After the files of a record of this page are back: take the firewall rule out again, stop the service and
     # the server the toolbox started. It works from the record's notes only (it also runs from Toolbox > Put it
     # back, where this page was never read).
-    local dir=${1:-} unit='' stop='' kind='' disp='' name='' rc=0 why='' inside=0
-    if cl_undo_get "$dir" unit; then unit=$CL_OUT; fi
+    local dir=${1:-} unit='' stop='' kind='' disp='' name='' rc=0 why='' inside=0 i n other=0 list='' who='' them
+    if cl_undo_get "$dir" unit; then read -r unit who <<<"$CL_OUT"; fi          # (the name: only on Red Hat)
     if cl_undo_get "$dir" stop; then stop=$CL_OUT; fi
+    if cl_undo_get "$dir" list; then list=$CL_OUT; fi
     if [ -n "$stop" ]; then read -r kind disp name <<<"$stop"; fi
     # the toolbox runs in a window of that very VNC desktop: stopping it would end the toolbox in the middle
     if cl_vnc_inside "$disp"; then inside=1; fi
-    if cl_undo_get "$dir" ufw && [ -n "$CL_OUT" ]; then cl_ufw_close "$dir" || { rc=1; why=$CL_OUT; }; fi
+    if cl_fw_record "$dir"; then cl_fw_close "$dir" || { rc=1; why=$CL_OUT; }; fi
+    cl_vnc_gate_back "$dir" || { rc=1; why="${why:+$why; }$V_WHY"; }
+    # TigerVNC's list belongs to everybody who has a VNC server here: only the line of this record goes
+    if [[ $list =~ ^([0-9]{1,2})\ (.+)$ ]]; then
+        n=${BASH_REMATCH[1]}; them=${BASH_REMATCH[2]}
+        [ -n "$who" ] || who=$them
+        if cl_vnc_noted "$dir" list "$list"; then cl_log INFO "the line \":$n=$them\" in TigerVNC's list stays: another change of this page needs it"
+        else cl_vnc_list_take "$n" "$them" || { rc=1; why="${why:+$why; }$V_WHY"; }; fi
+    fi
+    cl_vnc_list_old "$dir" "$unit" || { rc=1; why="${why:+$why; }$V_WHY"; }
+    if [ -z "$who" ] && cl_vnc_record_who "$dir"; then who=$CL_OUT; fi
+    if [ "$kind" = 'unit' ] || [[ $unit == 'vncserver@'* ]]; then
+        # Red Hat: the service runs the server itself, so it is stopped only when the toolbox started it (the note "stop"): first the server and
+        # what its session leaves behind, then systemd reads its files again (the link of the service is gone with the files)
+        if [ -n "$stop" ] && [[ $disp =~ ^[0-9]{1,2}$ ]]; then
+            cl_vnc_person_env "$name"               # (also when the home folder or the account is gone: the service can still run)
+            cl_vnc_read_listen; cl_vnc_find_mine "$disp"
+            if [ "$inside" = 1 ]; then
+                if cl_unit_active "vncserver@:$disp.service"; then
+                    rc=1
+                    why="${why:+$why; }the VNC server of $name still runs: the toolbox is in a window of that VNC desktop and does not stop it from there (stop it with S on the page Remote desktop (VNC), started from the console of the VM or over SSH)"
+                fi
+            elif [ "$V_MY_KIND" = 'unit' ] && [ "$V_MY_DISP" = "$disp" ]; then
+                cl_vnc_stop || { rc=1; why="${why:+$why; }the VNC server of $name could not be stopped: $V_WHY"; }
+            elif cl_unit_active "vncserver@:$disp.service"; then
+                # it runs without a server of this person: a start that hangs is ended, and the server of an account that is deleted by now (it has only a number);
+                # the desktop of somebody else who has this display now is not
+                for i in "${!V_L_PORT[@]}"; do if [ "${V_L_DISP[i]}" = "$disp" ] && [[ ! ${V_L_USER[i]} =~ ^[0-9]+$ ]]; then other=1; fi; done
+                [ "$other" = 1 ] || cl_run systemctl stop "vncserver@:$disp.service" || { rc=1; why="${why:+$why; }the service vncserver@:$disp.service could not be stopped"; }
+            fi
+        fi
+        # somebody else has that display by now: the start with the computer is theirs, so the link is made again
+        if cl_vnc_unit_theirs "$unit" "$who"; then
+            them=$CL_OUT
+            cl_run systemctl enable "$unit" || { rc=1; why="${why:+$why; }the service $unit could not be switched on again for $them"; }
+        fi
+        cl_run systemctl daemon-reload
+        CL_OUT=$why
+        return "$rc"
+    fi
     if [[ $unit =~ ^[A-Za-z0-9@:._-]+\.service$ ]] && cl_have systemctl; then
-        # the unit's link is gone with the files, so it no longer starts with the computer; now end what it runs
-        if [ "$inside" = 0 ] && { [ "$CL_DRYRUN" = 1 ] || cl_unit_active "$unit"; }; then cl_run systemctl stop "$unit"; fi
+        # the unit's link is gone with the files, so it no longer starts with the computer; now end what it runs (when somebody else has that
+        # display by now, both are theirs: it runs on, and the link is made again)
+        if cl_vnc_unit_theirs "$unit" "$who"; then
+            them=$CL_OUT
+            cl_run systemctl enable "$unit" || { rc=1; why="${why:+$why; }the service $unit could not be switched on again for $them"; }
+        elif [ "$inside" = 0 ] && { [ "$CL_DRYRUN" = 1 ] || cl_unit_active "$unit"; }; then cl_run systemctl stop "$unit"; fi
         cl_run systemctl daemon-reload
     fi
     if [ -n "$stop" ] && [[ $disp =~ ^[0-9]{1,2}$ ]] && [ -n "$name" ] && [ "$name" != 'root' ] && cl_vnc_person_env "$name" && [ "$V_UID" != 0 ]; then
@@ -14946,19 +16316,25 @@ cl_undo_warn_vnc() {
         if cl_vnc_inside "$disp"; then text='You are working in a window of the VNC desktop that the toolbox started, so it is not stopped from here: stop it afterwards from the console of the VM or over SSH. '
         else text='The VNC server that the toolbox started is stopped: everybody who is connected is cut off, the programs open in that VNC desktop are closed, and work in them that is not saved is lost. '; fi
     fi
-    if cl_undo_get "$dir" ufw && [ -n "$CL_OUT" ]; then
-        text+="Port $CL_OUT (VNC) is closed again in the firewall of this computer; its other rules stay. "
-        cl_ufw_back_text "$dir"
+    if cl_fw_record "$dir"; then
+        text+="Port ${CL_OUT%% *} (VNC) is closed again in the firewall of this computer; its other rules stay. "
+        cl_fw_back_text "$dir"
         text+=$CL_OUT
     fi
     if cl_undo_get "$dir" unit && [ -n "$CL_OUT" ]; then text+='The VNC server no longer starts with the computer. '; fi
-    CL_OUT="${text}Programs that were installed stay on the computer."
+    if cl_undo_get "$dir" gate; then
+        if cl_vnc_noted "$dir" gate; then text+="The two lines in TigerVNC's sign-in file (/etc/pam.d/tigervnc) stay, because another change of this page needs them. "
+        else text+="The two lines are taken out of TigerVNC's sign-in file again (/etc/pam.d/tigervnc). "; fi
+    fi
+    cl_vnc_list_in "$dir"; [ $? = 1 ] || text+="$V_LIST_BACK "
+    cl_vnc_stays
+    CL_OUT="${text}Programs that were installed stay on the computer.${CL_OUT:+ $CL_OUT}"
 }
 
 cl_vnc_none() {
-    # Version 10 of Red Hat Enterprise Linux and of the systems made from it: their package sources have no VNC server and no X server
-    # any more, and the remote desktop of GNOME is built without VNC there. This page says so, and names what does work, instead of a
-    # list of things that "stand in the way" and that F cannot set up. It only reads.
+    # The systems made from Red Hat Enterprise Linux 10, and Red Hat on another kind of machine (see cl_vnc_rh): their package sources have no
+    # VNC server and no X server, the remote desktop of GNOME is built without VNC there, and the way of cl_vnc_rh was not tried on them. This
+    # page says so, and names what does work, instead of a list of things that "stand in the way" and that F cannot set up. It only reads.
     local i text addr port rdp why="$CL_PRETTY has no VNC server in its package sources"
     local -a list=()
     while :; do
@@ -14998,7 +16374,7 @@ cl_vnc_none() {
 }
 
 cl_job_vnc() {
-    if cl_need_family rhel; then cl_vnc_none; return 0; fi
+    if cl_need_family rhel && ! cl_vnc_rh; then cl_vnc_none; return 0; fi
     while :; do
         cl_busy 'Checking what VNC needs on this computer...'
         cl_vnc_read
@@ -18705,6 +20081,12 @@ SV_FRESH_RHEL='arp-ethers atd audit-rules auditd blk-availability bluetooth bolt
     nis-domainname nm-priv-helper packagekit packagekit-offline-update pam_namespace plocate-updatedb podman podman-auto-update podman-clean-transient
     podman-kube@ podman-restart polkit psacct raid-check rc-local realmd rescue rsyslog setroubleshootd smartd ssh-host-keys-migration
     system-update-cleanup tuned udisks2 vgauthd vmtoolsd'
+# what the installation "Server with GUI" has on top of that (docs/facts-rhel/desktop.txt, 28 Dec 2026)
+SV_FRESH_RHEL_GUI='accounts-daemon alsa-card-wait@ alsa-restore alsa-state avahi-daemon brltty canberra-system-bootup canberra-system-shutdown
+    canberra-system-shutdown-reboot colord configure-printer@ cups cups-browsed dbus-daemon dnsmasq flatpak-system-helper foomaticrip-upgrade fwupd
+    fwupd-refresh gdm geoclue gnome-headless-session@ gnome-remote-desktop gnome-remote-desktop-configuration gnome-remote-desktop-pcscd hypervfcopyd
+    hypervkvpd hypervvssd iio-sensor-proxy ipp-usb low-memory-monitor ModemManager qemu-guest-agent rasdaemon ras-mc-ctl rtkit-daemon speech-dispatcherd
+    spice-vdagentd switcheroo-control tuned-ppd upower wpa_supplicant wsdd'
 # start scripts in /etc/init.d that a fresh Kali has although no service of that name exists
 SV_FRESH_INITD='procps'
 
@@ -18737,6 +20119,11 @@ cl_services_valid() {
     [[ ${1:-} =~ ^[A-Za-z0-9_][A-Za-z0-9:_.@\\-]{0,240}\.service$ ]]
 }
 
+cl_services_gui() {
+    # 0 when this Red Hat system was installed with its desktop
+    [ -e "$SV_ROOT/usr/lib/systemd/system/gdm.service" ]
+}
+
 cl_services_fresh() {
     # cl_services_fresh UNIT - 0 when a fresh installation of this system has that service too
     local name=${1%.service} list
@@ -18752,6 +20139,7 @@ cl_services_fresh() {
     esac
     if [ "$CL_FAMILY" = 'rhel' ]; then
         list=$SV_FRESH_RHEL
+        if cl_services_gui; then list+=" $SV_FRESH_RHEL_GUI"; fi
         case $name in
             cockpit* | com.redhat.* | dracut-* | insights-client* | iscsi* | mdadm-* | mdcheck_* | mdmon* | netavark-* | NetworkManager* | nvme* | nvmf-* | rhc-* | rhsm* | \
                 rpmdb-* | selinux-* | sshd* | sssd* | yggdrasil*) return 0 ;;
@@ -19122,6 +20510,8 @@ cl_services_faults() {
                     ;;
                 ended)
                     if [ "$SV_L_DEP" = 1 ]; then state='needs'
+                    # (the same one, after somebody has taken the mark "failed" away with systemctl reset-failed)
+                    elif [ "$CL_FAMILY $u" = 'rhel mcelog.service' ] && [[ $SV_L_OWN == *'CPU is unsupported'* ]]; then state='nocpu'
                     elif [ "$SV_L_STOP" != 0 ] || [ "${SV_CODE[$u]}" = 2 ]; then state='stopped'
                     elif [ "$SV_L_ANY" != 1 ]; then state='unsure'
                     else
@@ -19231,7 +20621,13 @@ cl_services_why() {
             if cl_services_later "$u"; then CL_OUT='It was switched on after the computer came up, and nobody has started it since. It starts with the next start of the computer.'; fi
             return 0 ;;
         needs) cl_services_why_needs "$u"; return 0 ;;
-        quit) cl_services_last_words; CL_OUT="It ended by itself without an error, although it is made to keep running. $CL_OUT"; return 0 ;;
+        quit)
+            if [[ $u == 'vncserver@'* ]] && cl_vnc_rh; then
+                # (Red Hat: the service of TigerVNC is over together with the desktop that it shows)
+                CL_OUT='It ended without an error. A VNC server does that when somebody logs out inside the VNC desktop, and also when it refuses to start. On the page Remote desktop (VNC), S starts your own VNC server again.'
+                return 0
+            fi
+            cl_services_last_words; CL_OUT="It ended by itself without an error, although it is made to keep running. $CL_OUT"; return 0 ;;
         loop)
             if [ "${SV_NR[$u]}" -eq 0 ]; then text='It ended a moment ago, and the system is about to start it again. '
             else
@@ -19771,6 +21167,7 @@ cl_services_page() {
     text='F and R leave some services alone: SSH, VNC, network, DNS, sign-in, clock, firewall, AppArmor, the system log, disks, the parts of Linux itself and the timers of this toolbox.'
     if [ "$CL_FAMILY" = 'rhel' ]; then
         what='Red Hat Enterprise Linux 10 (installation "Server")'
+        if cl_services_gui; then what='Red Hat Enterprise Linux 10 (installation "Server with GUI")'; fi
         text='F and R leave some services alone: SSH, VNC, the web console, network, DNS, sign-in, clock, firewall, SELinux, the registration with Red Hat, the system log, disks, the parts of Linux itself and the timers of this toolbox.'
     fi
     cl_head 'Added to this computer'
@@ -22202,6 +23599,7 @@ declare -A LK_FD=()
 LK_GOT=''; LK_UNTIL=0; LK_NOW=0
 LK_TAG=(); LK_TEXT=(); LK_N=0; LK_BLIND=0; LK_WORST=''; LK_TOP=99; LK_FIRST=''
 LK_AUTO='unknown'; LK_DAYS=1; LK_WIDE=0; LK_REBOOT=''; LK_ONLY=''; LK_NR=0; LK_MARK=''
+LK_BOXES=0
 LK_UNIT='apt-daily-upgrade'; LK_FETCHER='apt-daily'       # the job that installs updates, and the one that fetches the list
 LK_T_READ=0; LK_T_UNIT=(); LK_T_AT=(); LK_NEXT=''
 LK_TIMER=''; LK_TIMER_SUB=''; LK_JOB=''; LK_JOB_SINCE=''; LK_FETCH=''
@@ -22457,20 +23855,65 @@ cl_lastcheck_find_services() {
     done <<<"$CL_OUT"
 }
 
+cl_lastcheck_podman() {
+    # The containers of root that Podman runs -> LK_BOXES how many there are; CL_OUT the lines name|rule|state|code|ended|podman|BOOT for those
+    # that should always run and do not. BOOT 1: its service podman-restart is on, which starts such containers after a restart of the
+    # computer (without it nobody does). State "later": it runs, but nobody starts it then. 1: Podman did not answer.
+    # A container that ends again and again is "stopped" or "running" for moments, and Podman counts its starts.
+    local id rule state code ended started count unit name now boot=0 out='' re='^(20[0-9]{2}-[0-9]{2}-[0-9]{2}) ([0-9:]{8})(\.[0-9]+)? ([+-][0-9]{4})'
+    local form='{{.HostConfig.RestartPolicy.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.FinishedAt}}|{{.State.StartedAt}}|{{.RestartCount}}|{{index .Config.Labels "PODMAN_SYSTEMD_UNIT"}}|{{.Name}}'
+    local -a list=()
+    LK_BOXES=0
+    cl_read -t 5 podman ps -a -q --no-trunc || return 1
+    while IFS= read -r id; do if [[ $id =~ ^[0-9a-f]{12,64}$ ]]; then list+=("$id"); fi; done <<<"$CL_OUT"
+    CL_OUT=''; [ "${#list[@]}" -gt 0 ] || return 0
+    if cl_read -t 5 systemctl is-enabled podman-restart.service; then boot=1; fi
+    # (as with Docker: an error when one of them was removed meanwhile, and good lines about the others)
+    cl_read -t 5 podman inspect --type container --format "$form" "${list[@]}"
+    if [ -z "$CL_OUT" ] || [ "$CL_RC" -eq 124 ] || [ "$CL_RC" -gt 125 ]; then return 1; fi
+    now=$(date +%s)
+    while IFS='|' read -r rule state code ended started count unit name; do
+        case $rule in always | unless-stopped) ;; *) continue ;; esac
+        [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,200}$ && $code =~ ^-?[0-9]{1,10}$ && $state =~ ^[a-z]{1,12}$ && $count =~ ^[0-9]{1,9}$ ]] || continue
+        if [ "$count" -gt 0 ]; then
+            case $state in
+                stopped) state='restarting' ;;
+                running) if [ "$count" -gt 2 ] && [[ $started =~ $re ]] && cl_read -t 2 date -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[4]}" +%s && [ $((now - CL_OUT)) -lt 10 ]; then state='restarting'; code=''; fi ;;
+            esac
+        fi
+        case $state in
+            removing) continue ;;
+            running) if [ "$boot" = 1 ] || [ -n "$unit" ]; then continue; fi; state='later' ;;
+        esac
+        # 2026-12-28 13:05:34.275695498 +0000 UTC; the year 1 stands for: never
+        if [[ $ended =~ $re ]]; then ended="${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[4]}"; else ended=''; fi
+        out+="$name|$rule|$state|$code|$ended|podman|$boot"$'\n'
+    done <<<"$CL_OUT"
+    CL_OUT=$out; LK_BOXES=${#list[@]}
+}
+
 cl_lastcheck_find_boxes() {
-    # "none" (no containers here) | "unread" | "off" (there are some, but Docker does not run) | "other" (containers of a program that the
-    # toolbox cannot ask) | "read", then name|rule|state|code|ended for each container that should always run and does not.
+    # "none" (no containers here) | "unread" | "off" (there are some, but Docker does not run) | "other" (containers of a program or of a
+    # person that the toolbox cannot ask) | "read", then name|rule|state|code|ended for each container that should always run and does not
+    # (those of Podman with two fields more, see cl_lastcheck_podman), and "?" for "there are others, too".
     # A question to a Docker that is switched off would start it, so it is only asked when it runs already.
-    local id ids='' rule state code ended name form='{{.HostConfig.RestartPolicy.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.FinishedAt}}|{{.Name}}'
+    local id='' ids='' rule state code ended name form='{{.HostConfig.RestartPolicy.Name}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.FinishedAt}}|{{.Name}}'
     local -a list=()
     # (a Docker that was installed another way has another name for its service)
     if ! cl_unit_active docker.service && ! { cl_have docker && cl_read -t 3 pgrep -x -u 0 dockerd; }; then
         # Docker keeps a folder for each container
         for id in "$LK_ROOT"/var/lib/docker/containers/*/; do if [ -d "$id" ]; then printf 'off\n'; return 0; fi; done
+        id=''
         if ! cl_listen_read; then printf 'unread\n'
         elif [ "$CL_L_BOXES" = 'none' ]; then printf 'none\n'
-        # a fresh Red Hat system has podman, and no container in it (?: a port of a container that another person runs. Root's list lacks it)
-        elif [ "$CL_FAMILY" = 'rhel' ] && [ "$CL_L_BOXES" = 'read' ] && [[ " ${CL_L_BOX[*]-} " != *' ? '* ]] && cl_read -t 5 podman ps -a -q && [ -z "$CL_OUT" ]; then printf 'none\n'
+        elif cl_have podman && [ "$CL_L_BOXES" = 'read' ]; then
+            if ! cl_lastcheck_podman; then printf 'unread\n'; return 0; fi
+            # (?: a port of a container that is not in the list of root: a person runs it)
+            [[ " ${CL_L_BOX[*]-} " != *' ? '* ]] || id='?'
+            # (a fresh Red Hat system has podman, and no container in it)
+            if [ "$LK_BOXES" -gt 0 ]; then printf 'read\n%s%s\n' "$CL_OUT" "$id"
+            elif [ "$id" = '?' ]; then printf 'other\n'
+            else printf 'none\n'; fi
         else printf 'other\n'; fi
         return 0
     fi
@@ -22714,6 +24157,7 @@ cl_lastcheck_say_services() {
     fi
     while IFS='|' read -r unit name kind since why; do
         case $unit in '' | read) continue ;; unread) rest=1; continue ;; esac
+        if cl_unit_excused "$unit"; then cl_lastcheck_say INFO "$CL_OUT"; continue; fi
         n=$((n + 1))
         if [ "$n" -gt 6 ]; then more=$((more + 1)); continue; fi
         if [ -z "$kind" ]; then
@@ -22739,7 +24183,9 @@ cl_lastcheck_say_services() {
 }
 
 cl_lastcheck_say_boxes() {
-    local name rule state code ended text n=0 more=0
+    local name rule state code ended prog boot text n=0 more=0 other=0
+    local why all='docker' some='there are some on this computer that a person or another program runs, and the toolbox cannot ask for them. So it does not know whether all of them run.'
+    local -a later=()
     if ! cl_lastcheck_end boxes || [ "$LK_GOT" = 'unread' ] || [ -z "$LK_GOT" ]; then
         cl_lastcheck_say '??' 'Containers: the toolbox could not read whether there are any that should run and do not.'
         return 0
@@ -22747,26 +24193,46 @@ cl_lastcheck_say_boxes() {
     case $LK_GOT in
         none) return 0 ;;
         off) cl_lastcheck_say '??' 'Containers: there are some on this computer, but Docker, the program that runs them, does not run. A question can start it, so the toolbox did not ask which of them should run. If your demo needs them, type: sudo systemctl start docker'; return 0 ;;
-        other) cl_lastcheck_say '??' 'Containers: there are some on this computer, but not of Docker, and the toolbox cannot ask another program yet. So it does not know whether all of them run.'; return 0 ;;
+        other) cl_lastcheck_say '??' "Containers: $some"; return 0 ;;
     esac
-    while IFS='|' read -r name rule state code ended; do
+    while IFS='|' read -r name rule state code ended prog boot; do
+        if [ "$name" = '?' ]; then other=1; fi
         [ -n "$state" ] || continue
-        n=$((n + 1))
+        if [ "$state" = 'later' ]; then later+=("$name"); continue; fi
+        n=$((n + 1)); all=${prog:=docker}
         if [ "$n" -gt 6 ]; then more=$((more + 1)); continue; fi
         text='is set to run always'
         [ "$rule" = 'always' ] || text='is set to run until somebody stops it'
         if [ -n "$ended" ] && cl_read -t 2 date -d "$ended" +%s; then cl_lastcheck_time "$CL_OUT"; cl_services_at "$CL_OUT"; ended=$CL_OUT; else ended=''; fi
         case $state in
-            restarting) text="The container \"$name\" $text, but it starts again and again (it ends with code $code). Its last lines: sudo docker logs --tail 20 $name" ;;
-            paused) text="The container \"$name\" $text, but somebody has paused it. To let it go on, type: sudo docker unpause $name" ;;
-            created) text="The container \"$name\" $text, but it was never started. To start it, type: sudo docker start $name" ;;
+            restarting) text="The container \"$name\" $text, but it starts again and again${code:+ (it ends with code $code)}. Its last lines: sudo $prog logs --tail 20 $name" ;;
+            paused) text="The container \"$name\" $text, but somebody has paused it. To let it go on, type: sudo $prog unpause $name" ;;
+            created) text="The container \"$name\" $text, but it was never started. To start it, type: sudo $prog start $name" ;;
             dead) text="The container \"$name\" $text, but Docker could not remove it completely and it cannot start any more. It has to be made again." ;;
-            *) text="The container \"$name\" $text, but it does not run: it ended$ended with code $code. Mostly somebody stopped it, and Docker then leaves it stopped. To start it, type: sudo docker start $name" ;;
+            *)
+                why='Mostly somebody stopped it, and Docker then leaves it stopped.'
+                case $prog$boot in
+                    podman1) why='Mostly somebody stopped it, and Podman then leaves it stopped.' ;;
+                    podman*) why='Mostly somebody stopped it, or the computer was restarted: Podman starts its containers then only when its service podman-restart is switched on, and that is off.' ;;
+                esac
+                text="The container \"$name\" $text, but it does not run: it ended$ended with code $code. $why To start it, type: sudo $prog start $name"
+                ;;
         esac
         cl_lastcheck_say WARN "$text" 11 "The container \"$name\" should run, but does not."
     done <<<"$LK_GOT"
-    if [ "$more" -gt 0 ]; then cl_lastcheck_say WARN "$more more containers should run and do not. To see all: sudo docker ps -a" 13; LK_N=$((LK_N + more - 1)); fi
-    if [ "$n" -eq 0 ]; then cl_lastcheck_say OK 'Containers: every one that is set to run always runs.'; fi
+    if [ "$more" -gt 0 ]; then cl_lastcheck_say WARN "$more more containers should run and do not. To see all: sudo $all ps -a" 13; LK_N=$((LK_N + more - 1)); fi
+    if [ "$other" = 1 ]; then cl_lastcheck_say '??' "Other containers: $some"
+    elif [ "$n" -eq 0 ]; then cl_lastcheck_say OK 'Containers: every one that is set to run always runs.'; fi
+    why='Podman does that only when its service podman-restart is switched on, and that is off. To switch it on, type: sudo systemctl enable podman-restart'
+    case ${#later[@]} in
+        0) ;;
+        1) cl_lastcheck_say WARN "The container \"${later[0]}\" is set to run always, but after a restart of this computer nobody starts it again. $why" 36 "The container \"${later[0]}\" would not come back after a restart of this computer." ;;
+        *)
+            text="\"${later[0]}\", \"${later[1]}\""
+            if [ "${#later[@]}" -eq 2 ]; then text=${text/, / and }; else text+=" and $((${#later[@]} - 2)) more"; fi
+            cl_lastcheck_say WARN "${#later[@]} containers are set to run always ($text), but after a restart of this computer nobody starts them again. $why" 36 "${#later[@]} containers would not come back after a restart of this computer."
+            ;;
+    esac
     return 0
 }
 
@@ -29139,7 +30605,7 @@ cl_job_about() {
     cl_kv 'This computer' "$CL_PRETTY"
     if [ "$CL_TESTED" = 1 ]; then cl_kv 'Tested here' 'yes: this version was tested in full on Ubuntu Server 24.04'
     elif [ "$CL_TRIED" = 1 ]; then cl_kv 'Tested here' "tried: the full tests ran on Ubuntu Server 24.04. $CL_TRIED_TEXT"
-    elif cl_need_family debian rhel; then cl_kv 'Tested here' 'no: tested on Ubuntu Server 24.04, tried on Kali 2026.3 and Red Hat Enterprise Linux 10.3. Everything is offered here as well, but none of it was tested on this system: read each question before you say yes.'
+    elif cl_offered_here; then cl_kv 'Tested here' "no: tested on Ubuntu Server 24.04, tried on Kali 2026.3 and Red Hat Enterprise Linux 10.3. $CL_OUT"
     else cl_kv 'Tested here' 'no: tested on Ubuntu Server 24.04, tried on Kali 2026.3 and Red Hat Enterprise Linux 10.3. Pages that only read should work everywhere; a job that cannot be done here says so.'; fi
     cl_kv 'Log' "$CL_LOG"
     cl_kv 'Saved copies' "$CL_STATE_DIR/undo  (Toolbox > Put it back)"
@@ -29832,8 +31298,8 @@ cl_job_update() {
 cl_menu_setup() {
     local remote='with a text window (SSH), or with a picture of a desktop (VNC). Each of these two pages says what stands in the way, can force it on, and shows whether a connection from outside arrives.'
     local vnc='Checks everything a VNC connection to this computer needs: a desktop, a VNC server, its own password, the port, the firewall, your account. F sets all of it up after showing the list; other keys start or stop your VNC server, set its password, or watch whether a connection arrives.'
-    if cl_need_family rhel; then
-        # version 10 of Red Hat has no VNC server any more (see cl_vnc_none)
+    if cl_need_family rhel && ! cl_vnc_rh; then
+        # Rocky, AlmaLinux and the others made from Red Hat 10 have no VNC server, and none is offered there (see cl_vnc_none)
         remote='with a text window (SSH). That page says what stands in the way, can force it on, and shows whether a connection from outside arrives. The page for a desktop (VNC) says why that does not work on this system, and which other ways there are.'
         vnc='This system has no VNC server that the toolbox could set up. The page says which other ways onto this computer there are, and whether a VNC server from somewhere else runs here.'
     fi
@@ -30002,7 +31468,7 @@ cl_main() {
     cl_guard_pending
     if [ "$CL_TESTED" != 1 ] && [ "$CL_TESTMODE" != 1 ]; then
         local sysnote='The pages that only read should work here too. A job that cannot be done on this system says so and changes nothing.'
-        cl_need_family debian rhel && sysnote='Everything is offered here as well, but none of it was tested on this system: read each question before you say yes.'
+        cl_offered_here && sysnote=$CL_OUT
         if [ "$CL_TRIED" = 1 ]; then
             cl_note INFO "Tested on Ubuntu Server, tried on $CL_TRIED_NAME" "This version of the toolbox was tested in full on Ubuntu Server 24.04. This computer runs $CL_PRETTY." "$CL_TRIED_TEXT" 'Read each question before you say yes.'
         else

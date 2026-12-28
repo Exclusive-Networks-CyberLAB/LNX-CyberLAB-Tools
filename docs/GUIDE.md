@@ -208,7 +208,7 @@ Good to know:
 - "Nothing on this computer stands in the way" is not a promise. Whether the network or the lab platform lets a connection through cannot be seen from inside the VM.
 - **Open for the lab network only** lets in senders of that one network, over IPv4. Somebody who comes in through the external address of the lab platform may arrive with another address. If that person cannot get in, open the port for everybody. The rule keeps the network you chose, also when the VM moves to another one.
 - **A program that listens only for this computer itself** is not blocked by the firewall. Its own settings decide that. The page shows an `ssh` line that brings a TCP port to another computer without changing anything here.
-- **Ports of containers** (Docker, Podman) go past this firewall. The page says so and leaves them alone.
+- **Ports of containers** (Docker, and Podman when root runs it) go past this firewall. The page says so and leaves them alone.
 - "Could not be judged" means just that: another firewall program is on, or the program is reached over IPv6 only. The page then does not guess.
 - Closing a port stops new connections. One that is already open runs on until it ends. If the firewall does not take the rule out, the page says so and shows the command that does it by hand.
 - The ports of SSH and VNC are opened and closed on their own pages. The page never switches the firewall on or off. If an older rule refuses or limits the port, **F** names it before it opens the port. The new rule goes above it, or takes its place when the older rule is for exactly this port, this kind (TCP or UDP) and these senders. **C** and **U** bring back a rule that had to give way.
@@ -276,16 +276,16 @@ Good to know:
 
 ### Remote desktop (VNC)
 
-VNC shows a desktop with windows and a mouse pointer in a VNC program on your PC, for example TigerVNC Viewer or RealVNC Viewer. Ubuntu Server comes without a desktop and without a VNC server. **F** sets up both. On Red Hat Enterprise Linux 10 the toolbox does not set up VNC yet, because Red Hat took its VNC server out of this version: there the page says so and names the ways that work.
+VNC shows a desktop with windows and a mouse pointer in a VNC program on your PC, for example TigerVNC Viewer or RealVNC Viewer. Ubuntu Server comes without a desktop and without a VNC server. **F** sets up both. It does the same on Red Hat Enterprise Linux 10: what is different there stands below, under "On Red Hat".
 
 ![Remote desktop (VNC)](images/vnc.png)
 
-- **F** forces it on. It lists what it will do, with the size of the download, and asks once. It installs a small desktop (Xfce) and a VNC server (TigerVNC) when they are missing, asks you for a VNC password, starts the server for your account, opens its port in the firewall and makes it start with the computer.
+- **F** forces it on. It lists what it will do, with the size of the download, and asks once. It installs a small desktop (Xfce, on Red Hat IceWM) and a VNC server (TigerVNC) when they are missing, asks you for a VNC password, starts the server for your account, opens its port in the firewall and makes it start with the computer.
 - **S** stops your VNC server, or starts it. Stopping closes the programs that are open in the VNC desktop.
 - **P** sets a new VNC password. A server that already runs may still ask for the old one: press **S** twice, stop and start.
 - **W** waits up to 60 seconds and shows every connection that arrives.
 - **R** reads everything again.
-- **U** puts back what this page changed and stops the server that **F** started. Installed programs stay, and so does a VNC password that replaced an older one.
+- **U** puts back what this page changed for you and stops the server that **F** started. Installed programs stay, and so does a VNC password that replaced an older one. The VNC of another person on the same VM stays, too: **Toolbox > Put it back** lists every change.
 
 Connect your VNC program to the address the page shows, for example `10.0.0.11:5901`, and type the VNC password.
 
@@ -300,7 +300,24 @@ Good to know:
 - VNC is not encrypted. That is fine in a closed lab network. Across a network you do not trust, send it through SSH: type `ssh -L 5901:localhost:5901 NAME@ADDRESS` on your PC, then connect the VNC program to `localhost:5901`. The page shows the line for your VM.
 - Start the toolbox over SSH or on the console of the VM, not in a window inside the VNC desktop. Stopping the desktop would close that window, and the toolbox with it.
 - If one of the firewall's rules refuses the port, **F** names that rule before it opens the port, and **U** brings the rule back.
+- Logging out inside the VNC desktop ends the VNC server: **S** starts it again. On Kali the server goes on, but its window stays empty: press **S** twice, stop and start.
 - No VNC server is started without a password or for `root`.
+
+**On Ubuntu with its own desktop (GNOME).** Two things are different there, and the page says them, too:
+
+- GNOME did not come up inside VNC when it was tried: the VNC window only said "Oh no! Something has gone wrong". The page shows the commands that let VNC show the small desktop Xfce. The screen of the VM keeps GNOME.
+- After a restart of the VM your VNC server runs already, and then GNOME does not let you sign in at the screen: it says "Session Already Running". Start the toolbox in a text window at the screen (`Ctrl+Alt+F3`) or over SSH, press **S** to stop the server, sign in, and press **S** again. After that both work side by side.
+
+**On Red Hat.** The keys do the same on Red Hat Enterprise Linux 10. This is different there:
+
+- Red Hat has no VNC server in this version. So **F** installs the one of the TigerVNC project, and a small desktop (IceWM) from EPEL, the extra packages that the Fedora project makes for Red Hat. Red Hat gives no support for these two. The question says so, and nothing is installed without your yes.
+- VNC shows this small desktop (or another one that was installed already), also on a VM that has Red Hat's own desktop (GNOME): GNOME does not run inside a VNC server in this version. Both can be open at the same time.
+- On such a VM **F** also adds two lines to the sign-in file of the VNC server (`/etc/pam.d/tigervnc`), so that GNOME lets you sign in at the screen of the VM while your VNC server runs. **U** takes them out again.
+- **F** needs the internet for these two. The rest comes from the package source of the VM: see [Updates and software](#updates-and-software).
+- EPEL stays a package source, also after **U**. To take it away: `sudo dnf remove epel-release`
+- The VNC server gets no updates together with the system.
+- A rule of the firewall that refuses the port always comes first. **F** leaves it alone, and the page shows the command that takes it away.
+- This works on computers with a 64-bit Intel or AMD processor. On other computers, and on Rocky Linux and AlmaLinux, the toolbox sets up no VNC: there the page says so and names the ways that work.
 
 **On CloudShare.** The pages SSH and VNC end with what CloudShare's help says to check in the settings of the VM: "Allow SSH" or "Allow VNC" must be on there. The toolbox cannot see or change those settings.
 
@@ -439,7 +456,7 @@ The first line says how many things there are to look at, and the most important
 **What is not running**
 
 - Services with a fault, with the reason. **F** on the page [Services](#services) can start most of them.
-- Docker containers that are set to run always and do not. When Docker itself does not run, the page says so and does not ask it, because the question could start it.
+- Containers of Docker and Podman that are set to run always and do not. When Docker itself does not run, the page says so and does not ask it, because the question could start it. Podman starts its containers after a restart of the computer only when its service `podman-restart` is on, so the page says when it is off. Containers that a person runs without root are not seen.
 
 **The short checks**
 
@@ -664,9 +681,9 @@ With the installed command it is shorter: `sudo cyberlab --run overview`.
 
 **Which Linux.**
 
-- **Ubuntu Server 24.04**: tested in full.
+- **Ubuntu Server 24.04**: tested in full. An Ubuntu with its own desktop (GNOME) was tried for VNC only.
 - **Kali 2026.3**: every page was tried, also what needs a network. Done there for real: joining a Windows domain, signing in with an account of the domain and leaving it again, connecting and disconnecting a shared folder of a Windows server, a connection test to another computer, reading the list of updates and installing the usual tools, sending the log to another computer, renaming the computer, every job of Users and passwords, growing a file system on a second disk, the time zone and your own time server, SSH and VNC with **F** and back again, the `cyberlab` command, a support bundle and Put it back. Not tried: installing all waiting updates.
-- **Red Hat Enterprise Linux 10.3**: every page was tried, on a VM without a desktop that was not registered with Red Hat and took its packages from the installation DVD. That includes joining a Windows domain, a shared folder on a Windows server, sending the log to another computer, and making the system disk larger. VNC is not offered there yet, because Red Hat took its VNC server out of this version. Not tried: updates from Red Hat itself.
+- **Red Hat Enterprise Linux 10.3**: every page was tried, on a VM without a desktop and on one with Red Hat's own desktop (GNOME). They were not registered with Red Hat and took their packages from the installation DVD. That includes joining a Windows domain, a shared folder on a Windows server, sending the log to another computer, making the system disk larger, and VNC with **F** and back again, with a small desktop from EPEL. Not tried: updates from Red Hat itself.
 - **Relatives of these systems** (other Ubuntu versions, Debian, Rocky Linux 10, AlmaLinux 10): the same menu, but none of it was tried there. Read each question before you say yes.
 - **Other Linux systems** (Red Hat 9 and older, Fedora, SUSE and others): the pages that only show things should work. A job that cannot be done there says so and changes nothing.
 
