@@ -15,7 +15,7 @@ How to use every part of the toolbox, one menu item at a time. The short version
 
 The toolbox is one file, `cyberlab-toolbox.sh`. You start it on a Linux lab VM and get a menu, like the CyberLAB Toolbox on Windows. It was tested in full on Ubuntu Server 24.04; [Where it was tested](#where-it-was-tested) says what to expect on other systems. You need an account that may use `sudo`, the Linux way to run a program as administrator.
 
-**With internet on the VM.** Sign in to the VM (SSH or the VM's console) and paste this line. It downloads the newest version from GitHub into the folder you are in and starts it. `sudo` may ask for your password once:
+Open a terminal on the VM and paste this line. It downloads the newest version from GitHub into the folder you are in and starts it. `sudo` may ask for your password once:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh && sudo bash cyberlab-toolbox.sh
@@ -23,17 +23,10 @@ curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-Cy
 
 The file stays in that folder. To start it again, `sudo bash cyberlab-toolbox.sh` is enough.
 
-Security software can block or report this line, because malware also downloads a script and runs it in one go. Then use the next way.
-
-**Without internet on the VM, or when the line is blocked.** On your PC, open [cyberlab-toolbox.sh](https://github.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/blob/main/cyberlab-toolbox.sh), click the download button (**Download raw file**) and copy the file to the VM. In PowerShell, in the folder where the file is:
-
-```powershell
-scp .\cyberlab-toolbox.sh NAME@ADDRESS:
-```
-
-`NAME` is your account on the VM and `ADDRESS` is the VM's address, for example `anna@10.0.0.11:`. The colon at the end belongs to it. The file lands in your home folder, the folder you are in after you sign in. WinSCP does the same with the mouse. If your lab platform has its own way to bring a file into a VM, an upload or a paste, that is fine too. Then sign in to the VM and type:
+**Security software blocks this line or reports it?** It can look malicious, because malware also downloads a script and runs it in one go. Then do it in two steps: download the file, then start it. For the download, use the first line below, or open [cyberlab-toolbox.sh](https://github.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/blob/main/cyberlab-toolbox.sh) in the browser and click **Download raw file**. The second line starts it, in the folder where the file is:
 
 ```bash
+curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh
 sudo bash cyberlab-toolbox.sh
 ```
 
