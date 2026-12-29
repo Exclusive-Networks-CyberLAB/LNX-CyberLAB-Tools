@@ -6,7 +6,7 @@
 #  #        #   #   # #     #  #  #     #   # #   #
 #   ####    #   ####  ##### #   # ##### #   # ####
 #
-#  CyberLAB Toolbox for Linux v1.4.0 (2026-12-29)
+#  CyberLAB Toolbox for Linux v1.4.1 (2026-12-29)
 #  The everyday set-up jobs for Linux lab VMs in one tool.
 #
 #  Start it:   sudo bash cyberlab-toolbox.sh
@@ -38,7 +38,7 @@ set -u
 umask 022
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.4.0'
+CL_VERSION='1.4.1'
 CL_DATE='2026-12-29'
 
 # ======================================================================================
@@ -3571,6 +3571,18 @@ cl_rules_read() {
     elif [ -n "$seen" ]; then CL_OUT='rules'
     else CL_OUT='none'; fi
     return 0
+}
+
+cl_cloud_ports() {
+    # cl_cloud_ports PORT PROTO [NAME] -> CL_OUT: what the list of allowed ports in CloudShare does. It stands in front of this computer, and
+    # nothing in here can see it. PROTO tcp, udp or '' (not known); NAME = what people call the thing at PORT ("SSH").
+    # From CloudShare's help ("Inbound Access with Port Filtering", read on 29 December 2026). A port for file sharing was added there, and all
+    # other connections stopped: that is what happens most.
+    local port=$1 field='"Allowed TCP Ports"' first=445 what='shared folders'
+    case $2 in udp) field='"Allowed UDP Ports"' ;; tcp) ;; *) field='"Allowed TCP Ports" and "Allowed UDP Ports"' ;; esac
+    if [ "$port" = 445 ]; then first=3389; what='Remote Desktop'; fi
+    if [ "$2" = udp ]; then first=53; what='DNS'; [ "$port" != 53 ] || { first=123; what='the time'; }; fi
+    CL_OUT="The list of allowed ports in CloudShare: Edit Networks > the adapter > Advanced Mode > More Details > $field. While it is empty, it shuts nothing. As soon as ONE port is entered there, for example $first for $what, ONLY the ports in the list get in: all others are shut${3:+, $3 too}. So enter every port you need, with commas ($first, $port), and press Save Changes. From the internet, a port also has to be one that CloudShare opens in your region: its help page \"Inbound Access with Port Filtering\" lists them."
 }
 
 # ======================================================================================
@@ -7914,6 +7926,8 @@ cl_watch_page_seen() {
         CL_OUT="In these $when"; [ "$WT_SECS" != 1 ] || CL_OUT='In this second'
         cl_line WARN "$CL_OUT nothing came in for port $WT_PORT${WT_PASS:+ of this computer}. So look at the sender and at the way here."
         cl_line '' 'At the sender: does it send to the address and the port of this computer, and does its own firewall let it out? On the way: the network, and the settings of the lab platform.'
+        cl_cloud_ports "$WT_PORT" ''
+        cl_line '' "$CL_OUT"
         cl_line '' 'That is no proof: a sender may send only when something happens, or to another port. W watches again.'
     fi
     if [ "$WT_ENDED" = 1 ]; then cl_line '??' "The watch stopped by itself after $when: the program tcpdump ended${WT_SAID:+ (its words: $WT_SAID)}. What came in later is not known."; fi
@@ -8689,6 +8703,8 @@ cl_ports_port_page() {
             cl_head 'From another computer'
             cl_ports_web_line
             cl_line '' 'Whether the way to this computer is open (the network, the lab platform) cannot be seen from in here. To test it: use the other computer, or its own connection test.'
+            cl_cloud_ports "$PT_PORT" "$PT_PROTO"
+            cl_line '' "$CL_OUT"
             ;;
     esac
     return 0
@@ -11965,6 +11981,8 @@ cl_ssh_page() {
 
     cl_head 'If this is a CloudShare machine'
     cl_line '' "CloudShare's help says (the toolbox cannot see or change any of it):"
+    cl_cloud_ports "$port" tcp SSH
+    cl_line '' "- $CL_OUT"
     cl_line '' '- In the settings of the VM, "Allow SSH" must be ON. For a SaaS VM it is off and cannot be switched on.'
     if [ "$port" = 22 ]; then cl_line '' '- It names port 22 for SSH. This computer uses port 22.'
     else cl_line '' "- It names port 22 for SSH. This computer uses port $port, so CloudShare's own SSH connection may not find it."; fi
@@ -14995,6 +15013,8 @@ cl_vnc_page() {
     cl_vnc_tries
 
     cl_head 'If this is a CloudShare machine'
+    cl_cloud_ports "$port" tcp VNC
+    cl_line '' "$CL_OUT"
     cl_line '' "CloudShare's help says: in the settings of the VM, \"Allow VNC\" must be ON. Then you connect in the browser with CloudShare's own VNC client, or with any VNC program."
     text=' (that is display :1)'
     if [ "$port" = 5901 ] && [ "${V_MY_DISP:-${V_NEW_DISP:-1}}" != 1 ]; then text=''; fi
@@ -24410,6 +24430,7 @@ cl_lastcheck_page() {
     done
     cl_blank
     cl_line '' 'Open this page about half an hour before you start, so that there is still time for N. The page itself changes nothing.'
+    cl_line '' 'On CloudShare: is a port entered under "Allowed TCP Ports" (Edit Networks)? Then ONLY the ports in that list get in, and nothing on this computer shows it. Every port of the demo must be in the list, for example 22 for SSH.'
     if cl_need_family debian rhel; then cl_line '' 'N opens Updates and software. U there installs all updates that wait, not only the security ones. That cannot be put back, and the computer may wait for a restart afterwards.'
     else cl_line '' 'N opens Updates and software.'; fi
     return 0
@@ -27383,7 +27404,7 @@ cl_share_reach() {
         *'Connection refused'*) CL_OUT="$name is there, but it refuses connections on port 445, the port of Windows file sharing. So file sharing is not switched on at that computer - or it is not the file server." ;;
         *'Network is unreachable'*) CL_OUT="This computer has no way to reach $name: the address is in another network, and this computer has no gateway that leads there. Look at Network and firewall > Network." ;;
         *'No route to host'*) CL_OUT="No computer answers at $name. The address is wrong, or that computer is switched off or not connected to this network." ;;
-        *) CL_OUT="$name does not answer on port 445, the port of Windows file sharing (waited 4 seconds). Either the address is wrong, or a firewall is in the way - often the firewall of the server itself: on Windows the rule \"File and Printer Sharing\" must be allowed." ;;
+        *) CL_OUT="$name does not answer on port 445, the port of Windows file sharing (waited 4 seconds). Either the address is wrong, or a firewall is in the way - often the firewall of the server itself: on Windows the rule \"File and Printer Sharing\" must be allowed. Careful on CloudShare: as soon as 445 is entered under \"Allowed TCP Ports\" (Edit Networks), ONLY the ports in that list get in. Then enter all the others you need there too, for example 3389 for Remote Desktop." ;;
     esac
     return 1
 }

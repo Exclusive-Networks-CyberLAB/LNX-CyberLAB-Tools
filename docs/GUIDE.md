@@ -98,6 +98,7 @@ Pages use the same marks everywhere:
 | rename the VM | [Network](#network) |
 | reach the VM with SSH, or find out why that fails | [Remote sign-in (SSH)](#remote-sign-in-ssh) |
 | get a desktop of the VM on my PC | [Remote desktop (VNC)](#remote-desktop-vnc) |
+| open a port in CloudShare without shutting all the others | [CloudShare: the list of allowed ports](#cloudshare-the-list-of-allowed-ports) |
 | see the address of the VM on its screen, without signing in | [Address on the sign-in screen](#address-on-the-sign-in-screen) |
 | find out why the VM cannot reach another computer | [Connection test](#connection-test) |
 | see whether a port on another computer is open | [Connection test](#connection-test) |
@@ -205,7 +206,7 @@ Answers "my program runs, so why can nobody open it?" The page lists every progr
 
 Good to know:
 
-- "Nothing on this computer stands in the way" is not a promise. Whether the network or the lab platform lets a connection through cannot be seen from inside the VM.
+- "Nothing on this computer stands in the way" is not a promise. Whether the network or the lab platform lets a connection through cannot be seen from inside the VM. On CloudShare, look at its [list of allowed ports](#cloudshare-the-list-of-allowed-ports) first.
 - **Open for the lab network only** lets in senders of that one network, over IPv4. Somebody who comes in through the external address of the lab platform may arrive with another address. If that person cannot get in, open the port for everybody. The rule keeps the network you chose, also when the VM moves to another one.
 - **A program that listens only for this computer itself** is not blocked by the firewall. Its own settings decide that. The page shows an `ssh` line that brings a TCP port to another computer without changing anything here.
 - **Ports of containers** (Docker, and Podman when root runs it) go past this firewall. The page says so and leaves them alone.
@@ -226,7 +227,7 @@ The page then shows which program listens on the port and what this computer's o
 | The firewall of this computer blocks it | **F** lets the sender in |
 | No program listens for it, or only for TCP instead of UDP | Start the program (Services and logs > Services), or change the setting it names |
 | Linux drops it, because there is no way back | Set the gateway in Network and firewall > Network |
-| Nothing came in | Look at the sender, and at the network between the two |
+| Nothing came in | Look at the sender, and at the network between the two. On CloudShare, look at its [list of allowed ports](#cloudshare-the-list-of-allowed-ports) first |
 
 ![Is the data arriving?](images/watch.png)
 
@@ -249,6 +250,27 @@ Good to know:
 Getting onto this VM from another computer. Choose **3** in the main menu, then **1** for SSH (a command line over the network), **2** for VNC (a desktop over the network) or **3** for the address on the sign-in screen. The first two answer the question "why can nobody get into this VM?": each checks everything this computer needs, and **F** repairs it in one go.
 
 They speak for this computer only. When everything is `[ OK ]` and you still get no connection, the cause is outside: the address, the network, or the settings of the lab platform. **W** shows whether your try arrives here at all.
+
+### CloudShare: the list of allowed ports
+
+CloudShare has a list of allowed ports for each network adapter of a VM. The toolbox cannot see it, and nothing inside the VM shows it. You find it in CloudShare under **Edit Networks** > the adapter > **Advanced Mode** > **More Details**, in the fields **Allowed TCP Ports** and **Allowed UDP Ports**.
+
+- **The list is empty:** it shuts nothing.
+- **One port is in the list**, for example 445: from then on **only** the ports in the list get in. All others are shut, also SSH and VNC.
+
+So before you add a port there, think of all the others this VM needs, and enter them together, with commas, for example `22, 445`. Then press **Save Changes**. The usual ones:
+
+| Port | What for |
+| --- | --- |
+| 22 | SSH |
+| 5901 | VNC |
+| 3389 | Remote Desktop to a Windows VM |
+| 445 | Shared folders |
+| 443, 80 | Web pages |
+
+From the internet, a port also has to be one that CloudShare opens in your region, whatever this list says. CloudShare's help page "Inbound Access with Port Filtering" has these ports for each region. When yours is not among them, use another port or ask CloudShare's support.
+
+A connection worked before, and stopped after somebody opened another port in CloudShare? This list is the reason: add the port of that connection, or empty the list.
 
 ### Remote sign-in (SSH)
 
@@ -319,7 +341,7 @@ Good to know:
 - A rule of the firewall that refuses the port always comes first. **F** leaves it alone, and the page shows the command that takes it away.
 - This works on computers with a 64-bit Intel or AMD processor. On other computers, and on Rocky Linux and AlmaLinux, the toolbox sets up no VNC: there the page says so and names the ways that work.
 
-**On CloudShare.** The pages SSH and VNC end with what CloudShare's help says to check in the settings of the VM: "Allow SSH" or "Allow VNC" must be on there. The toolbox cannot see or change those settings.
+**On CloudShare.** The pages SSH and VNC end with what CloudShare's help says to check in the settings of the VM: "Allow SSH" or "Allow VNC" must be on there. The toolbox cannot see or change those settings. And if any port is entered in CloudShare's [list of allowed ports](#cloudshare-the-list-of-allowed-ports), the port for SSH or VNC must be in it too.
 
 ### Address on the sign-in screen
 
@@ -577,6 +599,8 @@ Connects a folder that a Windows server shares (`\\server\share`, like the S: dr
 - **D** disconnects. The files on the server stay as they are.
 
 Do you only want to copy things from there? Answer **N** at "May this computer change files there?"
+
+The server does not answer, and you want to open port 445 for it in CloudShare? Then enter all the other ports you need there too: as soon as one port is entered, all others are shut. See [CloudShare: the list of allowed ports](#cloudshare-the-list-of-allowed-ports).
 
 The password is not stored, so a connection lasts until the computer restarts. After a restart: **C** again.
 
