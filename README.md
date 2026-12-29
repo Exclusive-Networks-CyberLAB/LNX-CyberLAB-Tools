@@ -4,7 +4,7 @@ The everyday set-up jobs for Linux lab VMs in one Bash file: network address, re
 
 ![The main menu of the CyberLAB Toolbox for Linux](docs/images/main-menu.png)
 
-**Version 1.4.1** | Tested on Ubuntu Server 24.04, Kali 2026.3 and Red Hat Enterprise Linux 10.3 ([details](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)**
+**Version 1.4.2** | Tested on Ubuntu Server 24.04, Kali 2026.3 and Red Hat Enterprise Linux 10.3 ([details](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)**
 
 ## Start it
 

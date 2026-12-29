@@ -6,7 +6,7 @@
 #  #        #   #   # #     #  #  #     #   # #   #
 #   ####    #   ####  ##### #   # ##### #   # ####
 #
-#  CyberLAB Toolbox for Linux v1.4.1 (2026-12-29)
+#  CyberLAB Toolbox for Linux v1.4.2 (2026-12-29)
 #  The everyday set-up jobs for Linux lab VMs in one tool.
 #
 #  Start it:   sudo bash cyberlab-toolbox.sh
@@ -38,7 +38,7 @@ set -u
 umask 022
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.4.1'
+CL_VERSION='1.4.2'
 CL_DATE='2026-12-29'
 
 # ======================================================================================
@@ -5588,6 +5588,7 @@ T_PUBLIC='connectivity-check.ubuntu.com'
 T_FAR='1.1.1.1'
 T_SYSNET='/sys/class/net'
 T_RESOLV='/etc/resolv.conf'
+T_NSSWITCH='/etc/nsswitch.conf'
 T_IF_KNOWN=0
 T_IF_OK=()
 T_IF_NOADDR=()
@@ -5781,6 +5782,23 @@ cl_nettest_lookup() {
     done <<<"$CL_OUT"
     if [ "${#T_LOOK_ADDRS[@]}" -gt 0 ]; then T_LOOK_STATE='found'; else T_LOOK_STATE='notfound'; fi
     return 0
+}
+
+cl_nettest_nearby() {
+    # cl_nettest_nearby NAME - 0 when the programs here look for NAME nearby only (mDNS) and never ask a DNS server for it: a name of two parts that ends in .local,
+    # like lab.local, on an Ubuntu with a desktop, while the program avahi runs. Longer names, dc01.lab.local for example, are asked for. (The join tool and the
+    # sign-in service for a Windows domain ask the DNS servers themselves)
+    [[ ${1,,} =~ ^[^.]+[.]local$ ]] && grep -Eqs '^hosts:.*mdns.*NOTFOUND=return.*(dns|resolve)' "$T_NSSWITCH" && cl_unit_active avahi-daemon
+}
+
+cl_nettest_ask_dns() {
+    # cl_nettest_ask_dns NAME - what the DNS servers say about a name, past the programs' own ways of looking (Ubuntu) -> T_LOOK_STATE=found, T_LOOK_ADDRS, T_LOOK_FULL; 1: nothing
+    local word
+    local -a found=()
+    cl_have resolvectl && cl_read -t 3 resolvectl query -4 --legend=no "$1" || return 1
+    while read -r word; do cl_is_ipv4 "$word" && found+=("$word"); done < <(grep -oE '[0-9]{1,3}([.][0-9]{1,3}){3}' <<<"$CL_OUT" | sort -u)
+    [ "${#found[@]}" -gt 0 ] || return 1
+    T_LOOK_STATE='found'; T_LOOK_ADDRS=("${found[@]}"); T_LOOK_FULL=''
 }
 
 cl_nettest_not_asked() {
@@ -6192,7 +6210,7 @@ cl_nettest_read_names() {
     # Windows domain that look-up gives the domain controllers). -> T_NAME_STATE (found | notfound | slow |
     # remembered | unknown), T_NAME_ADDRS, T_DOMAIN_STATE ('' = not looked up), T_DOMAIN_ADDRS, T_DNS_PROOF
     # ('' | works | gone)
-    local limit=3
+    local limit=3 word
     T_NAME_STATE='unknown'; T_NAME_ADDRS=''; T_DOMAIN_STATE=''; T_DOMAIN_ADDRS=''; T_DNS_PROOF=''
     if [ "${#T_DNS[@]}" -gt 0 ] && [ "$T_DNS_UP" -eq 0 ]; then
         # No DNS server answered the toolbox's own test. Before the page says "DNS is gone": does a real look-up
@@ -6218,7 +6236,7 @@ cl_nettest_read_names() {
     if [ "$T_DNS_PROOF" = 'gone' ] && [ "$T_NAME_STATE" = 'found' ]; then T_NAME_STATE='remembered'; fi
     # the domain itself; left out when no DNS server answers (it could only fail, after a wait)
     if [ -n "$T_DOMAIN" ] && { [ "$T_DNS_UP" -gt 0 ] || [ "${#T_DNS[@]}" -eq 0 ] || [ "$T_DNS_PROOF" = 'works' ]; }; then
-        cl_nettest_lookup "$T_DOMAIN" 3
+        if ! cl_nettest_nearby "$T_DOMAIN" || ! cl_nettest_ask_dns "$T_DOMAIN"; then cl_nettest_lookup "$T_DOMAIN" 3; fi
         T_DOMAIN_STATE=$T_LOOK_STATE
         cl_nettest_list 3 ${T_LOOK_ADDRS[@]+"${T_LOOK_ADDRS[@]}"}
         T_DOMAIN_ADDRS=$CL_OUT
@@ -6638,12 +6656,12 @@ cl_nettest_one() {
         addr=$host
     else
         cl_busy "Looking up the name $host..."
-        cl_nettest_lookup "$host" 4
-        lstate=$T_LOOK_STATE
+        if cl_nettest_nearby "$host" && cl_nettest_ask_dns "$host"; then lstate='nearby'
+        else cl_nettest_lookup "$host" 4; lstate=$T_LOOK_STATE; fi
         addrs=(${T_LOOK_ADDRS[@]+"${T_LOOK_ADDRS[@]}"})
         full=$T_LOOK_FULL
         case $lstate in
-            found) addr=${addrs[0]} ;;
+            found | nearby) addr=${addrs[0]} ;;
             unknown) addr=$host ;;
             notfound) if cl_nettest_not_asked "$host"; then unasked=1; fi ;;
         esac
@@ -6779,6 +6797,10 @@ cl_nettest_one() {
                 if [ -n "$full" ] && [ "${full,,}" != "${host,,}" ]; then text+=" Its full name is $full."; fi
                 cl_line OK "$text"
                 case $addr in 127.*) cl_line INFO 'An address that starts with 127 is this computer itself.' ;; esac
+                ;;
+            nearby)
+                cl_line WARN "The DNS servers know $host (its address is $addr), but most programs on this computer do not find it: on this system, names of two parts that end in .local are looked for nearby only. Longer names, like dc01.$host, are found."
+                cl_line INFO "The tests below went to the address $addr."
                 ;;
             unknown) cl_line '??' "The toolbox could not look up $host by itself on this system (the command \"getent\" is missing or failed). The tests below let the system look it up." ;;
             *)
@@ -17293,6 +17315,8 @@ N_DYN=()
 N_GW=()
 N_DNS=()
 N_DNS_ALL=''
+N_DNS_WHOLE=''      # the DNS servers and search domains that are set for the whole computer, not for an adapter (the name service of Ubuntu)
+N_DOMAIN_WHOLE=''
 N_DOMAIN=()
 N_OURS=()
 N_NAME=''
@@ -17354,6 +17378,9 @@ cl_net_read() {
     if [ -z "${line// /}" ] && [ -r /etc/resolv.conf ]; then
         N_DNS_ALL=$(awk '$1 == "nameserver" && $2 != "127.0.0.53" && $2 != "127.0.0.54" && $2 ~ /^[0-9A-Fa-f.:%a-z]+$/ {printf "%s%s", (n++ ? " " : ""), $2}' /etc/resolv.conf 2>/dev/null)
     fi
+    N_DNS_WHOLE=''; N_DOMAIN_WHOLE=''
+    if cl_read -t 5 resolvectl dns; then cl_trim "$(sed -n 's/^Global://p' <<<"$CL_OUT" | head -n 1)"; N_DNS_WHOLE=$CL_OUT; fi
+    if [ -n "$N_DNS_WHOLE" ] && cl_read -t 5 resolvectl domain; then cl_trim "$(sed -n 's/^Global://p' <<<"$CL_OUT" | head -n 1)"; N_DOMAIN_WHOLE=$CL_OUT; fi
     # the addresses of this computer that SSH connections of right now come in on
     N_SSH_LOCAL=$(LC_ALL=C ss -H -tnp state established 2>/dev/null | grep '"sshd' | awk '{print $3}' | sed 's/:[0-9]*$//; s/^\[//; s/\]$//; s/^::ffff://' | sort -u | tr '\n' ' ')
     return 0
@@ -17418,6 +17445,12 @@ cl_net_page() {
         cl_kv 'MAC address' "${N_MAC[i]}"
         if [ "${N_OURS[i]}" = 1 ]; then cl_net_file "${N_IF[i]}"; cl_kv 'Set up by' "the toolbox (its file: $CL_OUT)"; fi
     done
+    if [ -n "$N_DNS_WHOLE" ]; then
+        cl_head 'For the whole computer'
+        cl_kv 'DNS servers' "$N_DNS_WHOLE"
+        [ -z "$N_DOMAIN_WHOLE" ] || cl_kv 'Search domain' "$N_DOMAIN_WHOLE   (names in it are asked at this server only)"
+        if [ -f "$J_DNS_FILE" ]; then cl_kv 'Set up by' "the toolbox, when the computer joined a Windows domain (its file: $J_DNS_FILE)"; fi
+    fi
     cl_blank
     cl_line '' 'The address is written with the size of its network: /24 means 255.255.255.0, /16 means 255.255.0.0.'
     [ "$N_CAN" = 1 ] && return 0
@@ -17470,6 +17503,11 @@ cl_net_none() {
 cl_net_is_shortname() {
     # 0 when TEXT can be a computer name: 1 to 63 letters, digits or hyphens, not starting or ending with a hyphen
     [[ ${1:-} =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]]
+}
+
+cl_net_is_domainname() {
+    # 0 when TEXT can be the name of a member of a Windows domain: 15 characters at most, and not the name localhost
+    cl_net_is_shortname "${1:-}" && [ "${#1}" -le 15 ] && [ "${1,,}" != 'localhost' ]
 }
 
 cl_net_system_file() {
@@ -17985,30 +18023,35 @@ cl_net_hosts_named() {
 }
 
 cl_net_rename() {
-    # "Rename the computer"
-    local old=$N_NAME new text joined=0 cloud=0
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
-    cl_have hostnamectl || { cl_note INFO 'Not changed' 'This computer has no hostnamectl, the tool this version uses to rename a computer. Nothing was changed.'; return 0; }
-    cl_ask "New name of this computer (now: $old). Letters, digits and hyphens, at most 63" '' cl_net_is_shortname 'A name has 1 to 63 letters, digits or hyphens, and does not start or end with a hyphen. No dots, no spaces.' || return 0
+    # cl_net_rename [WHY] - "Rename the computer". WHY: in the middle of a join to a Windows domain, which takes 15 characters at most; the join goes on after it,
+    # so there is no message when it worked. 0: renamed
+    local why=${1:-} old=$N_NAME new text joined=0 cloud=0
+    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 1; }
+    cl_have hostnamectl || { cl_note INFO 'Not changed' 'This computer has no hostnamectl, the tool this version uses to rename a computer. Nothing was changed.'; return 1; }
+    if [ -n "$why" ]; then
+        cl_ask "$why Type a new name for this computer: letters, digits and hyphens, at most 15" '' cl_net_is_domainname 'A name has 1 to 15 letters, digits or hyphens, and does not start or end with a hyphen. No dots, no spaces.' || return 1
+    else
+        cl_ask "New name of this computer (now: $old). Letters, digits and hyphens, at most 63" '' cl_net_is_shortname 'A name has 1 to 63 letters, digits or hyphens, and does not start or end with a hyphen. No dots, no spaces.' || return 1
+    fi
     new=$CL_ANSWER
-    if [ "$new" = "$old" ]; then cl_note INFO 'Not changed' "This computer is already called $old."; return 0; fi
+    if [ "$new" = "$old" ]; then cl_note INFO 'Not changed' "This computer is already called $old."; return 1; fi
     if cl_have realm && [ -n "$(LC_ALL=C timeout 5 realm list 2>/dev/null)" ]; then joined=1; fi
     if [ -f /etc/cloud/cloud.cfg ] && [ ! -f /etc/cloud/cloud-init.disabled ] && cl_unit_enabled cloud-init.service && ! grep -Eqs '^[[:space:]]*preserve_hostname:[[:space:]]*true' /etc/cloud/cloud.cfg /etc/cloud/cloud.cfg.d/*.cfg; then cloud=1; fi
     text="The name is changed at once. Programs that are running keep showing the old name until they are started again; your prompt shows the new name at the next sign-in."
     if cl_unit_active rsyslog.service; then text+=' The program that writes the log files (rsyslog) is told at once.'; fi
     text+=" Other computers find this one under the new name only when the DNS server of the network knows it."
     if [ "$joined" = 1 ]; then
-        cl_confirm "Rename this computer from $old to $new?" "$text" 'Careful: this computer is a member of a domain. The domain keeps knowing it under the OLD name, and sign-in with domain accounts can stop working. Better leave the domain first, rename, and join again.' || return 0
+        cl_confirm "Rename this computer from $old to $new?" "$text" 'Careful: this computer is a member of a domain. The domain keeps knowing it under the OLD name, and sign-in with domain accounts can stop working. Better leave the domain first, rename, and join again.' || return 1
     else
-        cl_confirm "Rename this computer from $old to $new?" "$text" || return 0
+        cl_confirm "Rename this computer from $old to $new?" "$text" || return 1
     fi
-    cl_undo_begin hostname "Computer renamed from $old to $new" || { cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'; return 0; }
+    cl_undo_begin hostname "Computer renamed from $old to $new" || { cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'; return 1; }
     if [ "$cloud" = 1 ]; then cl_undo_save /etc/hostname /etc/hosts /etc/cloud/cloud.cfg.d/99-cyberlab-hostname.cfg
     else cl_undo_save /etc/hostname /etc/hosts; fi
     cl_undo_note oldname "$old"
     cl_undo_end
     cl_busy 'Renaming...'
-    if ! cl_run hostnamectl set-hostname "$new"; then cl_note FAIL 'Not renamed' "$CL_OUT"; return 0; fi
+    if ! cl_run hostnamectl set-hostname "$new"; then cl_note FAIL 'Not renamed' "$CL_OUT"; return 1; fi
     if [ "$CL_FAMILY" = 'rhel' ]; then
         if [ -r /etc/hosts ] && cl_net_hosts_named "$old" "$new"; then cl_write_file /etc/hosts 0644 "$CL_OUT"; fi
     elif [ -r /etc/hosts ]; then
@@ -18021,10 +18064,11 @@ preserve_hostname: true"
     fi
     # (after the hosts file: rsyslog looks its own name up, and waits when only a DNS server that does not answer is asked)
     cl_net_screen_name
-    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    if [ "$CL_DRYRUN" = 1 ]; then [ -n "$why" ] || cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
     text=$(hostname 2>/dev/null)
+    if [ "$text" = "$new" ] && [ -n "$why" ]; then return 0; fi
     if [ "$text" = "$new" ]; then cl_note OK 'Renamed' "This computer is now called $new." 'To take it back: Toolbox > Put it back.'
-    else cl_note FAIL 'Not renamed' "The system still says its name is $text."; fi
+    else cl_note FAIL 'Not renamed' "The system still says its name is $text."; return 1; fi
     return 0
 }
 
@@ -18051,6 +18095,10 @@ cl_job_network() {
 # domain account that joins is typed unseen and handed over on standard input only.
 # On Red Hat a join also changes the sign-in settings of the whole computer (authselect). Leaving
 # does not bring the old ones back by itself: the toolbox remembers them and does that.
+#
+# A computer that does not find the domain is no reason to stop a join: J asks for the address of the
+# domain controller, makes that one the DNS server for the domain, after a question, and goes on. The same
+# for a computer name that is too long, and for a clock that is wrong.
 # ======================================================================================
 
 J_DOMAIN=''
@@ -18070,6 +18118,18 @@ J_DCNAME=''
 J_DCGOOD=''
 J_DCBAD=''
 J_PINNED=0
+J_FOUND=''          # the address of a domain controller, as this computer finds it
+J_SRV=0             # 1: DNS names the domain controllers of the domain
+J_DCANY=''          # the first address of any of them that answers
+J_NAME=''           # the domain that is joined: it can turn out to be another one than the one that was typed
+J_DNS=''            # the DNS server that J sets
+J_STAYS=''          # a sentence about it, once it is set
+J_RECORD=''         # the record of it, for L
+J_DEV=''            # NetworkManager: the adapter that leads to it
+J_WHOLE=''          # Ubuntu: DNS servers that somebody has set for the whole computer
+J_LINKS=0           # ... whether the ones of the adapters stay in use beside it
+J_ALL=0             # 1: all names are asked at the server that J sets, not only the ones of the domain
+J_DNS_FILE='/etc/systemd/resolved.conf.d/zz-cyberlab-domain.conf'
 
 cl_sntp_offset() {
     # cl_sntp_offset HOST -> CL_OUT, how many seconds that computer's clock is ahead of this one (negative: behind).
@@ -18100,7 +18160,7 @@ cl_domain_is_account() {
 
 cl_domain_read() {
     # Reads whether this computer is a member, and what a join would need. Changes nothing.
-    local line key value pkg addr waited=0
+    local line key value pkg
     J_DOMAIN=''; J_POLICY=''; J_PERMITTED=''; J_GUESS=''; J_DC=''; J_OFFSET=''; J_MISSING=()
     if cl_have realm && cl_read -t 15 realm list; then
         while IFS= read -r line; do
@@ -18119,8 +18179,7 @@ cl_domain_read() {
     # the domain this network points at: the search domain of the DNS settings
     if cl_read -t 5 resolvectl domain; then
         while IFS= read -r line; do
-            value=${line#*): }
-            [ "$value" = "$line" ] && continue
+            case $line in 'Global: '*) value=${line#Global: } ;; *'): '*) value=${line#*): } ;; *) continue ;; esac
             cl_domain_guess "$value" && break
         done <<<"$CL_OUT"
     fi
@@ -18131,22 +18190,34 @@ cl_domain_read() {
         done <"$J_RESOLV"
     fi
     key=${J_DOMAIN:-$J_GUESS}
-    J_DCNAME=''; J_DCGOOD=''; J_DCBAD=''; J_PINNED=0
-    if [ -n "$key" ]; then
-        # the name of a domain leads to its domain controllers; take the first address that answers
-        value=$(LC_ALL=C timeout 6 getent ahostsv4 "$key" 2>/dev/null)
-        # 124: no DNS server answered within the 6 seconds
-        if [ $? -eq 124 ]; then waited=6; fi
-        for addr in $(awk '{print $1}' <<<"$value" | sort -u | head -n 8); do
-            if cl_tcp_open "$addr" 389 2; then
-                J_DC=$addr
-                if cl_sntp_offset "$addr"; then J_OFFSET=$CL_OUT; fi
-                break
-            fi
-        done
-        cl_domain_controllers "$key" "$waited"
+    J_DCNAME=''; J_DCGOOD=''; J_DCBAD=''; J_PINNED=0; J_SRV=0
+    if [ -n "$key" ] && cl_domain_look "$key"; then
+        J_DC=$J_FOUND
+        if cl_sntp_offset "$J_DC"; then J_OFFSET=$CL_OUT; fi
     fi
     return 0
+}
+
+cl_domain_look() {
+    # cl_domain_look DOMAIN - looks for its domain controllers the way the join tool does: DNS names them; else the name of the domain itself leads to
+    # one -> J_FOUND (an address), J_SRV, and what cl_domain_controllers finds. 0: a domain controller answers there. 1: this computer does not know the
+    # name. 2: it knows it, but nobody answers as a domain controller
+    local addr start=$SECONDS source=''
+    J_FOUND=''; J_SRV=0
+    if cl_domain_controllers "$1"; then
+        J_SRV=1
+        J_FOUND=${J_DCANY:-${J_DCBAD%% *}}
+        [ -z "$J_DCANY" ] || return 0
+        [ -z "$J_FOUND" ] || return 2
+    fi
+    # (names that are looked for nearby only: five seconds for nothing. And a DNS server that has just kept us waiting is not asked once more)
+    if cl_nettest_nearby "$1" || [ $((SECONDS - start)) -ge 5 ]; then source='files'; fi
+    for addr in $(LC_ALL=C timeout 6 getent ${source:+-s "$source"} ahostsv4 "$1" 2>/dev/null | awk '{print $1}' | sort -u | head -n 8); do
+        [ -n "$J_FOUND" ] || J_FOUND=$addr
+        if cl_tcp_open "$addr" 389 2; then J_FOUND=$addr; return 0; fi
+    done
+    [ -z "$J_FOUND" ] || return 2
+    return 1
 }
 
 cl_domain_guess() {
@@ -18178,9 +18249,9 @@ cl_domain_controllers() {
     # cl_domain_controllers DOMAIN [SECONDS] - the domain controllers that DNS names for the domain, and which of their
     # addresses this computer can reach -> J_DCNAME (the first one with an address that does not answer, else the
     # first), J_DCGOOD / J_DCBAD (its addresses that answer / do not answer on port 389), J_PINNED (1 when the
-    # hosts file already fixes its address)
+    # hosts file already fixes its address), J_DCANY (the first address of any of them that answers)
     local domain=$1 name addr names='' good bad
-    J_DCNAME=''; J_DCGOOD=''; J_DCBAD=''; J_PINNED=0
+    J_DCNAME=''; J_DCGOOD=''; J_DCBAD=''; J_PINNED=0; J_DCANY=''
     cl_domain_dc_names "$domain" "${2:-0}" || return 1
     names=$CL_OUT
     for name in $names; do
@@ -18191,12 +18262,427 @@ cl_domain_controllers() {
             cl_is_ipv4 "$addr" || continue
             if cl_tcp_open "$addr" 389 2; then good+="$addr "; else bad+="$addr "; fi
         done
+        [ -n "$J_DCANY" ] || J_DCANY=${good%% *}
         if [ -z "$J_DCNAME" ] || { [ -n "$bad" ] && [ -z "$J_DCBAD" ]; }; then
             J_DCNAME=$name; J_DCGOOD=${good% }; J_DCBAD=${bad% }
         fi
     done
     if [ -n "$J_DCNAME" ] && grep -Eiqs "^[0-9.]+[[:space:]]+([^#]*[[:space:]])?${J_DCNAME//./\\.}([[:space:]]|\$)" /etc/hosts; then J_PINNED=1; fi
     return 0
+}
+
+# ---- the DNS server of the domain: J finds it or asks for it, and sets it ------------------------------------------------
+
+cl_domain_ask_dns() {
+    # cl_domain_ask_dns ADDRESS NAME [KIND] - asks this one DNS server for the name, whatever the DNS settings of this computer are (KIND: 01, the address of a
+    # computer; 21, SRV, the computers that do a job in a domain). 0: it has an answer. 1: it answers, but has none. 2: no DNS server answers there
+    local word text='' hex='' try kind=${3:-01}
+    local -a words=()
+    # (one question in the form it has on the network: each part of the name with its length in front. It has to leave in one piece, so dd sends it: printf
+    # sends what it has at every line end, and the length of a part with ten characters is one)
+    IFS=. read -ra words <<<"${2%.}"
+    for word in "${words[@]}"; do printf -v word '\\x%02x%s' "${#word}" "$word"; text+=$word; done
+    for try in 1 2; do
+        hex=$(LC_ALL=C timeout 2 bash -c 'exec 9<>"/dev/udp/$1/53" || exit 1
+            printf "\x4c\x59\x01\0\0\x01\0\0\0\0\0\0$2\0\0\x$3\0\x01" | dd bs=512 count=1 iflag=fullblock >&9 2>/dev/null
+            dd bs=4096 count=1 <&9 2>/dev/null | od -An -v -tx1 | tr -d " \n"' _ "$1" "$text" "$kind" 2>/dev/null </dev/null)
+        [ -z "$hex" ] || break
+    done
+    [[ $hex =~ ^4c59[89a-f][0-9a-f]{19} ]] || return 2
+    [ "${hex:7:1}" = 0 ] || return 1
+    # (a domain with many controllers: the answer does not fit, so it is cut short, and it can name none of them. The mark for that is the second bit of the flags)
+    [ $((16#${hex:5:1} & 2)) -eq 0 ] || return 0
+    [ "${hex:12:4}" != '0000' ] || return 1
+    # behind the question: an answer of the kind that was asked for. (A zone of the internet often answers every name with an alias)
+    hex=${hex:24}
+    hex=${hex#*"00${kind}0001"}
+    [[ $hex == *"00${kind}0001"* ]]
+}
+
+cl_domain_ask_server() {
+    # cl_domain_ask_server ADDRESS DOMAIN - asks this one DNS server for the domain controllers of the domain. 0: it names some. 1 and 2: as cl_domain_ask_dns
+    cl_domain_ask_dns "$1" "_ldap._tcp.dc._msdcs.${2%.}" 21
+}
+
+cl_domain_of() {
+    # cl_domain_of ADDRESS -> CL_OUT, the domain that the computer there is a domain controller of. 1 (and ''): it is none, or it does not answer.
+    # Every domain controller tells that to everybody: its directory has an entry about itself
+    local hex part='' n
+    CL_OUT=''
+    hex=$(LC_ALL=C timeout 4 bash -c 'exec 9<>"/dev/tcp/$1/389" || exit 1
+        printf "\x30\x3b\x02\x01\x01\x63\x36\x04\0\x0a\x01\0\x0a\x01\0\x02\x01\0\x02\x01\0\x01\x01\0\x87\x0bobjectClass\x30\x16\x04\x14defaultNamingContext" >&9 || exit 1
+        dd bs=4096 count=1 <&9 2>/dev/null | od -An -v -tx1 | tr -d " \n"' _ "$1" 2>/dev/null </dev/null)
+    # the answer: the word defaultNamingContext, a list (31) with its length, a text (04) with its length, like DC=lab,DC=local
+    [[ $hex =~ 64656661756c744e616d696e67436f6e7465787431(8[1-4])?([0-9a-f]+)$ ]] || return 1
+    hex=${BASH_REMATCH[2]}
+    n=${BASH_REMATCH[1]#8}
+    hex=${hex:$((${n:-1} * 2))}
+    [[ $hex =~ ^04([0-7][0-9a-f])([0-9a-f]+)$ ]] || return 1
+    hex=${BASH_REMATCH[2]:0:$((16#${BASH_REMATCH[1]} * 2))}
+    for ((n = 0; n < ${#hex}; n += 2)); do part+="\\x${hex:n:2}"; done
+    printf -v part '%b' "$part"
+    [[ ${part,,} =~ ^dc=[a-z0-9-]+(,dc=[a-z0-9-]+)+$ ]] || return 1
+    part=${part,,}
+    part=${part#dc=}
+    CL_OUT=${part//,dc=/.}
+    return 0
+}
+
+cl_domain_dns_how() {
+    # Where this computer gets its DNS servers from -> CL_OUT: resolved (the name service of systemd, on Ubuntu), nm (NetworkManager alone, on Red Hat and
+    # Kali) or other
+    local link
+    link=$(readlink -f -- "$J_RESOLV" 2>/dev/null)
+    CL_OUT='other'
+    if cl_unit_active systemd-resolved && { [[ $link == /run/systemd/resolve/* ]] || grep -Eqs '^nameserver[[:space:]]+127[.]0[.]0[.]5[34]' "$J_RESOLV"; }; then CL_OUT='resolved'
+    elif cl_unit_active NetworkManager; then CL_OUT='nm'; fi
+}
+
+cl_domain_dns_ask() {
+    # cl_domain_dns_ask DOMAIN - the address of the domain controller, typed: it has to be the DNS server of the domain, too -> J_DNS, J_NAME. J_DNS stays empty
+    # when the domain has another name than the one that was typed, and this computer finds that one by itself. 1: given up
+    local domain=$1 addr='' real rc
+    local ask="The DNS servers of this computer do not know the domain $domain. Type the address of its domain controller, like 10.0.0.10. (On the domain controller, the command ipconfig shows it.)"
+    while :; do
+        cl_ask "$ask" "$addr" cl_is_ipv4 'Type an address like 10.0.0.10.' || return 1
+        addr=$CL_ANSWER
+        cl_busy "Asking $addr..."
+        cl_domain_ask_server "$addr" "$domain"
+        rc=$?
+        if [ "$rc" != 0 ] && cl_domain_of "$addr"; then
+            real=$CL_OUT
+            if [ "$real" != "$domain" ]; then
+                cl_confirm "Join the domain $real instead of $domain?" "The computer at $addr is a domain controller of $real. It does not know a domain called $domain." 'N goes back to the address.' || continue
+                domain=$real
+                J_NAME=$domain
+                cl_busy "Looking for the domain $domain..."
+                cl_domain_look "$domain"
+                [ "$J_SRV" != 1 ] || return 0
+                ask="The DNS servers of this computer do not know the domain $domain. Type the address of its domain controller, like 10.0.0.10."
+                cl_domain_ask_server "$addr" "$domain"
+                rc=$?
+            fi
+            if [ "$rc" = 1 ]; then
+                cl_note WARN 'Not the DNS server of the domain' "The computer at $addr is a domain controller of $domain, but the DNS server on it does not know that domain. Type the address of the DNS server that does." 'The DNS settings were not changed.'
+                ask="Type the address of the DNS server of the domain $domain, like 10.0.0.10."
+                continue
+            elif [ "$rc" = 2 ]; then
+                cl_note WARN 'The DNS server there does not answer' "The address is right: the computer at $addr is a domain controller of $domain. But no DNS server answers there (port 53, UDP). Was it just started? Then wait a minute and press Enter in the next question. Else its DNS service is stopped, or a firewall shuts that port. When another computer is the DNS server of the domain, type the address of that one." 'The DNS settings were not changed.'
+                ask="Type the address of the DNS server of the domain $domain. (The domain controller at $addr did not answer as one.)"
+                continue
+            fi
+        fi
+        case $rc in
+            0) J_DNS=$addr; J_NAME=$domain; return 0 ;;
+            1) cl_note WARN 'The domain is not known there' "The computer at $addr is a DNS server, but it knows no Windows domain called $domain. Is the address right? To type another name for the domain: Esc in the next question, then J again." 'The DNS settings were not changed.' ;;
+            *) cl_note WARN 'No answer' "Nothing at $addr answers as a domain controller or as a DNS server. Is that computer switched on, and is the address right? A firewall between it and this computer must let port 53 through (UDP)." 'The DNS settings were not changed.' ;;
+        esac
+    done
+}
+
+cl_domain_dns_nm() {
+    # NetworkManager: which adapter leads to the server J_DNS, and can its settings be changed? -> J_DEV, N_OLD. 1: CL_OUT says why not
+    cl_net_read
+    cl_net_can_change || return 1
+    J_DEV=$(LC_ALL=C ip -4 route get "$J_DNS" 2>/dev/null | sed -n '1s/.* dev \([^ ]*\).*/\1/p')
+    if [ -z "$J_DEV" ]; then CL_OUT="This computer has no way to $J_DNS. Nothing was changed."; return 1; fi
+    cl_net_nm_look "$J_DEV"
+}
+
+cl_domain_dns_whole() {
+    # Ubuntu: what is set for the whole computer now -> J_WHOLE, the DNS servers; J_LINKS, where names that are not in the domain are asked once J has set its own
+    # server. 1: there and at the servers of the adapters (the name service asks both and takes the first answer that names an address). 0: only there. 2: only at
+    # the ones of an adapter that is set for all names ("~.")
+    local line all='' own=''
+    J_WHOLE=''; J_LINKS=0
+    if cl_read -t 5 resolvectl dns; then
+        while IFS= read -r line; do case $line in 'Global: '?*) J_WHOLE=${line#Global: } ;; 'Link '*': '?*) J_LINKS=1; own+=" ${line%%:*} " ;; esac; done <<<"$CL_OUT"
+    fi
+    if cl_read -t 5 resolvectl domain; then
+        while IFS= read -r line; do if [[ "$line " == *' ~. '* ]]; then all+=" ${line%%:*} "; fi; done <<<"$CL_OUT"
+    fi
+    line=0
+    if [[ $all == *Global* ]]; then line=1; fi
+    all=${all/ Global /}
+    # (an adapter that is set for all names, but has no server of its own, does not count)
+    if [ "$J_LINKS" = 1 ] && [ -n "$all" ] && [[ $own == *"${all%%  *}"* ]]; then [ "$line" = 1 ] || J_LINKS=2
+    elif [ "$line" = 1 ]; then J_LINKS=0; fi
+}
+
+cl_domain_dns_outside() {
+    # cl_domain_dns_outside ADDRESS - this computer is going to ask for every name there -> CL_OUT, the line for the question. The DNS server of a closed lab knows
+    # its own names only
+    cl_busy "Asking $1 for a name of the internet..."
+    if cl_domain_ask_dns "$1" "$T_PUBLIC"; then CL_OUT="- names of the internet are asked there, too: for those the computer at $1 has to be switched on"
+    else CL_OUT="- names of the internet are asked there, too, and it does not find them right now: this computer then opens no web pages and gets no updates"; fi
+}
+
+cl_domain_dns_set() {
+    # cl_domain_dns_set resolved|nm - J_DNS becomes the DNS server for the names in J_NAME, also after a restart, and the domain is looked for again. 1: that did
+    # not help, and everything is as it was before; CL_OUT says why
+    local how=$1 file=$J_DNS_FILE dir why='' before='' n rc text="names in $J_NAME are asked at the DNS server $J_DNS"
+    # (a server that J has set before, for a first try or another domain, goes: "Put it back" then leads to what was there before the toolbox)
+    if cl_domain_dns_mine; then
+        cl_put_back "$J_RECORD"
+        [ "$how" != 'nm' ] || cl_net_nm_look "$J_DEV" || return 1
+    fi
+    if [ "$how" = 'nm' ]; then cl_net_file "$J_DEV" nm; file=$CL_OUT; fi
+    [ "$J_ALL" = 0 ] || text="all names are asked at the DNS server $J_DNS, the one of $J_NAME"
+    if ! cl_undo_begin domaindns "Windows domain: $text" || ! cl_undo_save "$file"; then
+        cl_undo_drop
+        CL_OUT='The copy of the old settings could not be saved, so nothing was changed.'
+        return 1
+    fi
+    dir=$CL_UNDO_DIR
+    cl_undo_note domain "$J_NAME"
+    cl_undo_note server "$J_DNS"
+    cl_undo_note how "$how"
+    if [ "$how" = 'nm' ]; then cl_undo_note adapter "$J_DEV"; cl_undo_note old "$N_OLD"; fi
+    cl_undo_end
+    if [ "$how" = 'nm' ]; then
+        # only what is said here changes: the address, the gateway and everything else stay as they are in the profile in use
+        N_SET=(connection.interface-name "$J_DEV" connection.autoconnect yes connection.autoconnect-priority 900
+            ipv4.dns "$J_DNS" ipv4.dns-search "$J_NAME" ipv4.ignore-auto-dns yes ipv4.dns-priority 50)
+        if ! cl_guard_start "$dir" 90; then why='The safety net (the timer that puts the old settings back) could not be set.'
+        elif ! cl_net_nm_set "$J_DEV"; then why="NetworkManager did not accept the new settings: $CL_OUT"; fi
+    else
+        # servers that somebody has set for the whole computer would be asked first, and only one of them is asked: they make room (the ones of the adapters stay)
+        cl_domain_dns_whole
+        [ -z "$J_WHOLE" ] || before=$'DNS=\n'
+        # (a folder that is new goes again with the file)
+        if [ ! -d "${file%/*}" ]; then printf 'folder\tnew\n' >>"$dir/notes.tsv"; fi
+        cl_run mkdir -p -m 0755 -- "${file%/*}"
+        if ! cl_write_file "$file" 0644 "# Written by the CyberLAB toolbox (Windows domain > J): the DNS server of the domain $J_NAME.
+# To take this file away: in the CyberLAB toolbox, Toolbox > Put it back.
+[Resolve]
+${before}DNS=$J_DNS
+Domains=$J_NAME"; then why="The file $file could not be written."
+        elif ! cl_run systemctl restart systemd-resolved; then why="The name service did not start again: $CL_OUT"; fi
+    fi
+    if [ -z "$why" ] && [ "$CL_DRYRUN" = 1 ]; then J_FOUND=$J_DNS; return 0; fi
+    # what L may take back: only this, and not what somebody has made of it since
+    n=$(sha256sum -- "$file" 2>/dev/null) && printf 'sum\t%s\n' "${n%% *}" >>"$dir/notes.tsv"
+    if [ -z "$why" ] && [ "$how" != 'nm' ]; then
+        # (a file that is read after this one can name a server, too: the name service would stay with that one after the first time this one does not answer)
+        cl_domain_dns_whole
+        n=" $J_WHOLE "
+        cl_trim "${n/ $J_DNS / }"
+        if [ -n "$CL_OUT" ]; then why="Another settings file in ${file%/*} is read later and names a DNS server for the whole computer, too: $CL_OUT. Take that line out of it, then press J again."; fi
+    fi
+    if [ -z "$why" ]; then
+        why="The DNS server was set, but this computer still did not find the domain $J_NAME."
+        for n in 1 2 3 4 5 6 7 8; do
+            cl_domain_look "$J_NAME"
+            rc=$?
+            if [ "$rc" = 0 ] || [ "$J_SRV" = 1 ]; then why=''; break; fi
+            # (a small Red Hat has no program that can ask for the domain controllers: then the file that every program reads must name the server)
+            if [ "$how" = 'nm' ] && [ "$(awk '$1 == "nameserver" { print $2; exit }' "$J_RESOLV" 2>/dev/null)" = "$J_DNS" ] && cl_domain_ask_server "$J_DNS" "$J_NAME"; then why=''; break; fi
+            sleep 1
+        done
+    fi
+    if [ "$how" = 'nm' ]; then
+        cl_guard_stop "$dir"
+        if [ $? -eq 2 ]; then why='It took too long, and the safety net has put the old settings back.'; fi
+    fi
+    if [ -n "$why" ]; then
+        cl_clean "$why"
+        why=$CL_OUT
+        cl_put_back "$dir" || why+=" Not everything could be put back: $CL_OUT."
+        CL_OUT="$why The old settings are in use again."
+        return 1
+    fi
+    return 0
+}
+
+cl_domain_dns() {
+    # cl_domain_dns DOMAIN RC - this computer does not find the domain by itself (RC: what cl_domain_look has said). Finds the DNS server that knows it, or asks for
+    # it, and makes it the one for the domain, after a question -> J_NAME, J_FOUND. 0: J can go on. 1: it cannot, and the person knows why
+    local domain=$1 rc=$2 how word server='' own=0 answers=0 found=$J_FOUND by text
+    local -a T_DNS=() plan=()
+    J_NAME=$domain
+    J_DNS=''; J_ALL=0
+    cl_domain_dns_how
+    how=$CL_OUT
+    # does one of the servers of now know it? Or the computer that the name leads to already (a line in /etc/hosts, for example)?
+    cl_nettest_read_dns
+    for word in ${T_DNS[@]+"${T_DNS[@]}"}; do
+        cl_domain_ask_server "$word" "$domain"
+        case $? in 0) server=$word; own=1; break ;; 1) answers=1 ;; esac
+    done
+    if [ -z "$server" ] && [ -n "$found" ] && cl_domain_ask_server "$found" "$domain"; then server=$found; fi
+    # nobody names domain controllers, but one answers under the name of the domain: the join tool can do with that
+    if [ -z "$server" ] && [ "$rc" = 0 ]; then return 0; fi
+    if [ -n "$server" ]; then J_DNS=$server
+    else
+        cl_domain_dns_ask "$domain" || return 1
+        [ -n "$J_DNS" ] || return 0
+        for word in ${T_DNS[@]+"${T_DNS[@]}"}; do [ "$word" != "$J_DNS" ] || own=1; done
+    fi
+    # the first server knows it, only there is no program here to ask it with: J brings one
+    if [ "$own" = 1 ] && [ "$how" != 'resolved' ] && [ "$J_DNS" = "${T_DNS[0]}" ]; then
+        word=$J_DNS; J_DNS=''
+        cl_domain_clock "$word"
+        return
+    fi
+    domain=$J_NAME
+    by="DNS server: $J_DNS, search domain: $domain"
+    text="The DNS servers of this computer do not know $domain. The one at $J_DNS does."
+    [ "$own" = 0 ] || text="The DNS server $J_DNS knows $domain, but this computer does not ask it for that name."
+    case $how in
+        resolved)
+            [[ $own$domain != 1*.local ]] || text+=' That is so for names that end in .local, until the domain is a search domain here.'
+            cl_domain_dns_whole
+            plan=("- names in $domain, and short names like dc01, are asked only there from now on, also after a restart")
+            case $J_LINKS in
+                2) plan+=('- all other names are asked at the DNS servers of the network, as before') ;;
+                1) plan+=('- all other names are asked at the DNS servers of the network, as before, and there as well') ;;
+                *) J_ALL=1; cl_domain_dns_outside "$J_DNS"; plan+=("$CL_OUT") ;;
+            esac
+            [ -z "$J_WHOLE" ] || plan+=("- the DNS server that is set for the whole computer now ($J_WHOLE) is not asked any more")
+            ;;
+        nm)
+            if ! cl_domain_dns_nm; then cl_note FAIL 'Domain not found' "$text The toolbox cannot set that here: $CL_OUT" "Set it by hand, then press J again. $by"; return 1; fi
+            word=$(awk '$1 == "nameserver" { a[++n] = $2 } END { if (n > 2) printf "%s and %d more", a[1], n - 1; else if (n) printf "%s%s", a[1], (n > 1 ? ", " a[2] : "") }' "$J_RESOLV" 2>/dev/null)
+            J_ALL=1
+            cl_domain_dns_outside "$J_DNS"
+            plan=("- the DNS server of $J_DEV becomes $J_DNS${word:+ (now: $word)}, also after a restart; the address of this computer stays" "- short names like dc01 are looked for in $domain" "$CL_OUT")
+            ;;
+        *) cl_note FAIL 'Domain not found' "$text This version of the toolbox cannot set the DNS server on this system. Nothing was changed." "Set it by hand, then press J again. $by"; return 1 ;;
+    esac
+    cl_confirm "Use the DNS server $J_DNS for the domain $domain?" "$text" "$(printf '%s\n' "${plan[@]}")" 'L (leave the domain) or Toolbox > Put it back takes this back.' || return 1
+    # (after that, the package servers are asked for at the domain controller, too, and it may not know the way to the internet: so the programs come first)
+    # (and before them the clock: when it is days off, the package servers are refused)
+    if [ "$answers$own" != 00 ]; then cl_domain_clock "$J_DNS" && cl_domain_programs || return 1; fi
+    cl_busy "Setting the DNS server and looking for $domain..."
+    if ! cl_domain_dns_set "$how"; then cl_note FAIL 'Domain not found' "$CL_OUT"; return 1; fi
+    return 0
+}
+
+cl_domain_dns_mine() {
+    # 0 when the DNS setting that counts now is the one J has made, and nobody has changed it since -> CL_OUT, the server; J_RECORD, its record. 2: somebody has
+    # changed what J has set for this domain
+    local i file='' sum='' now rest
+    J_RECORD=''
+    cl_undo_list
+    for i in "${!CL_U_DIR[@]}"; do
+        if [ "${CL_U_TAG[i]}" = 'domaindns' ]; then J_RECORD=${CL_U_DIR[i]}; break; fi
+    done
+    [ -n "$J_RECORD" ] || return 1
+    IFS=$'\t' read -r rest file now <"$J_RECORD/files.tsv"
+    cl_undo_get "$J_RECORD" sum && sum=$CL_OUT
+    now=$(sha256sum -- "$file" 2>/dev/null)
+    [ -n "$now" ] || return 1
+    if [ "${now%% *}" != "$sum" ]; then
+        cl_undo_get "$J_RECORD" domain && [ "${CL_OUT,,}" = "${J_DOMAIN,,}" ] && return 2
+        return 1
+    fi
+    cl_undo_get "$J_RECORD" server
+}
+
+cl_domain_dns_back() {
+    # After leaving a domain: the DNS server that J has set has no use any more. CL_OUT: a sentence for the message. 1: it could not be taken back
+    local server='' said='' rc
+    # (J can have set it more than once: a first try with another server, for example)
+    while :; do
+        cl_domain_dns_mine; rc=$?
+        [ "$rc" = 0 ] || break
+        server=$CL_OUT
+        if ! cl_put_back "$J_RECORD"; then CL_OUT="The DNS server that J has set ($server) could not be taken back: $CL_OUT. Toolbox > What the toolbox did has the details."; return 1; fi
+        said='The DNS server that J has set is taken back: this computer asks the same DNS servers as before the join again.'
+        [ "$CL_DRYRUN" != 1 ] || break
+    done
+    # (below what was just taken back there can be the record of an earlier join, whose settings were changed later: that is no news)
+    [ "$rc" != 2 ] || [ -n "$said" ] || said='The DNS settings were changed after the join, so they stay as they are now. Network and firewall > Network shows them.'
+    CL_OUT=$said
+    return 0
+}
+
+cl_undo_after_domaindns() {
+    # After the settings file is as it was, or gone: whoever answers the questions for names has to read that
+    cl_undo_get "$1" how
+    if [ "$CL_OUT" = 'nm' ]; then cl_net_nm_back "$1"; return; fi
+    if cl_undo_get "$1" folder; then cl_run rmdir --ignore-fail-on-non-empty -- "${J_DNS_FILE%/*}"; fi
+    cl_run systemctl restart systemd-resolved || { CL_OUT='the name service did not start again'; return 1; }
+    return 0
+}
+
+cl_undo_warn_domaindns() {
+    # cl_undo_warn_domaindns RECORD_DIR -> CL_OUT
+    local domain='' file='' sum='' now='' rest text='After this, the computer asks the same DNS servers as before J again.'
+    cl_undo_get "$1" domain && domain=$CL_OUT
+    cl_undo_get "$1" sum && sum=$CL_OUT
+    IFS=$'\t' read -r rest file now <"$1/files.tsv"
+    now=$(sha256sum -- "$file" 2>/dev/null)
+    if cl_have realm && [ -n "$(LC_ALL=C timeout 10 realm list --name-only 2>/dev/null)" ]; then
+        text="This computer is a member of a domain now. Without this DNS server it may not find $domain any more, and sign-in with domain accounts fails. Better leave the domain first (Windows domain > L): that takes this back as well."
+    fi
+    if [ -n "$sum" ] && [ -n "$now" ] && [ "${now%% *}" != "$sum" ]; then
+        text+=' The network settings were changed after J, and they go with it. When the list has a newer line about the network, put that one back first.'
+        cl_undo_get "$1" how
+        [ "$CL_OUT" != 'nm' ] || text+=' The address of this computer can change, too: a connection over the network ends then.'
+    fi
+    CL_OUT=$text
+    return 0
+}
+
+cl_domain_programs() {
+    # The programs a join needs: installed after a question. 0: they are there. 1: they are not, and the person knows what that means
+    local text=''
+    [ "${#J_MISSING[@]}" -gt 0 ] || return 0
+    # dnf asks the package servers now: up to 90 seconds when they do not answer
+    [ "$CL_FAMILY" != 'rhel' ] || cl_busy 'Looking at what has to be installed...'
+    if cl_pkg_plan "${J_MISSING[@]}"; then text="That is $CL_OUT."; else text=$CL_OUT; fi
+    cl_confirm 'Install the programs a join needs?' "They are: ${J_MISSING[*]}" "$text" || { cl_domain_stopped; return 1; }
+    cl_pkg_install 'Installing the programs for a domain join' "${J_MISSING[@]}" || { cl_note FAIL 'Not installed' "$CL_OUT" 'The computer was not joined.' ${J_STAYS:+"$J_STAYS"}; return 1; }
+    [ "$CL_DRYRUN" = 1 ] || J_MISSING=()
+    return 0
+}
+
+cl_domain_clock() {
+    # cl_domain_clock ADDRESS - with more than five minutes between this clock and the one of the domain controller a join fails: offers to take the time from there.
+    # 0: they fit, or the domain controller does not say what time it is. 1: they do not, and the person knows it
+    local addr=$1 apart apart2 way='Press J again and say yes to the time server, or set the time yourself (Time and time zone).'
+    cl_sntp_offset "$addr" || return 0
+    [ "${CL_OUT#-}" -gt 300 ] || return 0
+    apart2=$CL_OUT
+    [[ $apart2 == -* ]] || apart2="+$apart2"
+    cl_domain_time_text "$CL_OUT"
+    apart="The clock of this computer and the clock of the domain controller are $CL_OUT. Over five minutes a join fails."
+    cl_time_read
+    if [ "$Z_KNOWN" = 1 ]; then
+        if [ "$Z_ACTIVE" != 1 ] || [ "$Z_MASKED" = 1 ]; then cl_time_sync_on "$apart"; cl_time_read; fi
+        if [ "$Z_ACTIVE" = 1 ] && cl_sntp_offset "$addr" && [ "${CL_OUT#-}" -gt 300 ]; then cl_time_servers "$addr" "$apart"; fi
+        [ "$CL_DRYRUN" != 1 ] || return 0
+        if cl_sntp_offset "$addr"; then
+            [ "${CL_OUT#-}" -gt 300 ] || return 0
+            cl_domain_time_text "$CL_OUT"
+            apart="The clock of this computer and the clock of the domain controller are $CL_OUT. Over five minutes a join fails."
+        fi
+        cl_time_read
+        if [[ " $Z_OWN " == *" $addr "* ]] && [ "$Z_ACTIVE" = 1 ]; then way="This computer takes its time from $addr now, and that can take a while. Wait a minute, then press J again."; fi
+    else
+        # (a time service that this version cannot set, or none at all)
+        way="${Z_SVC_TEXT:+This version of the toolbox cannot set the time service of this computer ($Z_SVC_TEXT). }This command puts the clock right, then press J again: sudo date -s '$apart2 seconds'"
+    fi
+    cl_note FAIL 'The clocks differ too much' "$apart The computer was not joined." "$way" ${J_STAYS:+"$J_STAYS"}
+    return 1
+}
+
+cl_domain_stays() {
+    # cl_domain_stays DOMAIN [NAME] -> J_STAYS, what is there to say when the join ends early: the DNS server that J has set stays, and so does the new NAME of this
+    # computer. The next J goes on from there
+    local name=${2:-} text=''
+    J_STAYS=''
+    if [ -n "$J_DNS" ]; then text="The DNS server $J_DNS stays set for $1"; [ "$J_ALL" = 0 ] || text="The DNS server $J_DNS stays set, for all names"; fi
+    if [ -n "$text" ] && [ -n "$name" ]; then J_STAYS="$text, and this computer is called $name now. Toolbox > Put it back takes both back."
+    elif [ -n "$text" ]; then J_STAYS="$text. Toolbox > Put it back takes it back."
+    elif [ -n "$name" ]; then J_STAYS="This computer is called $name now. Toolbox > Put it back takes that back."; fi
+}
+
+cl_domain_stopped() {
+    # The person has stopped the join after J had changed something
+    [ -n "$J_STAYS" ] || return 0
+    cl_note INFO 'Not joined' 'The computer was not joined.' "$J_STAYS"
 }
 
 cl_domain_pin() {
@@ -18232,7 +18718,7 @@ cl_domain_time_text() {
 }
 
 cl_domain_page() {
-    local name len
+    local name len value
     cl_page_begin 'Windows domain (Active Directory)'
     name=$(hostname 2>/dev/null)
     name=${name%%.*}
@@ -18271,27 +18757,32 @@ cl_domain_page() {
         cl_head 'What a join needs'
         if [ -n "$J_GUESS" ]; then
             if [ -n "$J_DC" ]; then cl_line OK "The DNS settings of this computer point at the domain $J_GUESS, and a domain controller answers ($J_DC)."
-            else cl_line WARN "The DNS settings name the domain $J_GUESS, but no domain controller could be reached under that name. The DNS server of this computer must be a DNS server of the domain (usually the domain controller): Network and firewall > Network > A."; fi
+            elif [ "$J_SRV" = 1 ]; then cl_line WARN "The DNS settings name the domain $J_GUESS, but none of its domain controllers answers${J_DCBAD:+ ($J_DCNAME, $J_DCBAD)}. Is the domain controller switched on?"
+            else cl_line WARN "The DNS settings name the domain $J_GUESS, but no domain controller could be reached under that name. J asks for the address of the domain controller and sets the DNS server."; fi
         else
-            cl_line INFO 'The DNS settings of this computer name no domain. For a join its DNS server must be a DNS server of the domain (usually the domain controller): Network and firewall > Network > A, and give the domain as the search domain.'
+            cl_line INFO 'The DNS settings of this computer name no domain. J asks for the name of the domain, and for the address of its domain controller when the DNS servers here do not know it.'
         fi
     fi
     if [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then
         cl_line WARN "DNS gives more than one address for the domain controller $J_DCNAME, and this computer cannot reach $J_DCBAD (it can reach $J_DCGOOD). Sign-in with domain accounts can fail because of that. F makes this computer always use the address that answers."
-    elif [ -n "$J_DCBAD" ] && [ -z "$J_DCGOOD" ]; then
+    elif [ -n "$J_DCBAD" ] && [ -z "$J_DCGOOD" ] && [ -n "$J_DOMAIN" ]; then
         cl_line FAIL "This computer cannot reach the domain controller $J_DCNAME at any of its addresses ($J_DCBAD). See Network and firewall > Connection test."
     fi
     if [ -n "$J_OFFSET" ]; then
         cl_domain_time_text "$J_OFFSET"
-        if [ "${J_OFFSET#-}" -gt 300 ]; then cl_line FAIL "The clock of this computer and the clock of the domain controller are $CL_OUT. Over five minutes, sign-in to the domain fails. Set the time: Time and time zone."
+        value='Set the time: Time and time zone.'
+        [ -n "$J_DOMAIN" ] || value='J helps with that.'
+        if [ "${J_OFFSET#-}" -gt 300 ]; then cl_line FAIL "The clock of this computer and the clock of the domain controller are $CL_OUT. Over five minutes, sign-in to the domain fails. $value"
         elif [ "${J_OFFSET#-}" -gt 120 ]; then cl_line WARN "The clock of this computer and the clock of the domain controller are $CL_OUT. Over five minutes, sign-in to the domain fails. See Time and time zone."
         else cl_line OK "The clock of this computer and the clock of the domain controller are $CL_OUT."; fi
+    elif [ -n "$J_DOMAIN" ] && [ -z "$J_DC" ] && [ -z "$J_DCBAD" ]; then
+        cl_line WARN "This computer finds no domain controller of $J_DOMAIN right now. Is it switched on? As long as it does not answer, only people who have signed in here before can sign in."
     elif [ -n "$J_DC" ]; then
         cl_line '??' 'The domain controller did not answer as a time server, so the clocks could not be compared. They must not differ by more than five minutes.'
     fi
     if [ -z "$J_DOMAIN" ]; then
-        if [ "$len" -gt 15 ]; then cl_line FAIL "The name of this computer ($name) has $len characters. A member of a Windows domain can have 15 at most: Network and firewall > Network > H renames it."
-        elif [ "$CL_FAMILY" = 'rhel' ] && [ "$name" = 'localhost' ]; then cl_line FAIL 'This computer has no name of its own yet (it is called localhost), and the join tool refuses that: Network and firewall > Network > H gives it one.'
+        if [ "$len" -gt 15 ]; then cl_line FAIL "The name of this computer ($name) has $len characters. A member of a Windows domain can have 15 at most. J asks for a new one."
+        elif [ "$CL_FAMILY" = 'rhel' ] && [ "$name" = 'localhost' ]; then cl_line FAIL 'This computer has no name of its own yet (it is called localhost), and the join tool refuses that. J asks for one.'
         else cl_line OK "The name of this computer ($name) fits a Windows domain (15 characters at most)."; fi
         if cl_need_family debian rhel; then
             if [ "${#J_MISSING[@]}" -eq 0 ]; then cl_line OK 'The programs for a join are installed.'
@@ -18320,7 +18811,7 @@ cl_domain_fail_text() {
         *'Insufficient permissions'* | *'Access denied'* | *'insufficient access'*)
             CL_OUT='That account may not add computers to the domain. Use an account that may, for example an administrator of the domain.' ;;
         *'No such realm found'* | *'Cannot resolve'* | *"Couldn't lookup"* | *'Name or service not known'*)
-            CL_OUT='The domain could not be found. The DNS server of this computer must be a DNS server of the domain (usually the domain controller): Network and firewall > Network > A.' ;;
+            CL_OUT='The domain could not be found. Is its domain controller switched on? When the DNS servers of this computer do not know the domain, J asks for the address of the one that does.' ;;
         *'Already joined to this domain'*)
             CL_OUT='This computer is a member of that domain already.' ;;
         *'Necessary packages are not installed'* | *'realm: Couldn'"'"'t install'*)
@@ -18482,6 +18973,7 @@ cl_domain_signin_back() {
 
 cl_domain_join() {
     local domain account password addr name text why signin='' off='' title='Not joined'
+    J_STAYS=''; J_DNS=''
     cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ -n "$J_DOMAIN" ]; then cl_note INFO 'Already a member' "This computer is a member of $J_DOMAIN. To join another domain, leave this one first (L)."; return 0; fi
     if [ "$CL_FAMILY" = 'rhel' ]; then
@@ -18493,52 +18985,42 @@ cl_domain_join() {
     fi
     cl_ask 'Name of the domain, like lab.example.com' "$J_GUESS" cl_domain_is_name 'Type the full name of the domain, with its dots, like lab.example.com (not the short name like LAB).' || return 0
     domain=${CL_ANSWER,,}
-    name=$(hostname 2>/dev/null)
-    name=${name%%.*}
-    if [ "${#name}" -gt 15 ]; then
-        cl_note FAIL 'The computer name is too long' "The name of this computer ($name) has ${#name} characters. A member of a Windows domain can have 15 at most. Rename it first: Network and firewall > Network > H. Nothing was changed."
-        return 0
-    fi
-    # a Red Hat that got no name when it was installed is called localhost
-    if [ "$CL_FAMILY" = 'rhel' ] && [ "$name" = 'localhost' ]; then
-        cl_note FAIL 'This computer has no name of its own yet' 'It is called localhost, and the join tool refuses that. Give it a name first: Network and firewall > Network > H. Nothing was changed.'
-        return 0
-    fi
     cl_busy "Looking for the domain $domain..."
-    addr=''
-    for text in $(LC_ALL=C timeout 6 getent ahostsv4 "$domain" 2>/dev/null | awk '{print $1}' | sort -u | head -n 8); do
-        [ -z "$addr" ] && addr=$text
-        if cl_tcp_open "$text" 389 2; then addr=$text; break; fi
-    done
-    if [ -z "$addr" ]; then
-        cl_note FAIL 'Domain not found' "The name $domain could not be found. The DNS server of this computer must be a DNS server of the domain (usually the domain controller). Set it under Network and firewall > Network > A, then come back. Nothing was changed."
+    cl_domain_look "$domain"
+    why=$?
+    if [ "$J_SRV" != 1 ]; then
+        cl_domain_dns "$domain" "$why" || return 0
+        domain=$J_NAME
+        cl_domain_stays "$domain"
+    fi
+    addr=$J_FOUND
+    # (no address: a small Red Hat has no program yet that can ask for it)
+    if [ -n "$addr" ] && [ "$CL_DRYRUN" != 1 ] && { ! cl_tcp_open "$addr" 389 4 || ! cl_tcp_open "$addr" 88 4; }; then
+        cl_note FAIL 'No domain controller answers' "The name $domain leads to $addr, but that computer does not answer as a domain controller (ports 389 and 88). Is it switched on? A firewall between it and this computer may be in the way, too. The computer was not joined." ${J_STAYS:+"$J_STAYS"}
         return 0
     fi
-    if ! cl_tcp_open "$addr" 389 4 || ! cl_tcp_open "$addr" 88 4; then
-        cl_note FAIL 'No domain controller answers' "The name $domain leads to $addr, but that computer does not answer as a domain controller (ports 389 and 88). A firewall may be in the way, or the DNS settings point at the wrong server. Nothing was changed."
-        return 0
-    fi
-    if cl_sntp_offset "$addr" && [ "${CL_OUT#-}" -gt 300 ]; then
-        cl_domain_time_text "$CL_OUT"
-        cl_note FAIL 'The clocks differ too much' "The clock of this computer and the clock of the domain controller are $CL_OUT. Over five minutes a join fails. Set the time first (Time and time zone). Nothing was changed."
-        return 0
-    fi
-    if [ "${#J_MISSING[@]}" -gt 0 ]; then
-        text=''
-        # dnf asks the package servers now: up to 90 seconds when they do not answer
-        [ "$CL_FAMILY" != 'rhel' ] || cl_busy 'Looking at what has to be installed...'
-        if cl_pkg_plan "${J_MISSING[@]}"; then text="That is $CL_OUT."; else text=$CL_OUT; fi
-        cl_confirm 'Install the programs a join needs?' "They are: ${J_MISSING[*]}" "$text" || return 0
-        cl_pkg_install 'Installing the programs for a domain join' "${J_MISSING[@]}" || { cl_note FAIL 'Not installed' "$CL_OUT" 'Nothing else was changed.'; return 0; }
-    fi
+    if [ -n "$addr" ]; then cl_domain_clock "$addr" || return 0; fi
+    cl_domain_programs || return 0
     cl_busy "Asking the domain $domain about itself..."
     if ! cl_read -t 40 realm discover "$domain" || [[ $CL_OUT != *'active-directory'* ]]; then
-        cl_note FAIL 'Not a Windows domain' "The toolbox reached $domain, but it did not answer as a Windows domain (Active Directory). Nothing was changed."
+        cl_note FAIL 'Not a Windows domain' "The toolbox reached $domain, but it did not answer as a Windows domain (Active Directory). The computer was not joined." ${J_STAYS:+"$J_STAYS"}
         return 0
     fi
-    cl_ask "An account of the domain that may add computers to it (without the domain in front)" 'Administrator' cl_domain_is_account 'Type the account name only, like Administrator.' || return 0
+    # the name of this computer: 15 characters at most, and a Red Hat that got none when it was installed is called localhost
+    N_NAME=$(hostname 2>/dev/null)
+    name=${N_NAME%%.*}
+    text=''
+    if [ "${#name}" -gt 15 ]; then text="The name of this computer, $name, has ${#name} characters. A member of a Windows domain can have 15 at most."
+    elif [ "$CL_FAMILY" = 'rhel' ] && [ "$name" = 'localhost' ]; then text='This computer has no name of its own yet: it is called localhost, and the join tool refuses that.'; fi
+    if [ -n "$text" ]; then
+        cl_net_rename "$text" || { cl_domain_stopped; return 0; }
+        name=$(hostname 2>/dev/null)
+        name=${name%%.*}
+        cl_domain_stays "$domain" "$name"
+    fi
+    cl_ask "An account of the domain that may add computers to it (without the domain in front)" 'Administrator' cl_domain_is_account 'Type the account name only, like Administrator.' || { cl_domain_stopped; return 0; }
     account=$CL_ANSWER
-    cl_ask_secret "Password of $account in $domain" || return 0
+    cl_ask_secret "Password of $account in $domain" || { cl_domain_stopped; return 0; }
     password=$CL_SECRET
     CL_SECRET=''
     text=''
@@ -18551,14 +19033,14 @@ cl_domain_join() {
     if ! cl_confirm "Join the domain $domain now?" "- this computer gets an account of its own in the domain, named ${name^^}
 - people of the domain can then sign in here as name@$domain; every account of the domain may (P changes that afterwards)
 - a home folder is made for each of them at their first sign-in
-- the local accounts of this computer keep working as before$text" 'This cannot be undone with "Put it back". L (leave the domain) is the way back.'; then password=''; return 0; fi
+- the local accounts of this computer keep working as before$text" 'This cannot be undone with "Put it back". L (leave the domain) is the way back.'; then password=''; cl_domain_stopped; return 0; fi
     if [ -n "$signin" ]; then
         # what L brings back: the profile, and whether the service that makes home folders was on
         why='off'; cl_unit_enabled oddjobd.service && why='on'
         [ "$CL_DRYRUN" = 1 ] || mkdir -p -m 0700 -- "$CL_STATE_DIR" 2>/dev/null
         if ! cl_write_file "$CL_STATE_DIR/domain-signin" 0600 "$signin"$'\n'"oddjobd $why"; then
             password=''
-            cl_note FAIL 'Not joined' "What the sign-in settings are now could not be noted in $CL_STATE_DIR. L needs that to bring them back, so nothing was changed."
+            cl_note FAIL 'Not joined' "What the sign-in settings are now could not be noted in $CL_STATE_DIR, and L needs that to bring them back. The computer was not joined." ${J_STAYS:+"$J_STAYS"}
             return 0
         fi
     fi
@@ -18579,7 +19061,8 @@ cl_domain_join() {
             else cl_domain_signin_back || why=$CL_OUT; fi
         fi
         cl_domain_fail_text "$text"
-        cl_note FAIL "$title" "$CL_OUT" ${why:+"$why"} 'The details are in the log (Toolbox > What the toolbox did).'
+        [ "$title" = 'Not joined' ] || J_STAYS=''
+        cl_note FAIL "$title" "$CL_OUT" ${why:+"$why"} ${J_STAYS:+"$J_STAYS"} 'The details are in the log (Toolbox > What the toolbox did).'
         return 0
     fi
     # on Red Hat the join tool has done that itself
@@ -18612,7 +19095,7 @@ cl_domain_join() {
 }
 
 cl_domain_leave() {
-    local account password out rc name kept=0 why kind='OK' signin=''
+    local account password out rc name kept=0 why kind='OK' signin='' dns=''
     cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ -z "$J_DOMAIN" ]; then cl_note INFO 'Not a member' 'This computer is not a member of a domain.'; return 0; fi
     if [ "$CL_FAMILY" = 'rhel' ]; then
@@ -18621,7 +19104,11 @@ cl_domain_leave() {
             signin="The sign-in settings of this computer (authselect) go back to what they were before the join: $(head -n 1 "$CL_STATE_DIR/domain-signin"). Now: ${CL_OUT:-not readable}."
         else signin='The sign-in settings of this computer stay at the profile sssd (authselect): the toolbox does not know what they were before the join.'; fi
     fi
-    cl_confirm "Leave the domain $J_DOMAIN?" 'After that no account of the domain can sign in here any more. Their home folders and files stay on this computer. The local accounts keep working.' ${signin:+"$signin"} 'This cannot be undone with "Put it back". J (join) is the way back.' || return 0
+    cl_domain_dns_mine; case $? in
+        0) dns="The DNS server that J has set for $J_DOMAIN ($CL_OUT) goes back as well." ;;
+        2) dns='The DNS settings were changed after the join, so they stay as they are.' ;;
+    esac
+    cl_confirm "Leave the domain $J_DOMAIN?" 'After that no account of the domain can sign in here any more. Their home folders and files stay on this computer. The local accounts keep working.' ${signin:+"$signin"} ${dns:+"$dns"} 'This cannot be undone with "Put it back". J (join) is the way back.' || return 0
     if cl_confirm 'Also delete the account of this computer in the domain?' 'Yes needs an account of the domain that may do that. No leaves the computer account in the domain (an administrator can delete it there later). Esc stops here, and the computer stays in the domain.'; then
         cl_ask 'An account of the domain that may remove computers (without the domain in front)' 'Administrator' cl_domain_is_account 'Type the account name only, like Administrator.' || return 0
         account=$CL_ANSWER
@@ -18681,13 +19168,14 @@ cl_domain_leave() {
     if [ "$CL_FAMILY" = 'rhel' ]; then cl_domain_signin_back || kind='WARN'; signin=$CL_OUT; fi
     # the saved sign-in settings of that membership must not come back later
     cl_undo_forget domain
+    [ -z "$dns" ] || { cl_domain_dns_back || kind='WARN'; dns=$CL_OUT; }
     [ "$CL_DRYRUN" = 1 ] && { cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; }
     if [ "$kept" = 1 ]; then
         name=$(hostname 2>/dev/null)
         name=${name%%.*}
-        cl_note WARN 'Left, but the computer account is still in the domain' "This computer is no longer a member of $J_DOMAIN. Its account in the domain (${name^^}) could not be deleted: $why." 'An administrator of the domain can delete it there (Active Directory Users and Computers > Computers). If it stays, a later join of this computer uses it again.' ${signin:+"$signin"}
+        cl_note WARN 'Left, but the computer account is still in the domain' "This computer is no longer a member of $J_DOMAIN. Its account in the domain (${name^^}) could not be deleted: $why." 'An administrator of the domain can delete it there (Active Directory Users and Computers > Computers). If it stays, a later join of this computer uses it again.' ${signin:+"$signin"} ${dns:+"$dns"}
     else
-        cl_note "$kind" 'Left the domain' "This computer is no longer a member of $J_DOMAIN." ${signin:+"$signin"}
+        cl_note "$kind" 'Left the domain' "This computer is no longer a member of $J_DOMAIN." ${signin:+"$signin"} ${dns:+"$dns"}
     fi
     return 0
 }
@@ -26316,7 +26804,9 @@ cl_time_judge() {
     esac
     if [ "$Z_VERDICT" = 'WARN' ] && [ "$Z_KNOWN" = 1 ]; then
         [ "$Z_SVC$Z_STATUS$Z_ANSWERED$Z_HEARD" != 'chrony100' ] || Z_WHY+=' A server that says that its own clock is not right counts as one that does not answer.'
-        if [ -n "$Z_OWN" ]; then
+        # (in the middle of a join there is no page with a key N: J offers the time server itself)
+        if [ -n "${Z_JOIN:-}" ]; then :
+        elif [ -n "$Z_OWN" ]; then
             cl_time_short "$Z_OWN"
             Z_WHY+=" It asks your own time servers ($CL_OUT): check that they are right and switched on. N changes them."
         elif [ "$Z_HEARD" = 1 ]; then Z_WHY+=' If it is a domain controller of a closed lab: name it with N. The toolbox then sets what the time service needs to follow such a server.'
@@ -26540,8 +27030,9 @@ cl_time_zone() {
 # ---- S: synchronising on --------------------------------------------------------------
 
 cl_time_sync_on() {
-    # S: switches the time service on, now and at every start of the computer. Never switches it off.
-    local masked=$Z_MASKED text='' server='' hint='' cmd=''
+    # cl_time_sync_on [WHY] - S: switches the time service on, now and at every start of the computer. Never switches it off. WHY: a first sentence for the question
+    local masked=$Z_MASKED text='' server='' hint='' cmd='' Z_JOIN=${1:-} keeps='The page shows it as soon as a time server has answered.'
+    [ -z "$Z_JOIN" ] || keeps='That is normal in a closed lab network. When the clock is still wrong, the join offers the domain controller as the time server next.'
     cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ "$Z_CAN_ON" != 1 ]; then
         text='On Ubuntu the one that comes with the system is the package systemd-timesyncd.'
@@ -26560,7 +27051,11 @@ cl_time_sync_on() {
         cl_confirm 'Let the time service start by itself with the computer?' "The time service of this computer ($Z_SVC_TEXT) runs now, but it would not start again after a restart of the computer. The toolbox switches that on, so that the clock is kept right from then on too." 'This is not in the list under Put it back: the toolbox never switches synchronising off.' || return 0
     else
         [ "$masked" = 1 ] && text='The service was forbidden to start (masked). The toolbox lifts that first.'
-        cl_confirm 'Switch synchronising of the clock on?' "The time service of this computer ($Z_SVC_TEXT) is started, and from now on it starts by itself with the computer. It asks a time server for the right time and keeps the clock by it. If the clock is wrong now, it jumps to the right time when a server answers." "$text" 'This is not in the list under Put it back: the toolbox never switches synchronising off.' || return 0
+        server="The time service of this computer ($Z_SVC_TEXT) is started, and from now on it starts by itself with the computer. It asks a time server for the right time and keeps the clock by it. If the clock is wrong now, it jumps to the right time when a server answers."
+        # (with a reason in front, one paragraph: the question has to fit its window)
+        if [ -n "$Z_JOIN" ]; then cl_confirm 'Switch synchronising of the clock on?' "$1" "$server${text:+ $text}" 'Put it back cannot take this back.' || return 0
+        else cl_confirm 'Switch synchronising of the clock on?' "$server" "$text" 'This is not in the list under Put it back: the toolbox never switches synchronising off.' || return 0; fi
+        server=''
     fi
     cl_busy 'Switching synchronising on...'
     if [ "$masked" = 1 ] && ! cl_run systemctl unmask "$Z_UNIT"; then
@@ -26597,9 +27092,11 @@ cl_time_sync_on() {
         else text="The time service${Z_SVC_TEXT:+ ($Z_SVC_TEXT)} is switched on, and the system counts the clock as synchronised."; fi
         cl_note OK 'Synchronising is on' "$text Local time: ${Z_LOCAL:-not readable}." 'From now on the time service starts by itself with the computer.'
     elif [ "$Z_HEARD" = 1 ]; then
-        cl_note WARN 'Switched on, but no time server is followed yet' "$Z_WHY" 'The time service keeps asking by itself, and the page shows it when that changes.'
+        text='The time service keeps asking by itself, and the page shows it when that changes.'
+        [ -z "$Z_JOIN" ] || text='When the clock is still wrong, the join offers the domain controller as the time server next.'
+        cl_note WARN 'Switched on, but no time server is followed yet' "$Z_WHY" "$text"
     elif [ "$Z_VERDICT" = 'WARN' ]; then
-        cl_note WARN 'Switched on, but no time server answered yet' "$Z_WHY" 'The time service keeps trying by itself. The page shows it as soon as a time server has answered.'
+        cl_note WARN 'Switched on, but no time server answered yet' "$Z_WHY" "The time service keeps trying by itself. $keeps"
     else
         cl_note INFO 'Switched on' 'Synchronising is switched on. The system did not say whether the clock is synchronised yet; the page shows it when it does.'
     fi
@@ -26653,7 +27150,7 @@ cl_time_servers_report() {
     # servers: says which server answered, or that none did and what to check.
     local servers=$1 since=$2 server='' why='' text='' from="from: $1" named=" ($1)"
     local check='What to check: the name or address (can this computer find it?); that the server is switched on and gives out the time; that port 123 (UDP) is open between this computer and the server.'
-    local stays='The change stays: this computer keeps asking, and the page shows it when a server answers. To go back to how it was: Toolbox > Put it back.'
+    local stays='The change stays: this computer keeps asking, and the page Time and time zone shows it when a server answers. To go back to how it was: Toolbox > Put it back.'
     if [ "${#servers}" -gt 80 ]; then from='from the time servers you named'; named=''; fi
     cl_time_server_text
     server=$CL_OUT
@@ -26695,6 +27192,7 @@ cl_time_servers_report() {
 cl_time_servers() {
     # N: makes the time service ask the person's own time servers: systemd-timesyncd with one settings file of the toolbox's own,
     # chrony on Red Hat in its settings file (it has no folder for additions there).
+    # cl_time_servers SERVER WHY - the same for a server that is known already, in the middle of a join to a Windows domain: WHY stands first in the question
     local servers='' label='' dir='' text='' since='' public='' ask='' one='' two='' file=$Z_DROPIN mode=0644 conf=''
     cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     case $Z_KNOWN$Z_SVC in
@@ -26727,7 +27225,8 @@ cl_time_servers() {
         elif [ "${#Z_OWN}" -le 60 ]; then label+=". Set now: $Z_OWN - leave it empty to take them away again"
         else label+='. Leave it empty to take the ones that are set now away again'; fi
     fi
-    cl_ask "$label" '' cl_time_is_servers 'Only names like dc01.lab.local or addresses like 10.0.0.5.' || return 0
+    if [ -n "${1:-}" ]; then CL_ANSWER=$1
+    else cl_ask "$label" '' cl_time_is_servers 'Only names like dc01.lab.local or addresses like 10.0.0.5.' || return 0; fi
     cl_time_words "$CL_ANSWER"
     servers=$CL_OUT
     if [ -z "$servers" ]; then
@@ -26766,7 +27265,8 @@ cl_time_servers() {
         conf=$CL_OUT
         [[ $'\n'${conf,,} =~ $'\n'[[:blank:]]*makestep ]] || two=${two/it jumps./it comes right little by little.}
     fi
-    if [ "${#servers}" -gt 80 ]; then cl_confirm "$ask" "$one $two $text" || return 0
+    if [ -n "${2:-}" ]; then cl_confirm "$ask" "$2" "$one $two $text" || return 0
+    elif [ "${#servers}" -gt 80 ]; then cl_confirm "$ask" "$one $two $text" || return 0
     else cl_confirm "$ask" "$one" "$two" "$text" || return 0; fi
     cl_time_short "$servers"
     cl_undo_begin time "Time: own time servers set ($CL_OUT)" || { cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'; return 0; }
@@ -26797,7 +27297,7 @@ RootDistanceMaxSec=$Z_TRUST"}"; then
     printf -v since '%(%s)T' -1
     if ! cl_run systemctl restart "$Z_UNIT"; then
         cl_clean "$CL_OUT"
-        cl_note FAIL 'The time service did not start again' "Your time servers are written, but the time service could not be started again${CL_OUT:+: $CL_OUT}" 'To go back to how it was: Toolbox > Put it back. If the page then shows synchronising as switched off, S on the page switches it on again.'
+        cl_note FAIL 'The time service did not start again' "Your time servers are written, but the time service could not be started again${CL_OUT:+: $CL_OUT}" 'To go back to how it was: Toolbox > Put it back. If the page Time and time zone then shows synchronising as switched off, S there switches it on again.'
         return 0
     fi
     cl_time_trial && return 0

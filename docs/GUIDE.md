@@ -142,7 +142,7 @@ Shows the name of this computer and every adapter with its address, its gateway 
 
 - **A** sets up an adapter. If the VM has more than one adapter, you choose one first. Then you choose one of:
   - **Fixed address**: you type the address with the size of its network, like `10.0.0.11/24`, then the gateway and the DNS servers. Type `none` where there is none. `/24` means 255.255.255.0, and `/16` means 255.255.0.0.
-  - **Automatic**: the DHCP server of the network gives the address. You can still name your own DNS servers, which is useful before a domain join.
+  - **Automatic**: the DHCP server of the network gives the address. You can still name your own DNS servers.
   - **Take the toolbox's settings for this adapter away again**: offered only for an adapter that the toolbox set up. The adapter then works the way the system had it before.
 - **H** renames the computer. A name has letters, digits and hyphens, at most 63. The name changes at once.
 
@@ -566,11 +566,19 @@ Is this computer a member of a Windows domain (Active Directory), and if not, wh
 
 To join the lab's domain:
 
-1. Open **Network and firewall > Network**, press **A**, choose your adapter and **Automatic** (or **Fixed address**). Give the domain controller as DNS server and the domain as search domain, for example `10.0.0.10` and `lab.local`.
-2. Open **Time and time zone**. The clock must be synchronised. **N** lets you use the domain controller as time server.
-3. Open **Windows domain, shared folder > Windows domain** and press **J**. Type the name of the domain, like `lab.local`. Then type a domain account that may add computers, like `Administrator`, and its password. Missing programs are installed first, after a question that says how big they are.
-4. Read the summary and press **Y**.
-5. Should people of the domain sign in over SSH with their password? Then sign-in with a password must be switched on: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh).
+1. Press **J** and type the name of the domain, like `lab.local`.
+2. Does this computer not find the domain? Then J asks for the address of the domain controller, like `10.0.0.10`, and sets it as the DNS server after your yes. On the domain controller, the command `ipconfig` shows the address.
+3. Say yes to what is missing: the programs for a join, the time from the domain controller when the clocks are more than five minutes apart, or a new name for this computer when it has more than 15 characters. J asks only for what this computer needs, and then goes on.
+4. Type a domain account that may add computers, like `Administrator`, and its password.
+5. Read the summary and press **Y**.
+6. Should people of the domain sign in over SSH with their password? Then sign-in with a password must be switched on: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh).
+
+Good to know about the DNS server:
+
+- On Ubuntu the names of the domain are asked only there. All other names are asked at the DNS servers of the network as well, so the internet keeps working when the domain controller is switched off. It is only a little slower then.
+- On Kali and Red Hat all names are asked there, those of the internet too. So the internet works on this computer only while the domain controller is switched on and finds these names itself. J tries that and tells you before you answer. The same is true for an Ubuntu whose adapters have no DNS server of their own.
+- The domain controller of a closed lab does not find names of the internet? On it, **DNS Manager > (its name) > Properties > Forwarders** names a DNS server that does.
+- **L** (leave the domain) takes it back.
 
 One more key helps before or after a join:
 
@@ -737,7 +745,7 @@ It was not seen in Windows Terminal, in PuTTY, or in the SSH window that a lab p
 - **The connection dropped while updates were being installed.** The installation still runs to its end on the VM. Sign in again and look at [Updates and software](#updates-and-software).
 - **"Not on this system yet."** The toolbox cannot make changes of this kind on this Linux system. The message names the systems where it can. Nothing was changed.
 - **Updates or programs cannot be installed.** The VM needs a way to the internet, or to a package server in your network. [Connection test](#connection-test) shows whether the internet is reachable. A Red Hat VM has to be registered with Red Hat as well: see [Updates and software](#updates-and-software).
-- **A domain join fails.** The message says why. The usual reasons: the DNS server of the VM is not a DNS server of the domain, the clocks differ by more than five minutes, or the account may not add computers.
+- **A domain join fails.** The message says why. The usual reasons: the domain controller is switched off, a firewall is in the way, or the account may not add computers.
 - **SSH or `scp` to the VM is refused, or nothing answers.** Open the console of the VM, start the toolbox there and look at [Remote sign-in (SSH)](#remote-sign-in-ssh).
 - **The toolbox says that it "stopped because of an internal error".** What it did until then is in its log, the file `/var/log/cyberlab-toolbox.log`. Start the toolbox again and look at the page you were on.
 - **An error you do not understand.** The message says what happened and often what you can do. The details are in the log: **Toolbox > What the toolbox did (the log)**. Passwords you type are never written to it.
