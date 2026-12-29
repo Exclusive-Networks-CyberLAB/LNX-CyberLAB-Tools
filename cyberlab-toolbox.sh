@@ -6,15 +6,14 @@
 #  #        #   #   # #     #  #  #     #   # #   #
 #   ####    #   ####  ##### #   # ##### #   # ####
 #
-#  CyberLAB Toolbox for Linux v1.4.2 (2026-12-29)
+#  CyberLAB Toolbox for Linux v1.5.0 (2026-12-29)
 #  The everyday set-up jobs for Linux lab VMs in one tool.
 #
 #  Start it:   sudo bash cyberlab-toolbox.sh
 #  Keys:       arrow keys and Enter, or the number / letter in front of an item; Esc goes back
-#  Tested on:  Ubuntu Server 24.04 in full, tried on Kali 2026.3 and Red Hat Enterprise
-#              Linux 10.3. Other systems of these two families (Debian, other Ubuntu
-#              versions, Rocky 10 ...) get everything offered, but nothing was tried
-#              there. A job that cannot be done on a system says so.
+#  Tested on:  Ubuntu 24.04 and 26.04 (Server and Desktop) in full, tried on Kali 2026.3,
+#              Red Hat Enterprise Linux 9.0 and 10.3, Rocky Linux 9.9 and 10.3. On other
+#              systems it works with the programs that it finds there.
 #
 #  It asks before every change and writes what it did to /var/log/cyberlab-toolbox.log.
 #  Before it changes a settings file it keeps a copy (Toolbox > Put it back).
@@ -38,7 +37,7 @@ set -u
 umask 022
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.4.2'
+CL_VERSION='1.5.0'
 CL_DATE='2026-12-29'
 
 # ======================================================================================
@@ -66,10 +65,14 @@ CL_LIKE=''
 CL_VER=''
 CL_PRETTY='Linux'
 CL_FAMILY='other'
+CL_FEDORA=0
 CL_TESTED=0
 CL_TRIED=0
 CL_TRIED_NAME=''
 CL_TRIED_TEXT=''
+CL_TESTED_LIST='Ubuntu 24.04 and 26.04 (Server and Desktop)'
+CL_TRIED_LIST='Kali 2026.3, Red Hat Enterprise Linux 9.0 and 10.3, Rocky Linux 9.9 and 10.3'
+CL_SYSTEM_NAME='this system'
 
 cl_letters() {
     # With a few system languages (Turkish and its relatives) the letter i does not count as one of a-z, and i and I do not belong
@@ -297,8 +300,12 @@ cl_detect_system() {
     # Which Linux is this? Reads /etc/os-release as text (it is never run).
     # CL_ID 'ubuntu', CL_LIKE 'debian', CL_VER '24.04', CL_PRETTY 'Ubuntu 24.04.5 LTS',
     # CL_FAMILY debian | rhel | suse | other, CL_TESTED 1 only on what this version was really tested on.
+    # No job is refused because of these names. They choose words (where a file usually is, what a group is called); what a job does goes by what
+    # is there: cl_have, cl_unit_exists, cl_pkg_tool, cl_fw_look ...
+    # CL_FEDORA 1: of the family rhel, but made from Fedora and not from Red Hat Enterprise Linux (Fedora itself, Amazon Linux, Mageia ...): its version 9 is another one.
     local file=${1:-/etc/os-release} key value
-    CL_ID=''; CL_LIKE=''; CL_VER=''; CL_PRETTY='Linux'; CL_FAMILY='other'; CL_TESTED=0; CL_TRIED=0
+    # CL_SYSTEM_NAME: the short name for sentences, like Rocky Linux
+    CL_ID=''; CL_LIKE=''; CL_VER=''; CL_PRETTY='Linux'; CL_FAMILY='other'; CL_FEDORA=0; CL_TESTED=0; CL_TRIED=0; CL_SYSTEM_NAME='this system'
     if [ -r "$file" ]; then
         while IFS='=' read -r key value; do
             value=${value%\"}; value=${value#\"}
@@ -320,17 +327,36 @@ cl_detect_system() {
         kali | linuxmint | pop | raspbian) CL_FAMILY='debian' ;;
         rocky | almalinux | ol | amzn) CL_FAMILY='rhel' ;;
     esac
-    if [ "$CL_ID" = 'ubuntu' ] && [ "$CL_VER" = '24.04' ]; then CL_TESTED=1; fi
-    # every page was tried on Kali 2026.3 and on Red Hat Enterprise Linux 10.3, for real; the text names what was not
+    # (a system that names no relatives there: the marks beside that file, together with the package program)
+    if [ "$CL_FAMILY" = 'other' ]; then
+        key=${file%/*}
+        if [ -e "$key/debian_version" ] && cl_have apt-get; then CL_FAMILY='debian'
+        elif [ -e "$key/redhat-release" ] && { cl_have dnf || cl_have yum; }; then CL_FAMILY='rhel'
+        elif cl_have zypper; then CL_FAMILY='suse'; fi
+    fi
+    # (Oracle Linux names only Fedora in that file, but it is made from the sources of Red Hat Enterprise Linux)
+    if [ "$CL_FAMILY" = 'rhel' ]; then case " $CL_ID $CL_LIKE " in *' rhel '* | *' centos '* | *' rocky '* | *' almalinux '* | *' ol '*) ;; *) CL_FEDORA=1 ;; esac; fi
+    case $CL_ID in
+        ubuntu) CL_SYSTEM_NAME='Ubuntu' ;; debian) CL_SYSTEM_NAME='Debian' ;; kali) CL_SYSTEM_NAME='Kali' ;;
+        rhel) CL_SYSTEM_NAME='Red Hat' ;; rocky) CL_SYSTEM_NAME='Rocky Linux' ;; almalinux) CL_SYSTEM_NAME='AlmaLinux' ;;
+        ol) CL_SYSTEM_NAME='Oracle Linux' ;; centos) CL_SYSTEM_NAME='CentOS' ;; fedora) CL_SYSTEM_NAME='Fedora' ;; amzn) CL_SYSTEM_NAME='Amazon Linux' ;;
+    esac
+    # (version 9 and 10 exist only as Stream, 7 and older only as CentOS Linux, 8 as both)
+    if [ "$CL_ID" = 'centos' ] && [[ $CL_VER =~ ^(9|10)([.]|$) ]]; then CL_SYSTEM_NAME='CentOS Stream'; fi
+    if [ "$CL_ID" = 'ubuntu' ] && [[ $CL_VER == @(24.04|26.04) ]]; then CL_TESTED=1; fi
+    # Every page was tried on the systems of CL_TRIED_LIST, for real; the text of each one names what was not
     if [ "$CL_ID" = 'kali' ]; then
         CL_TRIED=1; CL_TRIED_NAME='Kali'
         CL_TRIED_TEXT='On Kali every page was tried too (Kali 2026.3), also joining a Windows domain and a shared folder. Not tried there: installing all waiting updates.'
-    elif [ "$CL_ID" = 'rhel' ] && [[ $CL_VER =~ ^10([.]|$) ]]; then
+    elif [ "$CL_ID" = 'rocky' ] && [[ $CL_VER =~ ^(9|10)([.]|$) ]]; then
+        CL_TRIED=1; CL_TRIED_NAME='Rocky Linux'
+        CL_TRIED_TEXT='On Rocky Linux every page was tried too (Rocky Linux 9.9 and 10.3), also joining a Windows domain, a shared folder, and VNC with a small desktop from EPEL.'
+    elif [ "$CL_ID" = 'rhel' ] && [[ $CL_VER =~ ^(9|10)([.]|$) ]]; then
         CL_TRIED=1; CL_TRIED_NAME='Red Hat'
-        CL_TRIED_TEXT='On Red Hat every page was tried too (Red Hat Enterprise Linux 10.3), also joining a Windows domain and a shared folder. VNC is not offered there yet, because Red Hat took its VNC server out of this version. Not tried there: updates from Red Hat itself, because the test computer was not registered.'
-        # (VNC is offered and was tried on one kind of machine only: see cl_vnc_rh)
-        if cl_vnc_rh; then CL_TRIED_TEXT='On Red Hat every page was tried too (Red Hat Enterprise Linux 10.3), also joining a Windows domain, a shared folder, and VNC with a small desktop from EPEL. Not tried there: updates from Red Hat itself, because the test computer was not registered.'; fi
+        CL_TRIED_TEXT='On Red Hat every page was tried too (Red Hat Enterprise Linux 9.0 and 10.3), also joining a Windows domain, a shared folder, and VNC with a small desktop from EPEL. Not tried there: updates from Red Hat itself, because the test computers were not registered.'
     fi
+    # (all of it on one kind of machine)
+    if [ "$CL_TRIED" = 1 ] && [ "${HOSTTYPE:-x86_64}" != 'x86_64' ]; then CL_TRIED_TEXT+=' All of that was tried on 64-bit Intel and AMD machines only.'; fi
     return 0
 }
 
@@ -455,29 +481,9 @@ cl_tcp_open() {
     timeout "$limit" bash -c 'exec 9<>"/dev/tcp/$1/$2"' _ "$host" "$port" >/dev/null 2>&1
 }
 
-cl_need_family() {
-    # cl_need_family FAMILY... - for jobs that change the system: 0 when this version can do it here, otherwise 1 with the sentence in CL_OUT.
-    # The family rhel passes only as version 10: Red Hat Enterprise Linux and its copies (CentOS Stream, Rocky, AlmaLinux, Oracle). Older
-    # versions, Fedora and Amazon Linux are in the same family, but the programs that the toolbox uses differ there.
-    local family names='Ubuntu and Debian'
-    for family in "$@"; do
-        [ "$family" = 'rhel' ] && names='Ubuntu, Debian and Red Hat Enterprise Linux 10'
-        [ "$CL_FAMILY" = "$family" ] || continue
-        [ "$family" != 'rhel' ] || [[ $CL_VER == 10 || $CL_VER == 10.* ]] || continue
-        CL_OUT=''
-        return 0
-    done
-    CL_OUT="This job is not available on $CL_PRETTY yet. This version of the toolbox makes changes of this kind on $names systems only. Nothing was changed."
-    return 1
-}
-
-cl_offered_here() {
-    # 0 on a system where the jobs that change something are offered -> CL_OUT: the sentence for the ones that nobody tested. 1 on every other system
-    local what='Everything is'
-    cl_need_family debian rhel || return 1
-    # (VNC: on Red Hat 10 itself, but not on the systems made from it: see cl_vnc_rh)
-    if [ "$CL_FAMILY" = 'rhel' ] && ! cl_vnc_rh; then what='Everything but VNC is'; fi
-    CL_OUT="$what offered here as well, but none of it was tested on this system: read each question before you say yes."
+cl_goes_by() {
+    # -> CL_OUT: the sentence for a system that the toolbox was not tried on
+    CL_OUT='The toolbox works with the programs that it finds here, and says so when one is missing.'
 }
 
 # ======================================================================================
@@ -998,6 +1004,7 @@ cl_at_exit() {
     cl_ui_stop
     cl_update_exit
     cl_vnc_rh_clean
+    cl_share_exit
     if [ "${S_ASKPASS:-}" != '' ]; then rm -f -- "$S_ASKPASS" 2>/dev/null; fi
     if [ -n "$CL_ERRFILE" ]; then
         screen=1
@@ -1022,7 +1029,7 @@ cl_tee() {
     # on when the screen is gone, so a connection that drops never cuts the command off in the middle.
     trap '' HUP INT QUIT TERM PIPE
     # (dnf prints the whole address of a package source that refuses, also a password in it; apt leaves that out)
-    if [ "$CL_FAMILY" = 'rhel' ]; then sed -u -E 's~(://[^/:[:space:]]*):[^/[:space:]]+@~\1:(hidden)@~g' | tee --output-error=warn -a "$CL_LOG"; exit; fi
+    if [ "$CL_FAMILY" != 'debian' ]; then sed -u -E 's~(://[^/:[:space:]]*):[^/[:space:]]+@~\1:(hidden)@~g' | tee --output-error=warn -a "$CL_LOG"; exit; fi
     if tee --output-error=warn </dev/null >/dev/null 2>&1; then exec tee --output-error=warn -a "$CL_LOG"; fi
     exec tee -a "$CL_LOG"
 }
@@ -2380,6 +2387,52 @@ cl_person() {
     CL_PERSON=$name
 }
 
+# From this number up to 65535 no account belongs to a person: systemd keeps these numbers for containers, for the sign-in screen of a desktop
+# (60578 and up) and for services that have an account only while they run.
+CL_UID_END=60514
+CL_UTMP="${CL_UTMP:-/run/utmp}"    # the list that "who" reads; where it is in use it is never empty (the tests point it at a file of their own)
+
+# What journalctl is asked for where the system has no "last" and no "lastlog" any more (Ubuntu 26.04): the line that systemd-logind writes for
+# each sign-in at the screen or over SSH. Everybody can send a message with such a number to the journal, so only what systemd-logind itself wrote
+# counts. The kinds (classes) of a sign-in are named: the others are the sign-in screen, timed jobs and the helper programs of an account.
+CL_SIGNINS=(_SYSTEMD_UNIT=systemd-logind.service MESSAGE_ID=8d45620c1a4348dbb17410da57c60c66 CLASS=user CLASS=user-early CLASS=user-light CLASS=user-early-light)
+
+cl_who() {
+    # cl_who [OPTION] - who is signed in now -> CL_OUT, a line for each sign-in as "who OPTION" writes it (NAME TERMINAL DATE TIME ... (FROM)), empty
+    # when nobody is. 1: that cannot be known here. On Ubuntu 26.04 the list is gone: its who (in Rust) then knows nobody who came over SSH, and an empty
+    # answer of it says nothing. The who of GNU, which is called gnuwho there and belongs to the system, asks systemd-logind. But it leaves out a
+    # desktop over the network (RDP), which has neither a seat nor a terminal: those come from systemd-logind itself, and all of them where no who can say.
+    local known='' id list out='' key value name class state type seat tty service host when day time none=0 months='JanFebMarAprMayJunJulAugSepOctNovDec'
+    if cl_read -t 3 gnuwho "$@"; then known=$CL_OUT
+    elif [ "$CL_RC" -eq 127 ] || [ -s "$CL_UTMP" ]; then
+        if cl_read -t 3 who "$@" && { [ -n "$CL_OUT" ] || [ -s "$CL_UTMP" ]; }; then return 0; fi
+    fi
+    if ! cl_read -t 3 loginctl list-sessions --no-legend; then CL_OUT=$known; [ -n "$known" ]; return; fi
+    list=$CL_OUT
+    while read -r id _; do
+        [ -n "$id" ] || continue
+        if ! cl_read -t 3 loginctl show-session "$id" -p Name -p Class -p State -p Type -p Seat -p TTY -p Service -p RemoteHost -p Timestamp; then none=1; continue; fi
+        name=''; class=''; state=''; type=''; seat=''; tty=''; service=''; host=''; when=''
+        while IFS='=' read -r key value; do
+            case $key in
+                Name) name=$value ;; Class) class=$value ;; State) state=$value ;; Type) type=$value ;; Seat) seat=$value ;; TTY) tty=$value ;;
+                Service) service=$value ;; RemoteHost) host=$value ;; Timestamp) when=$value ;;
+            esac
+        done <<<"$CL_OUT"
+        # (user, and user-early for root. A session that is closing is over, only programs of it still run. TigerVNC's service has one for its desktop, with
+        # an address that it makes up: that one is there without anybody, and the who of GNU does not count it either)
+        [[ $class == user* && $state != 'closing' && $service != 'tigervnc' && -n $name ]] || continue
+        if [ -z "$seat$tty" ] && [[ $type == x11 || $type == wayland ]]; then tty='remote-desktop'
+        elif [ -n "$known" ]; then continue; fi
+        read -r _ day time _ <<<"$when"              # Tue 2026-12-29 03:51:12 UTC -> Dec 29 03:51, as who writes it
+        if [[ $day =~ ^[0-9]{4}-(0[1-9]|1[0-2])-([0-9]{2})$ ]]; then printf -v day '%s %2d' "${months:(10#${BASH_REMATCH[1]} - 1) * 3:3}" "$((10#${BASH_REMATCH[2]}))"; fi
+        out+=$'\n'"$name ${tty:-${service:--}} $day ${time:0:5}${host:+ ($host)}"
+    done <<<"$list"
+    CL_OUT=$known$out
+    [ -n "$known" ] || CL_OUT=${out#$'\n'}
+    [ -n "$CL_OUT" ] || [ "$none" = 0 ]
+}
+
 # ---- services -------------------------------------------------------------------------
 
 cl_unit_exists() {
@@ -2434,26 +2487,128 @@ cl_unit_linked() {
 }
 
 # ---- packages -------------------------------------------------------------------------
-# Ubuntu, Debian and Kali: apt. Red Hat and its relatives: dnf. The pages call the same functions on both, with the package
-# names of Ubuntu.
+# The toolbox installs packages with the package program that this computer has: apt, dnf, or its own one (zypper, yum, pacman ...). The pages call
+# the same functions on all of them, with the package names of Ubuntu. The words of zypper were measured (docs/facts-other/opensuse-zypper.txt),
+# those of yum, pacman, apk and xbps-install are from their manuals: a line that the toolbox does not know is never taken for a yes.
 
 CL_PKGS=()
+CL_PKG=''; CL_PKG_OWN=''; CL_PKG_FOR='-'; CL_DNF5=0; CL_PKG_CMD=(); CL_PKG_NOT=''
+
+cl_pkg_tool() {
+    # -> CL_PKG: the package program of this computer: apt, dnf, or '' when it has neither. Then CL_PKG_OWN is the one that it has ('' when that
+    # is none of the known ones), see cl_pkg_own. CL_DNF5 1: this dnf is version 5 (Fedora), which words its answers in its own way.
+    # It goes by the programs that are there. The family only says which of the two comes first, and it stands when there is no other one.
+    local name
+    [ "$CL_PKG_FOR" != "$CL_FAMILY" ] || return 0
+    CL_PKG_FOR=$CL_FAMILY; CL_PKG=''; CL_PKG_OWN=''; CL_DNF5=0
+    case $CL_FAMILY in debian) CL_PKG='apt' ;; rhel) CL_PKG='dnf' ;; esac
+    if ! { [ "$CL_PKG" = 'apt' ] && cl_have apt-get; } && ! { [ "$CL_PKG" = 'dnf' ] && cl_have dnf; }; then
+        for name in zypper yum pacman apk xbps-install emerge; do
+            # (where dnf is there, yum is only another name for it)
+            [ "$name" != 'yum' ] || ! cl_have dnf || continue
+            if cl_have "$name"; then CL_PKG=''; CL_PKG_OWN=$name; return 0; fi
+        done
+        if [ -n "$CL_PKG" ]; then :; elif cl_have apt-get && cl_have dpkg-query; then CL_PKG='apt'; elif cl_have dnf; then CL_PKG='dnf'; fi
+    fi
+    if [ "$CL_PKG" = 'dnf' ] && [ "${CL_DNF_FILE:-/usr/bin/dnf}" -ef "${CL_DNF5_FILE:-/usr/bin/dnf5}" ]; then CL_DNF5=1; fi
+    return 0
+}
+
+cl_pkg_hand() {
+    # cl_pkg_hand PACKAGE... -> CL_OUT: the command with which a person installs these packages here. '' when the package program of this
+    # computer is none of the known ones
+    local word how=''
+    cl_pkg_names "$@"
+    CL_OUT=''
+    case $CL_PKG$CL_PKG_OWN in
+        apt | dnf | zypper | yum) how="sudo $CL_PKG$CL_PKG_OWN install" ;;
+        pacman) how='sudo pacman -S' ;;
+        apk) how='sudo apk add' ;;
+        xbps-install) how='sudo xbps-install' ;;
+        emerge) how='sudo emerge' ;;
+        *) return 0 ;;
+    esac
+    for word in "${CL_PKGS[@]}"; do [[ $word == -* ]] || how+=" $word"; done
+    CL_OUT=$how
+}
+
+cl_pkg_away() {
+    # cl_pkg_away PACKAGE -> CL_OUT: the command with which a person takes this package away again
+    cl_pkg_names "$1"
+    case $CL_PKG$CL_PKG_OWN in
+        apt | dnf | zypper | yum) CL_OUT="sudo $CL_PKG$CL_PKG_OWN remove ${CL_PKGS[0]}" ;;
+        pacman) CL_OUT="sudo pacman -R ${CL_PKGS[0]}" ;;
+        apk) CL_OUT="sudo apk del ${CL_PKGS[0]}" ;;
+        xbps-install) CL_OUT="sudo xbps-remove ${CL_PKGS[0]}" ;;
+        *) CL_OUT="the package program of this system, with the name ${CL_PKGS[0]}" ;;
+    esac
+}
+
+cl_pkg_own() {
+    # cl_pkg_own install|update|refresh -> CL_PKG_CMD: the words with which the package program of a system with neither apt nor dnf does that
+    # without a question in between. 1: it has none for it
+    cl_pkg_tool
+    CL_PKG_CMD=()
+    case $CL_PKG_OWN:$1 in
+        zypper:update)
+            CL_PKG_CMD=(zypper --non-interactive update)
+            # (this one is a new version of the whole system every few days, and "update" would leave parts of it out)
+            [[ $CL_ID != *tumbleweed* ]] || CL_PKG_CMD=(zypper --non-interactive dup) ;;
+        zypper:*) CL_PKG_CMD=(zypper --non-interactive "$1") ;;
+        yum:refresh) CL_PKG_CMD=(yum makecache) ;;
+        yum:*) CL_PKG_CMD=(yum -y "$1") ;;
+        # (pacman reads a new list only together with the updates: a new program from a new list among old ones can break the old ones)
+        pacman:install) CL_PKG_CMD=(pacman -S --needed --noconfirm) ;;
+        pacman:update) CL_PKG_CMD=(pacman -Syu --noconfirm) ;;
+        apk:install) CL_PKG_CMD=(apk add) ;;
+        apk:update) CL_PKG_CMD=(apk upgrade --update-cache) ;;
+        apk:refresh) CL_PKG_CMD=(apk update) ;;
+        xbps-install:install) CL_PKG_CMD=(xbps-install -Sy) ;;
+        xbps-install:update) CL_PKG_CMD=(xbps-install -Syu) ;;
+        xbps-install:refresh) CL_PKG_CMD=(xbps-install -S) ;;
+    esac
+    [ "${#CL_PKG_CMD[@]}" -gt 0 ]
+}
+
+cl_pkg_none() {
+    # cl_pkg_none PACKAGE... - on a system whose package program the toolbox cannot use -> CL_OUT: why nothing is installed, and what a person can type
+    local why='The toolbox does not know the package program of this system.'
+    cl_pkg_hand "$@"
+    [ "$CL_PKG_OWN" != 'emerge' ] || why='The toolbox installs nothing with emerge: it builds every program from its source, and that can take hours.'
+    if [ -n "$CL_OUT" ]; then CL_OUT="$why This is how you do it by hand (a name can be a little different there): $CL_OUT"
+    else CL_OUT="$why Its own package program does it: look there for ${CL_PKGS[*]} (a name can be a little different)."; fi
+}
+
+cl_pkg_can() {
+    # cl_pkg_can PACKAGE... - 0 when the toolbox can install packages on this computer; 1: CL_OUT = why not, and what a person can type
+    cl_pkg_tool
+    if [ -n "$CL_PKG" ] || cl_pkg_own install; then return 0; fi
+    cl_pkg_none "$@"
+    return 1
+}
 
 cl_pkg_names() {
     # cl_pkg_names WORD... -> CL_PKGS: the same packages by the names they have on this system. Words that begin with - are options of
-    # apt-get: they become what dnf calls it, or go.
-    local word
+    # apt-get: they become what the package program here calls it, or go.
+    local word own
     CL_PKGS=()
+    cl_pkg_tool
+    own=$CL_PKG$CL_PKG_OWN
     for word in "$@"; do
-        if [ "$CL_FAMILY" = 'rhel' ]; then
-            case $word in
-                --no-install-recommends) word='--setopt=install_weak_deps=False' ;;
-                -*) continue ;;                      # --no-remove: dnf never removes a package for an installation unless it is told to
-                cloud-guest-utils) word='cloud-utils-growpart' ;;
-                dnsutils | bind9-dnsutils) word='bind-utils' ;;
-                libnss-sss | libpam-sss) word='sssd-client' ;;
-                openssh-client) word='openssh-clients' ;;
-                vim) word='vim-enhanced' ;;
+        if [ "$own" != 'apt' ]; then
+            case "$own $word" in
+                'dnf --no-install-recommends') word='--setopt=install_weak_deps=False' ;;
+                'zypper --no-install-recommends') word='--no-recommends' ;;
+                *' -'*) continue ;;                  # --no-remove: dnf never removes a package for an installation unless it is told to
+                *' cloud-guest-utils') case $own in zypper) word='growpart' ;; pacman) ;; *) word='cloud-utils-growpart' ;; esac ;;
+                *' dnsutils' | *' bind9-dnsutils') case $own in pacman) word='bind' ;; apk) word='bind-tools' ;; *) word='bind-utils' ;; esac ;;
+                *' libnss-sss' | *' libpam-sss') case $own in zypper | pacman) word='sssd' ;; *) word='sssd-client' ;; esac ;;
+                *' openssh-client') case $own in pacman) word='openssh' ;; apk) ;; *) word='openssh-clients' ;; esac ;;
+                'pacman openssh-server') word='openssh' ;;
+                'zypper tigervnc-server') CL_PKGS+=('xorg-x11-Xvnc'); word='tigervnc' ;;
+                'pacman tigervnc-server' | 'apk tigervnc-server' | 'xbps-install tigervnc-server') word='tigervnc' ;;
+                'zypper firefox') word='MozillaFirefox' ;;
+                'dnf vim' | 'yum vim') word='vim-enhanced' ;;
             esac
         fi
         CL_PKGS+=("$word")
@@ -2464,7 +2619,12 @@ cl_pkg_installed() {
     # 0 when the package is installed
     local state
     cl_pkg_names "$1"
-    if [ "$CL_FAMILY" = 'rhel' ]; then LC_ALL=C timeout 20 rpm -q --quiet -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null; return; fi
+    case $CL_PKG$CL_PKG_OWN in
+        pacman) LC_ALL=C timeout 20 pacman -Q -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null; return ;;
+        apk) LC_ALL=C timeout 20 apk info -e -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null; return ;;
+        xbps-install) LC_ALL=C timeout 20 xbps-query -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null; return ;;
+    esac
+    if [ "$CL_PKG" = 'dnf' ] || { [ -z "$CL_PKG" ] && cl_have rpm; }; then LC_ALL=C timeout 20 rpm -q --quiet -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null; return; fi
     state=$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null) || return 1
     [ "$state" = 'installed' ]
 }
@@ -2472,7 +2632,8 @@ cl_pkg_installed() {
 cl_pkg_lists_old() {
     # 0 when the package lists are missing or older than a day (then "apt-get update" comes first). dnf looks after its lists itself
     local newest now
-    [ "$CL_FAMILY" != 'rhel' ] || return 1
+    cl_pkg_tool
+    [ "$CL_PKG" = 'apt' ] || return 1
     newest=$(find /var/lib/apt/lists -maxdepth 1 -type f -name '*_Packages*' -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1)
     newest=${newest%%.*}
     [ -n "$newest" ] || return 0
@@ -2480,84 +2641,244 @@ cl_pkg_lists_old() {
     [ $((now - newest)) -gt 86400 ]
 }
 
-CL_DNF_NEW=0; CL_DNF_UP=0; CL_DNF_GONE=0; CL_DNF_LOAD=''; CL_DNF_DISK=''
+# (what an installation would do. The look-ahead of zypper and pacman fills the same places)
+CL_DNF_NEW=0; CL_DNF_UP=0; CL_DNF_OLD=0; CL_DNF_GONE=0; CL_DNF_LOAD=''; CL_DNF_DISK=''; CL_DNF_OFF=''; CL_DNF_SAID=''
 
 cl_dnf_bytes() {
-    # cl_dnf_bytes "649 k" -> CL_OUT in bytes ('' when it is no size): dnf writes 649 k, 1.4 M, 2.0 G, or a plain number
+    # cl_dnf_bytes "649 k" -> CL_OUT in bytes ('' when it is no size): dnf writes 649 k, 1.4 M, 2.0 G, or a plain number; dnf 5: 649 KiB, 12 B
     local number=${1%% *} unit=${1##* } whole tenth
     CL_OUT=''
     [[ $number =~ ^([0-9]{1,9})(\.([0-9]))?[0-9]*$ ]] || return 0
     whole=$((10#${BASH_REMATCH[1]})); tenth=${BASH_REMATCH[3]:-0}
     case $unit in
-        k) CL_OUT=$(((whole * 10 + tenth) * 1024 / 10)) ;;
-        M) CL_OUT=$(((whole * 10 + tenth) * 1048576 / 10)) ;;
-        G) CL_OUT=$(((whole * 10 + tenth) * 1073741824 / 10)) ;;
-        "$number") CL_OUT=$whole ;;
+        k | KiB) CL_OUT=$(((whole * 10 + tenth) * 1024 / 10)) ;;
+        M | MiB) CL_OUT=$(((whole * 10 + tenth) * 1048576 / 10)) ;;
+        G | GiB) CL_OUT=$(((whole * 10 + tenth) * 1073741824 / 10)) ;;
+        "$number" | B) CL_OUT=$whole ;;
     esac
 }
 
 cl_dnf_why() {
     # cl_dnf_why TEXT RC - dnf could not do or say something: TEXT is what it printed -> CL_OUT: one plain sentence
-    local text=$1 word
+    local text=$1 word line
+    # (dnf 5 does not find a package then, and says nothing about the sources)
+    if [ "$CL_DNF5" = 1 ] && [[ $text == *'No match for argument: '* ]] && cl_dnf_nosource; then text='no enabled repositories'; fi
     case $text in
         *'no enabled repositories'*)
-            CL_OUT='This computer has no package source, so nothing can be installed or updated. A Red Hat system gets its packages only after it was registered with a Red Hat account: sudo subscription-manager register' ;;
+            CL_OUT='This computer has no package source, so nothing can be installed or updated.'
+            if [ "$CL_ID" = 'rhel' ]; then CL_OUT+=' A Red Hat system gets its packages only after it was registered with a Red Hat account: sudo subscription-manager register'
+            elif [ "$CL_DNF5" = 1 ]; then CL_OUT+=' None of its package sources is switched on. To see them: dnf repolist --all. To switch one on (NAME is the first word of its line there): sudo dnf config-manager enable NAME'
+            else CL_OUT+=' Its package sources are the files in /etc/yum.repos.d, and none of them is switched on. To see them: dnf repolist --all. To switch one on (NAME is the first word of its line there): sudo dnf config-manager --set-enabled NAME, or set enabled=1 in its file'; fi ;;
         *'Unable to find a match: '*)
             word=${text##*'Unable to find a match: '}; word=${word%%$'\n'*}
             CL_OUT="The package sources of this computer do not have: ${word:0:200}." ;;
         # (before the next one: a refusal also ends with "Failed to download metadata")
-        *'403 for'* | *'Status code: 403'*) CL_OUT='The package source refused this computer. On a Red Hat system that often means that its registration has ended: sudo subscription-manager status' ;;
+        *'403 for'* | *'Status code: 403'*)
+            CL_OUT='The package source refused this computer.'
+            if [ "$CL_ID" = 'rhel' ]; then CL_OUT+=' On a Red Hat system that often means that its registration has ended: sudo subscription-manager status'; fi ;;
         *'Failed to download metadata'* | *'Cannot download repomd'* | *'Cannot prepare internal mirrorlist'* | *'Curl error'*)
             CL_OUT='A package source of this computer did not answer. See Network and firewall > Connection test.' ;;
-        *'Waiting for process with pid'*) CL_OUT='Another package job is running right now. Try it again when that one is done.' ;;
+        # (dnf 5: one line for each package, and after the reason that a source gave)
+        *'No match for argument: '*)
+            word=''
+            while IFS= read -r line; do [[ $line != 'No match for argument: '* ]] || word+=" ${line#*: }"; done <<<"$text"
+            word=${word# }
+            CL_OUT="The package sources of this computer do not have: ${word:0:200}." ;;
+        *'Cache-only enabled but no cache'*) CL_OUT='The package tool has no list yet of what the package sources have. See Updates and software: C reads it.' ;;
+        *'Waiting for process with pid'* | *'Waiting for a lock on the system repository'*) CL_OUT='Another package job is running right now. Try it again when that one is done.' ;;
         *) if [ "$2" = 124 ]; then CL_OUT='The package tool (dnf) gave no answer in time.'; else CL_OUT='The package tool (dnf) gave an answer that the toolbox cannot read.'; fi ;;
     esac
 }
 
+cl_pkg_own_why() {
+    # cl_pkg_own_why TEXT RC - cl_dnf_why for the package programs of cl_pkg_own -> CL_OUT: one plain sentence, CL_PKG_NOT: the packages that no
+    # source here has, with blanks between them
+    local text=$1 line word
+    CL_PKG_NOT=''
+    case $text in
+        *'No repositories defined.'* | *'There are no enabled repos'* | *'no usable package repositories'*)
+            CL_OUT='This computer has no package source, so nothing can be installed or updated.'; return 0 ;;
+        *'is locked by the application with pid'* | *'holding the yum lock'* | *'nable to lock database'*)
+            CL_OUT='Another package job is running right now. Try it again when that one is done.'
+            [ "$CL_PKG_OWN" != 'pacman' ] || CL_OUT+=' If none is running, the file /var/lib/pacman/db.lck was left behind by one that was cut off.'
+            return 0 ;;
+        # (a package, not the list itself: that one ends with .db)
+        *'failed retrieving file '*'.pkg.tar'*' 404'*)
+            CL_OUT='The list of packages on this computer is older than what its package servers have now. Install the waiting updates first: Updates and software, U.'; return 0 ;;
+        # (zypper then says "not found" about every package, too: these two come first)
+        *'Download (curl) error'* | *'ould not resolve host'* | *'temporary error (try again later)'*)
+            CL_OUT='A package source of this computer did not answer. See Network and firewall > Connection test.'; return 0 ;;
+        *'because of the above error.'* | *'failed to synchronize'* | *'failed retrieving file'* | *'Cannot find a valid baseurl'* | *'Cannot retrieve repository metadata'*)
+            CL_OUT='A package source of this computer could not be read: it does not answer, or its address in the settings is missing or not right any more. Network and firewall > Connection test shows whether the network works.'; return 0 ;;
+    esac
+    while IFS= read -r line; do
+        case $line in
+            "'"*"' not found in package names."*) word=${line#"'"}; word=${word%%"'"*} ;;                 # zypper
+            'No package '*' available.') word=${line#No package }; word=${word% available.} ;;             # yum
+            'error: target not found: '*) word=${line##*: } ;;                                             # pacman
+            '  '*' (no such package):') word=${line%% (*}; word=${word##* } ;;                             # apk
+            "Package '"*"' not found in repository pool."*) word=${line#*"'"}; word=${word%%"'"*} ;;       # xbps-install
+            *) continue ;;
+        esac
+        [[ $word =~ ^[A-Za-z0-9][A-Za-z0-9@._+-]*$ && " $CL_PKG_NOT " != *" $word "* ]] || continue
+        CL_PKG_NOT+="${CL_PKG_NOT:+ }$word"
+    done <<<"$text"
+    # (apk says the same of every package while it has no list)
+    if [ "$CL_PKG_OWN" = 'apk' ] && [ -n "$CL_PKG_NOT" ] && [[ $text == *'No such file or directory'* ]]; then CL_PKG_NOT=''; CL_OUT='This computer does not have every list of packages yet. Updates and software, C, reads them.'; return 0; fi
+    if [ -n "$CL_PKG_NOT" ]; then CL_OUT="The package sources of this computer do not have: ${CL_PKG_NOT:0:200}. (The package can have another name on this system.)"
+    elif [ "$2" = 124 ]; then CL_OUT="The package tool ($CL_PKG_OWN) gave no answer in time."
+    else CL_OUT="The package tool ($CL_PKG_OWN) gave an answer that the toolbox cannot read."; fi
+}
+
+cl_dnf_nosource() {
+    # dnf 5: 0 when none of the package sources of this computer is switched on
+    [[ $(LC_ALL=C timeout 20 dnf -C repolist 2>&1 </dev/null) == *'no repositories are enabled'* ]]
+}
+
+cl_dnf_locked() {
+    # dnf 5: 0 while another dnf works on the packages
+    [[ $(LC_ALL=C timeout 5 lslocks -n -o PATH 2>/dev/null </dev/null) == *'/system-repo.lock'* ]]
+}
+
 cl_dnf_plan() {
     # cl_dnf_plan VERB WORD... - what "dnf VERB WORD..." would do -> CL_DNF_NEW, CL_DNF_UP, CL_DNF_GONE (packages to install, to
-    # update, to remove), CL_DNF_LOAD and CL_DNF_DISK (bytes, '' when dnf does not say). 1: it cannot say, and CL_OUT = why.
+    # update, to remove), CL_DNF_LOAD and CL_DNF_DISK (bytes, '' when dnf does not say), CL_DNF_SAID (all that dnf printed). 1: it cannot say, and CL_OUT = why.
     # It changes nothing: with "--assumeno" dnf answers its own question with no. Its exit code is then 1 for a good plan and for
     # a package that does not exist, so the text counts.
-    local out rc line word n
-    CL_DNF_NEW=0; CL_DNF_UP=0; CL_DNF_GONE=0; CL_DNF_LOAD=''; CL_DNF_DISK=''
-    out=$(LC_ALL=C timeout 90 dnf "$@" --assumeno 2>&1 </dev/null); rc=$?
-    if [[ $out != *$'\nTransaction Summary\n'* ]]; then
-        if [[ $out == *$'\nNothing to do.'* ]]; then CL_OUT=''; return 0; fi
-        cl_dnf_why "$out" "$rc"; return 1
+    # (yum, its older sister, says the same with the same words)
+    local out rc line word n more='[(][+]([0-9]{1,6}) Dependent'
+    CL_DNF_NEW=0; CL_DNF_UP=0; CL_DNF_OLD=0; CL_DNF_GONE=0; CL_DNF_LOAD=''; CL_DNF_DISK=''; CL_DNF_OFF=''; CL_DNF_SAID=''
+    # (a relative of Red Hat that is put together in another way, Fedora CoreOS for one)
+    if [ "$CL_PKG" = 'dnf' ] && ! cl_have dnf; then CL_OUT='The package program dnf is not on this computer, so the toolbox cannot install anything here.'; return 1; fi
+    out=$(LC_ALL=C timeout 90 "${CL_PKG:-$CL_PKG_OWN}" "$@" --assumeno 2>&1 </dev/null); rc=$?
+    CL_DNF_SAID=$out
+    # (yum goes on with the others when a package is not on offer, and says so in a line of its own)
+    if [ "$CL_PKG" != 'dnf' ] && [[ $'\n'$out == *$'\nNo package '*' available.'* ]]; then cl_pkg_own_why "$out" "$rc"; return 1; fi
+    # (dnf 5 puts a colon behind these two words, and " Installing:   2 packages" below them)
+    if [[ $out != *$'\nTransaction Summary'?(:)$'\n'* ]]; then
+        if [[ $out == *$'\nNothing to do.'* ]] || { [ "$CL_PKG" != 'dnf' ] && [[ $out == *$'\nNothing to do'* && $out != *'No package '* ]]; }; then CL_OUT=''; return 0; fi
+        if [ "$CL_PKG" = 'dnf' ]; then cl_dnf_why "$out" "$rc"; else cl_pkg_own_why "$out" "$rc"; fi
+        return 1
     fi
     while IFS= read -r line; do
         read -r word n _ <<<"$line"
         case $line in
             'Install '* | 'Upgrade '* | 'Remove '* | 'Downgrade '*)
                 [[ $n =~ ^[0-9]{1,6}$ ]] || { cl_dnf_why '' 0; return 1; }
+                # (yum: "Install  1 Package (+14 Dependent packages)")
+                [[ ! $line =~ $more ]] || n=$((10#$n + 10#${BASH_REMATCH[1]}))
                 case $word in
                     Install) CL_DNF_NEW=$((10#$n)) ;;
                     Remove) CL_DNF_GONE=$((10#$n)) ;;
                     *) CL_DNF_UP=$((CL_DNF_UP + 10#$n)) ;;
                 esac
                 ;;
+            ' Installing: '* | ' Upgrading: '* | ' Downgrading: '* | ' Removing: '*)
+                # (its line "Replacing" counts the old versions of what is upgraded: no program goes with them)
+                [[ $n =~ ^[0-9]{1,6}$ ]] || { cl_dnf_why '' 0; return 1; }
+                case $word in
+                    Installing:) CL_DNF_NEW=$((10#$n)) ;;
+                    Removing:) CL_DNF_GONE=$((10#$n)) ;;
+                    *) CL_DNF_UP=$((CL_DNF_UP + 10#$n)) ;;
+                esac
+                ;;
+            'Total size of inbound packages is '*' Need to download '*) word=${line##* Need to download }; cl_dnf_bytes "${word%.}"; CL_DNF_LOAD=$CL_OUT ;;
+            'After this operation, '*' extra will be used '*) word=${line#After this operation, }; cl_dnf_bytes "${word%% extra will be used*}"; CL_DNF_DISK=$CL_OUT ;;
             'Total download size: '* | 'Total size: '*) cl_dnf_bytes "${line##*: }"; CL_DNF_LOAD=$CL_OUT ;;
             'Installed size: '*) cl_dnf_bytes "${line##*: }"; CL_DNF_DISK=$CL_OUT ;;
         esac
-    done <<<"${out##*$'\nTransaction Summary\n'}"
+    done <<<"${out##*$'\nTransaction Summary'}"
     CL_OUT=''
+    return 0
+}
+
+cl_zypper_plan() {
+    # cl_zypper_plan install|update WORD... - what zypper would do -> like cl_dnf_plan, and CL_DNF_OFF: the names of what would go, CL_DNF_OLD: how
+    # many packages would get an older version.
+    # With --dry-run it answers its question itself and changes nothing
+    local out rc line part n off=0 known=0 re='^[0-9]+ (new )?packages? to [a-z ]+(, [0-9]+ [a-z ]+)*[.]$'
+    CL_DNF_NEW=0; CL_DNF_UP=0; CL_DNF_OLD=0; CL_DNF_GONE=0; CL_DNF_LOAD=''; CL_DNF_DISK=''; CL_DNF_OFF=''; CL_DNF_SAID=''
+    cl_pkg_own "$1"
+    # (what the updates bring is told by the list that is here, as everything on that page. The servers are asked when somebody says so)
+    [ "$1" != 'update' ] || CL_PKG_CMD=(zypper --non-interactive --no-refresh "${CL_PKG_CMD[@]:2}")
+    shift
+    out=$(LC_ALL=C timeout 110 "${CL_PKG_CMD[@]}" --dry-run "$@" 2>&1 </dev/null); rc=$?
+    # (106: a source that does not answer was left out, and the others have what is asked for)
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 106 ]; then cl_pkg_own_why "$out" "$rc"; return 1; fi
+    while IFS= read -r line; do
+        case $line in
+            'Nothing to do.') known=1 ;;
+            *' going to be REMOVED:') off=1; continue ;;
+            '') off=0 ;;
+            'Package download size:'* | 'Overall download size:'*) part=${line#*:}; part=${part%%. *}; cl_trim "$part"; cl_dnf_bytes "$CL_OUT"; CL_DNF_LOAD=$CL_OUT ;;
+            *'|'*' required by packages that will be installed') part=${line#*|}; cl_trim "${part%%required*}"; cl_dnf_bytes "$CL_OUT"; CL_DNF_DISK=$CL_OUT ;;
+        esac
+        if [ "$off" = 1 ]; then cl_clean "$line"; cl_trim "$CL_OUT"; CL_DNF_OFF+="${CL_DNF_OFF:+ }$CL_OUT"; fi
+        # 5 new packages to install, 1 to remove.          3 packages to upgrade, 2 new.
+        [[ $line =~ $re ]] || continue
+        known=1; line=${line%.}
+        while IFS= read -r part; do
+            [[ $part =~ ^\ ?([0-9]{1,6})\ (.*)$ ]] || continue
+            n=$((10#${BASH_REMATCH[1]}))
+            case ${BASH_REMATCH[2]} in
+                *remove*) CL_DNF_GONE=$n ;;
+                *downgrade*) CL_DNF_OLD=$n ;;
+                *upgrade*) CL_DNF_UP=$n ;;
+                *reinstall* | *change*) ;;
+                *new*) CL_DNF_NEW=$n ;;
+            esac
+        done <<<"${line//,/$'\n'}"
+    done <<<"$out"
+    if [ "$known" = 0 ]; then cl_pkg_own_why '' 0; return 1; fi
+    CL_OUT=''
+    return 0
+}
+
+cl_pacman_plan() {
+    # cl_pacman_plan install|update PACKAGE... - what pacman would fetch, by the list that this computer has -> like cl_dnf_plan
+    local out rc name size rest load=0 wait here newer=$'\n[^ \n]+ [^ \n]+ -> [^ \n]+\n'
+    local -a words=(-S --needed)
+    CL_DNF_NEW=0; CL_DNF_UP=0; CL_DNF_OLD=0; CL_DNF_GONE=0; CL_DNF_LOAD=''; CL_DNF_DISK=''; CL_DNF_OFF=''; CL_DNF_SAID=''; CL_PKG_NOT=''
+    [ "$1" = 'install' ] || words=(-Su)
+    out=$(LC_ALL=C timeout 60 pacman "${words[@]}" --print --print-format '%n %s' "${@:2}" 2>&1 </dev/null); rc=$?
+    wait=$(LC_ALL=C timeout 30 pacman -Qu 2>&1 </dev/null)
+    # (without its lists it says of every package that it is not there)
+    if [ "$rc" -ne 0 ] && [[ $wait == *'database file for '* ]]; then CL_OUT='This computer does not have every list of packages yet. Updates and software, U, reads them and installs what waits.'; return 1; fi
+    if [ "$rc" -ne 0 ]; then cl_pkg_own_why "$out" "$rc"; return 1; fi
+    here=$'\n'$(LC_ALL=C timeout 30 pacman -Qq 2>/dev/null </dev/null)$'\n'
+    while read -r name size rest; do
+        [[ -z $rest && $name =~ ^[A-Za-z0-9@._+-]+$ && $size =~ ^[0-9]{1,12}$ ]] || continue
+        load=$((load + 10#$size))
+        if [[ $here == *$'\n'"$name"$'\n'* ]]; then CL_DNF_UP=$((CL_DNF_UP + 1)); else CL_DNF_NEW=$((CL_DNF_NEW + 1)); fi
+    done <<<"$out"
+    # (see cl_pkg_own: a new program from a new list would stand among older ones. What somebody holds back on purpose does not count)
+    if [ "$1" = 'install' ] && [ $((CL_DNF_NEW + CL_DNF_UP)) -gt 0 ] && [[ $'\n'$wait$'\n' =~ $newer ]]; then CL_OUT='The list of packages on this computer is newer than its programs. Install the waiting updates first: Updates and software, U.'; return 1; fi
+    CL_DNF_LOAD=$load; CL_OUT=''
     return 0
 }
 
 cl_pkg_plan() {
     # cl_pkg_plan PACKAGE... -> CL_OUT one plain line like "12 new packages, 45 MB to download, about 160 MB on the
-    # disk". 1 when the package tool cannot say (on Red Hat systems CL_OUT is then the reason, else it is empty).
+    # disk". 1 when the package tool cannot say. CL_OUT is then the reason, and an installation makes no sense; empty: it may work all the same.
     # On Ubuntu it comes from a simulation ("apt-get -s"), which changes nothing, also when the toolbox runs as root.
     # NEVER "apt-get install --assume-no" here: apt asks nothing and installs at once when the named packages need
     # no others, so that look-ahead would install before the person was asked (seen on the test system).
     local out line name count='' down=0 disk=0 sized=0 text
     local -a names=()
-    if [ "$CL_FAMILY" = 'rhel' ]; then
+    cl_pkg_tool
+    if [ "$CL_PKG" != 'apt' ]; then
         cl_pkg_names "$@"
-        cl_dnf_plan install "${CL_PKGS[@]}" || return 1
+        case $CL_PKG$CL_PKG_OWN in
+            dnf | yum) cl_dnf_plan install "${CL_PKGS[@]}" || return 1 ;;
+            zypper) cl_zypper_plan install "${CL_PKGS[@]}" || return 1 ;;
+            pacman) cl_pacman_plan install "${CL_PKGS[@]}" || return 1 ;;
+            apk | xbps-install) CL_OUT=''; return 1 ;;
+            *) cl_pkg_none "$@"; return 1 ;;
+        esac
         if [ "$CL_DNF_NEW" -eq 1 ]; then text='1 new package'; else text="$CL_DNF_NEW new packages"; fi
         if [ "$CL_DNF_UP" -eq 1 ]; then text+=', 1 newer version'; elif [ "$CL_DNF_UP" -gt 1 ]; then text+=", $CL_DNF_UP newer versions"; fi
+        if [ "$CL_DNF_OLD" -eq 1 ]; then text+=', 1 older version'; elif [ "$CL_DNF_OLD" -gt 1 ]; then text+=", $CL_DNF_OLD older versions"; fi
+        if [ -n "$CL_DNF_OFF" ]; then text+=", in the place of ${CL_DNF_OFF:0:120}"; fi
         if [ -n "$CL_DNF_LOAD" ]; then cl_human "$CL_DNF_LOAD"; text+=", $CL_OUT to download"; fi
         if [ -n "$CL_DNF_DISK" ]; then cl_human "$CL_DNF_DISK"; text+=", about $CL_OUT on the disk"; fi
         CL_OUT=$text
@@ -2618,6 +2939,12 @@ cl_dnf() {
     # minutes when another package job is running (it says 200 then). Use inside cl_show_begin / cl_show_end.
     local limit=1800 rc end=$((SECONDS + 120))
     if [ "${1:-}" = '-t' ]; then limit=$2; shift 2; fi
+    # (dnf 5 has no such exit code: it would stand there for as long as the other one works)
+    while [ "$CL_DNF5" = 1 ] && [ "$CL_DRYRUN" != 1 ] && cl_dnf_locked; do
+        if [ "$SECONDS" -ge "$end" ]; then cl_show_text 'Another package job is still running. Nothing was done.'; CL_RC=200; return 200; fi
+        [ "${rc:-}" = 'told' ] || { cl_show_text 'Another package job is running: waiting for it, two minutes at most...'; rc='told'; }
+        sleep 5
+    done
     while :; do
         cl_show_cmd -t "$limit" env LC_ALL=C dnf -y --setopt=exit_on_lock=True "$@"
         rc=$?
@@ -2633,10 +2960,12 @@ cl_restart_waits() {
     # Ubuntu and Debian: the file that their packages write (a system without the program that writes it looks like "no": the callers know).
     # Red Hat writes none. There it is the rule of "dnf needs-restarting -r", one of these packages was installed after the start of the
     # computer, read from rpm alone: that is quick, and works without a registration.
-    local boot line when name list=''
+    local boot line when name list='' kern=0
     CL_OUT=''
     if [ "$CL_FAMILY" != 'rhel' ]; then
-        [ -e /var/run/reboot-required ] || return 1
+        # (openSUSE writes a file of its own. On a system that is not known at all, no file says nothing)
+        [ ! -e /run/reboot-needed ] || return 0
+        if [ ! -e /var/run/reboot-required ]; then [ "$CL_FAMILY" = 'debian' ] && return 1; return 2; fi
         [ ! -r /var/run/reboot-required.pkgs ] || CL_OUT=$(sort -u /var/run/reboot-required.pkgs 2>/dev/null | tr '\n' ' ')
         CL_OUT=${CL_OUT% }
         return 0
@@ -2645,10 +2974,12 @@ cl_restart_waits() {
     [[ $boot =~ ^[0-9]+$ ]] || return 2
     # (btime is too late by the whole time a VM was paused: see cl_started)
     if cl_started && [ "$CL_OUT" -lt "$boot" ]; then boot=$CL_OUT; fi
-    # (rpm ends with 1 when one of the names is not installed, and still lists the others)
-    cl_read -t 10 rpm -q --qf '%{INSTALLTIME} %{NAME}\n' kernel-core kernel-rt-core kernel-64k-core glibc linux-firmware systemd dbus-broker dbus-daemon microcode_ctl
+    # (rpm ends with 1 when one of the names is not installed, and still lists the others. Version 7 has the kernel in "kernel"; where kernel-core is
+    # there, too, that one is empty and says nothing. Oracle Linux has a kernel of its own)
+    cl_read -t 10 rpm -q --qf '%{INSTALLTIME} %{NAME}\n' kernel-core kernel-rt-core kernel-64k-core kernel-uek-core kernel-uek glibc linux-firmware systemd dbus-broker dbus-daemon microcode_ctl kernel
     while read -r when name _; do
         [[ $when =~ ^[0-9]+$ && -n $name ]] || continue
+        case $name in kernel) [ "$kern" != 1 ] || continue; kern=2 ;; kernel-*) kern=1 ;; esac
         line=1
         if [ "$when" -gt "$boot" ] && [[ " $list " != *" $name "* ]]; then list+="${list:+ }$name"; fi
     done <<<"$CL_OUT"
@@ -2656,20 +2987,33 @@ cl_restart_waits() {
     # dnf needs-restarting asks for one all the same)
     if [[ " $list " == *' dbus-daemon '* ]] && cl_unit_active dbus-broker.service; then list=" $list "; list=${list/ dbus-daemon / }; list=${list# }; list=${list% }; fi
     CL_OUT=$list
-    [ -n "${line:-}" ] || return 2
+    # (no kernel by any of these names: then "no restart" is more than anybody can say)
+    [ -n "${line:-}" ] && { [ -n "$list" ] || [ "$kern" != 0 ]; } || return 2
     [ -n "$list" ]
+}
+
+cl_pkg_own_run() {
+    # cl_pkg_own_run SECONDS WORD... - runs CL_PKG_CMD with these words behind it. Use inside cl_show_begin / cl_show_end.
+    # (the second setting: zypper then waits up to two minutes when another package job is running)
+    local limit=$1
+    shift
+    cl_show_cmd -t "$limit" env LC_ALL=C ZYPP_LOCK_TIMEOUT=120 "${CL_PKG_CMD[@]}" "$@"
 }
 
 cl_pkg_install() {
     # cl_pkg_install TITLE PACKAGE... - installs packages with their output on the screen. Ask BEFORE calling it.
-    # -> 0 when every package is installed afterwards. On another system family: 1 and CL_OUT says why.
+    # -> 0 when every package is installed afterwards. 1: not, and CL_OUT says why.
     local title=$1 pkg missing=0
     shift
-    cl_need_family debian rhel || return 1
+    cl_pkg_tool
+    if [ -z "$CL_PKG" ] && ! cl_pkg_own install; then cl_pkg_none "$@"; return 1; fi
     cl_show_begin "$title"
-    if [ "$CL_FAMILY" = 'rhel' ]; then
+    if [ "$CL_PKG" = 'dnf' ]; then
         cl_pkg_names "$@"
         cl_dnf install "${CL_PKGS[@]}"
+    elif [ -z "$CL_PKG" ]; then
+        cl_pkg_names "$@"
+        cl_pkg_own_run 1800 "${CL_PKGS[@]}"
     else
         if cl_pkg_lists_old; then cl_apt -t 300 update; fi
         cl_apt install "$@"
@@ -2782,7 +3126,12 @@ cl_put_back() {
     tag=$(head -n 1 "$dir/tag.txt" 2>/dev/null)
     cl_log INFO "putting back: $dir ($(head -n 1 "$dir/what.txt" 2>/dev/null))"
     if [ -n "$tag" ] && declare -F "cl_undo_before_$tag" >/dev/null; then "cl_undo_before_$tag" "$dir"; fi
-    if ! cl_undo_restore_files "$dir"; then rc=1; problem="could not put back $CL_OUT"; fi
+    if ! cl_undo_restore_files "$dir"; then
+        rc=1
+        problem="could not put back $CL_OUT"
+        # (a file that was not there before is put back by deleting it)
+        if grep -qF -- $'\t'"$CL_OUT"$'\t0' "$dir/files.tsv" 2>/dev/null; then problem="could not delete $CL_OUT"; fi
+    fi
     if [ -n "$tag" ] && declare -F "cl_undo_after_$tag" >/dev/null; then
         if ! "cl_undo_after_$tag" "$dir"; then rc=1; problem="${problem:+$problem; }${CL_OUT:-the settings could not be loaded again}"; fi
     fi
@@ -4018,7 +4367,7 @@ cl_fwd_on() {
 
 cl_fwd_load() {
     # Reads the zones that are in use with everything they let in: once for a page, before cl_fwd_read. 1: could not be read
-    local line zone='' dev addr held=' ' inner='^(lo|(docker|podman|cni|virbr|vnet|veth)[0-9a-z]*|br-[0-9a-f]{12})$'
+    local line zone='' dev addr held=' ' inner='^(lo|(docker|podman|cni|virbr|vnet|veth)[0-9a-z-]*|br-[0-9a-f]{12})$'
     CL_FWD_ZONES=(); CL_FWD_TEXT=(); CL_FWD_BY=(); CL_FWD_DEV=(); CL_FWD_INNER=' '
     cl_read -t 8 firewall-cmd --get-active-zones || return 1
     while IFS= read -r line; do
@@ -4053,6 +4402,14 @@ cl_fwd_load() {
         CL_FWD_TEXT[$zone]=$CL_OUT
     done
     return 0
+}
+
+cl_fwd_inner() {
+    # cl_fwd_inner FIRST LAST - do these addresses all lie in one network of the containers or virtual machines on this computer?
+    # (Podman puts that network into the zone trusted; the older one of version 9.0 puts each container there by itself)
+    local net
+    for net in $CL_FWD_INNER; do if cl_ufw_range "$net" && [ "$1" -ge "$CL_UFW_LO" ] && [ "$2" -le "$CL_UFW_HI" ]; then return 0; fi; done
+    return 1
 }
 
 cl_fwd_service() {
@@ -4163,7 +4520,7 @@ cl_fwd_read() {
             lo=$CL_UFW_LO; hi=$CL_UFW_HI
             if [ "$fhi" -lt "$lo" ] || [ "$flo" -gt "$hi" ]; then continue; fi
             if [ "$flo" -ge "$lo" ] && [ "$fhi" -le "$hi" ]; then own=${own:-$zone}
-            elif [[ $CL_FWD_INNER != *" $src "* ]]; then other+="${other:+ }$zone"; fi
+            elif ! cl_fwd_inner "$lo" "$hi"; then other+="${other:+ }$zone"; fi
         done
     done
     if [ -n "${4:-}" ]; then
@@ -4653,8 +5010,8 @@ cl_overview_updates_text() {
 
 cl_overview_updates_begin() {
     # Starts the quick counter of waiting updates that Ubuntu brings along. It only counts; the package tool itself
-    # is never started here. It is the slowest reading, so it runs while the rest is read and gets two seconds;
-    # cl_overview_updates_end collects its answer.
+    # is never started here. It is the slowest reading (up to two and a half seconds on Ubuntu 26.04), so it runs while the rest is
+    # read and gets four seconds; cl_overview_updates_end collects its answer.
     # O_UPD: none (no counter on this computer) | unknown (no usable answer in time) | count (O_UPD_ALL, O_UPD_SEC)
     # Red Hat has no such counter: there dnf is asked, by what is on the disk only. How many are security updates would be a second
     # question, one after the other, so it is not asked here (O_UPD_SEC ''). O_UPD: quiet (no answer in time: the page says nothing) |
@@ -4672,12 +5029,12 @@ cl_overview_updates_begin() {
     [ -f "$tool" ] && [ -x "$tool" ] || return 0
     O_UPD='unknown'
     # the counter writes its answer ("161;110") where errors normally go
-    { exec {O_UPD_FD}< <(LC_ALL=C timeout -k 1 2 "$tool" 2>&1 </dev/null); } 2>/dev/null || O_UPD_FD=''
+    { exec {O_UPD_FD}< <(LC_ALL=C timeout -k 1 4 "$tool" 2>&1 </dev/null); } 2>/dev/null || O_UPD_FD=''
     return 0
 }
 
 cl_overview_updates_end() {
-    # Collects the answer of the counter (waits for it, but never longer than two seconds).
+    # Collects the answer of the counter (everything else is read by now; waits for it, but never longer than two seconds).
     local out='' line now re='^([0-9]{1,9});([0-9]{1,9})$'
     [ -n "$O_UPD_FD" ] || return 0
     IFS= read -r -d '' -t 2 -u "$O_UPD_FD" out
@@ -4987,12 +5344,13 @@ cl_overview_read_time() {
     # "synchronised" only says that something has set the clock (VMware Tools does that too, without a time server):
     # the Time page says "a time server" only when one has answered its time service, and so does this page.
     # O_CLOCK: host (VMware Tools keeps it in step, no time server answers) | unanswered (nothing seen keeps it right)
-    # | heard (chrony of Red Hat: a time server answers, but the time service does not go by it)
-    if [ "$O_NTP" = 'yes' ] && { [ "$O_SYNC" = 'yes' ] || [ "$O_SYNC$CL_FAMILY" = 'norhel' ]; }; then
+    # | heard (chrony: a time server answers, but the time service does not go by it) | warm (it is still comparing them, and the clock is right to about a second)
+    if [ "$O_NTP" = 'yes' ] && { [ "$O_SYNC" = 'yes' ] || { [ "$O_SYNC" = 'no' ] && ! cl_unit_active systemd-timesyncd; }; }; then
         cl_time_read_service
         cl_time_read_sync
         [ "$O_SYNC$Z_SYNC" != 'noyes' ] || O_SYNC='yes'
-        if [ "$Z_HEARD" = 1 ]; then O_CLOCK='heard'
+        if [ "$Z_WARM" = 1 ]; then O_CLOCK='warm'
+        elif [ "$Z_HEARD" = 1 ]; then O_CLOCK='heard'
         elif [ "$O_SYNC" = 'no' ]; then
             if [ "$Z_ANSWERED" = 1 ] && cl_time_in_touch; then O_TOUCH=1; fi
         elif [ "$Z_KNOWN" = 1 ] && [ "$Z_STATUS" = 1 ] && [ "$Z_ANSWERED" != 1 ]; then
@@ -5073,28 +5431,34 @@ cl_overview_read_ssh() {
 
 cl_overview_read_people() {
     # Who is signed in now, and how many accounts are for people (not for the system's own programs).
-    local name tty rest host when text key value uid min=1000 n=0 names='' list='' maker
+    local name tty rest host when text key value uid min=1000 n=0 names='' list='' maker this seat=''
     local re='^(.*[0-9])[[:space:]]+([.?]|old|[0-9]+:[0-9]+)[[:space:]]+([0-9]+)([[:space:]].*)?$'
     O_WHO_READ=0; O_WHO=(); O_PEOPLE=''; O_PEOPLE_NAMES=''
-    if cl_read -t 2 who -u; then
+    if cl_who -u; then
         O_WHO_READ=1
         while read -r name tty rest; do
             [ -n "$name" ] && [ -n "$tty" ] || continue
-            # the sign-in screen of a desktop runs under an account of the system (lightdm, gdm, sddm): that is no
+            # the sign-in screen of a desktop runs under an account of the system (lightdm, gdm, sddm, gdm-greeter): that is no
             # person. root and every account for people count.
             if [ "$name" != 'root' ]; then
                 uid=$(id -u "$name" 2>/dev/null) || uid=''
-                if [[ $uid =~ ^[0-9]+$ ]] && [ "$uid" -lt 1000 ]; then continue; fi
+                if [[ $uid =~ ^[0-9]+$ ]] && { [ "$uid" -lt 1000 ] || { [ "$uid" -ge "$CL_UID_END" ] && [ "$uid" -le 65535 ]; }; }; then continue; fi
             fi
             # newer systems name the service in front of the terminal ("sshd pts/0"): the terminal is the next word
             if [[ $rest == pts/[0-9]*' '* || $rest == tty[0-9]*' '* ]]; then tty=${rest%% *}; rest=${rest#* }; fi
             # behind the time: how long nobody typed there, and the number of the program that wrote the entry. sudo writes one of its own
             # for the terminal it works in: that is the same sign-in a second time
+            this=''
             if [[ $rest =~ $re ]]; then
                 rest="${BASH_REMATCH[1]}${BASH_REMATCH[4]}"; maker=''
                 { IFS= read -r maker <"$O_ROOT/proc/${BASH_REMATCH[3]}/comm"; } 2>/dev/null
                 if [[ $maker == sudo* ]]; then continue; fi
+                # where who asks systemd-logind, a sign-in at the screen of this computer is two lines in a row: one with the seat (seat0), one
+                # with the terminal (tty2). The second one takes the place of the first
+                this="$name $rest ${BASH_REMATCH[3]}"
+                if [ "$this" = "$seat" ]; then unset "O_WHO[${#O_WHO[@]}-1]"; fi
             fi
+            seat=''; if [[ $tty == seat[0-9]* ]]; then seat=$this; fi
             host=''
             if [[ $rest == *'('*')' ]]; then
                 # what stands in the brackets at the end, from the first "(" on: a terminal program leaves a note
@@ -5125,7 +5489,7 @@ cl_overview_read_people() {
     while IFS=: read -r name _ uid _; do
         [ -n "$name" ] && [[ $uid =~ ^[0-9]{1,10}$ ]] || continue
         uid=$((10#$uid))
-        if [ "$uid" -ge "$min" ] && [ "$uid" -lt 65534 ]; then
+        if [ "$uid" -ge "$min" ] && [ "$uid" -lt "$CL_UID_END" ]; then
             n=$((n + 1))
             if [ "$n" -le 6 ]; then names+="${names:+, }$name"; fi
         fi
@@ -5187,11 +5551,11 @@ cl_overview_read_services() {
 
 cl_overview_read_restart() {
     # Does the computer wait for a restart? Ubuntu and Debian leave a note in a file, with the packages that asked. Red Hat leaves none:
-    # there the installed packages are asked.
+    # there the installed packages are asked. What other systems have, cl_restart_waits knows.
     local line n=0 seen=','
     local -a names=()
     O_RESTART=0; O_RESTART_WHY=''; O_RESTART_NO=0
-    if [ "$CL_FAMILY" = 'rhel' ]; then
+    if [ "$CL_FAMILY" != 'debian' ]; then
         cl_restart_waits
         case $? in
             0)
@@ -5244,7 +5608,8 @@ cl_overview_attention() {
     elif [ "$O_GW_READ" = 1 ] && [ "$O_GW_SET" = 0 ]; then
         cl_overview_attn INFO 'No default gateway is set: this computer reaches only the computers in its own network, nothing outside it (no internet).'
     fi
-    if [ "$O_CLOCK" = 'heard' ]; then
+    if [ "$O_CLOCK" = 'warm' ]; then :
+    elif [ "$O_CLOCK" = 'heard' ]; then
         cl_overview_attn WARN 'A time server answers, but the time service of this computer does not go by it (yet). See Time and time zone.'
     elif [ "$O_SYNC" = 'no' ]; then
         if [ "$O_NTP" = 'no' ]; then cl_overview_attn WARN 'The clock is not synchronised: setting the time from a time server is switched off, so the time may be wrong.'
@@ -5261,7 +5626,7 @@ cl_overview_attention() {
         if [ "$O_FAILED" -eq 1 ]; then text="1 service does not run as it should: $O_FAILED_NAMES."
         else text="$O_FAILED services do not run as they should: $O_FAILED_NAMES."; fi
         # the one that fails most often on a lab VM gets its explanation here already
-        if [ "$O_FAILED_NAMES" = 'systemd-networkd-wait-online' ]; then text+=' This one waits at start-up until the network is ready; it fails when an adapter gets no address.'
+        if cl_services_waits "$O_FAILED_NAMES.service"; then text+=' This one waits at start-up until the network is ready; it fails when an adapter gets no address.'
         else text+=' Services and logs > Services says why.'; fi
         cl_overview_attn WARN "$text"
     elif [ -z "$O_FAILED" ] && cl_services_alive; then
@@ -5283,9 +5648,8 @@ cl_overview_attention() {
         cl_overview_attn WARN 'The SSH settings let root (the administrator account of Linux) sign in with a password. Fine in a closed lab; not on a computer the internet can reach. Details: Remote sign-in (SSH).'
     fi
     if [ "$CL_TESTED" != 1 ] && [ "$CL_TRIED" != 1 ]; then
-        text='The pages that only read should work here too. A job that cannot be done here says so and changes nothing.'
-        ! cl_offered_here || text=$CL_OUT
-        cl_overview_attn NOTE "The toolbox is not tested on this system ($CL_PRETTY); it was tested on Ubuntu Server 24.04 and tried on Kali 2026.3 and Red Hat Enterprise Linux 10.3. $text"
+        cl_goes_by
+        cl_overview_attn NOTE "The toolbox was not tried on this system ($CL_PRETTY), but on $CL_TESTED_LIST, $CL_TRIED_LIST. $CL_OUT"
     fi
     return 0
 }
@@ -5460,6 +5824,7 @@ cl_overview_page_rest() {
             # the system goes on calling its clock synchronised for hours after the time service was switched off:
             # then "set from a time server" would be a claim that nothing here has checked
             if [ "$O_NTP" = 'no' ]; then cl_kv 'Synchronised' 'yes, but the time service of this system is off'
+            elif [ "$O_CLOCK" = 'warm' ]; then cl_kv 'Synchronised' 'right to about a second; the time service is comparing its time servers'
             elif [ "$O_CLOCK" = 'heard' ]; then cl_kv 'Synchronised' 'the system says yes, but the time service goes by no time server (yet)'
             elif [ "$O_CLOCK" = 'host' ]; then cl_kv 'Synchronised' 'yes: VMware Tools keeps the clock in step with the computer that runs this VM'
             elif [ "$O_CLOCK" = 'unanswered' ]; then cl_kv 'Synchronised' 'the system says yes, but no time server has answered'
@@ -5467,6 +5832,7 @@ cl_overview_page_rest() {
             ;;
         no)
             if [ "$O_NTP" = 'no' ]; then cl_kv 'Synchronised' 'no: setting the time from a time server is switched off'
+            elif [ "$O_CLOCK" = 'warm' ]; then cl_kv 'Synchronised' 'right to about a second; the time service is comparing its time servers'
             elif [ "$O_CLOCK" = 'heard' ]; then cl_kv 'Synchronised' 'no: a time server answers, but the time service does not go by it (yet)'
             elif [ "$O_TOUCH" = 1 ]; then cl_kv 'Synchronised' 'being set again: something else set the clock a moment ago; a time server answers'
             else cl_kv 'Synchronised' 'no: no time server has been reached (yet)'; fi
@@ -5498,6 +5864,7 @@ cl_overview_page_rest() {
             if [ "$i" -eq 0 ]; then cl_kv 'Signed in now' "${O_WHO[i]}"; else cl_kv '' "${O_WHO[i]}"; fi
         done
         if [ "$n" -gt 6 ]; then cl_kv '' "and $((n - 6)) more"; fi
+    elif [ -n "$O_PEOPLE" ]; then cl_kv 'Signed in now' 'not known'
     fi
     if [ -n "$O_PEOPLE" ]; then
         if [ "$O_PEOPLE" -eq 0 ]; then cl_kv 'Accounts' 'none for people (only root and the accounts of the system itself)'
@@ -5516,13 +5883,16 @@ cl_overview_page_rest() {
             if [ $? -eq 1 ]; then cl_line INFO "$nolist"
             elif [ "$O_UPD_ALL" -gt 0 ]; then cl_line INFO "$text"; else cl_line OK "$text"; fi
             ;;
-        unknown) cl_line '??' 'The waiting updates could not be counted this time (the counter gave no usable answer within two seconds).' ;;
+        unknown) cl_line '??' 'The waiting updates could not be counted this time (the counter gave no usable answer in time).' ;;
         quiet) ;;
         nosource) cl_line INFO 'This computer has no package source yet, so it gets no updates. Updates and software says what to do.' ;;
         nolist) cl_line INFO "$nolist" ;;
         *)
-            if [ "$CL_FAMILY" = 'rhel' ]; then cl_line INFO 'Waiting updates are not counted here: of the Red Hat systems the toolbox counts them only on version 10.'
-            else cl_line INFO 'Waiting updates are not counted here: the quick counter that Ubuntu brings along (apt-check) is not on this computer.'; fi
+            cl_pkg_tool
+            if [ "$CL_PKG" = 'apt' ]; then cl_line INFO 'Waiting updates are not counted here: the quick counter that Ubuntu brings along (apt-check) is not on this computer.'
+            # (with the others that page does not count either)
+            elif [[ $CL_PKG$CL_PKG_OWN == @(dnf|zypper|yum|pacman) ]]; then cl_line INFO 'Waiting updates are not counted here. The page Updates and software counts them.'
+            else cl_line INFO 'Waiting updates are not counted here.'; fi
             ;;
     esac
     if [ "$O_RESTART" = 1 ]; then
@@ -7010,7 +7380,7 @@ WT_FW='unread'                            # ufw | firewalld (judged) | none | ot
 WT_FW_SAY=''
 WT_GW='unread'                            # yes | no | unread: is a gateway set (IPv4)
 WT_OWN_READ=0
-declare -A WT_OWN=() WT_BCAST=() WT_HASADDR=()
+declare -A WT_OWN=() WT_BCAST=() WT_HASADDR=(); WT_FIRST=''
 WT_U_DIR=()
 WT_U_WHAT=()
 WT_U_HERE=()
@@ -7087,19 +7457,21 @@ cl_watch_forget() {
 # ---- reading: what is known without watching ----------------------------------------------
 
 cl_watch_read_own() {
-    # The addresses of this computer -> WT_OWN, WT_BCAST ("to everybody in this network"), WT_HASADDR (adapters with an address)
+    # The addresses of this computer, each with its adapter -> WT_OWN, WT_BCAST ("to everybody in this network"), WT_HASADDR (adapters
+    # with an address), WT_FIRST (the first of them)
     local line i
     local -a w=()
-    WT_OWN=(); WT_BCAST=([255.255.255.255]=1); WT_HASADDR=(); WT_OWN_READ=0
+    WT_OWN=(); WT_BCAST=([255.255.255.255]=1); WT_HASADDR=(); WT_OWN_READ=0; WT_FIRST=''
     cl_read ip -o addr show || return 1
     while IFS= read -r line; do
         read -ra w <<<"${line%%\\*}"
         [ "${#w[@]}" -ge 4 ] || continue
         case ${w[2]} in inet | inet6) ;; *) continue ;; esac
-        WT_OWN[${w[3]%/*}]=1
+        WT_OWN[${w[3]%/*}]=${w[1]%@*}
         WT_HASADDR[${w[1]%@*}]=1
+        [ "${w[1]}" = 'lo' ] || [ -n "$WT_FIRST" ] || WT_FIRST=${w[1]%@*}
         WT_OWN_READ=1
-        for ((i = 4; i < ${#w[@]} - 1; i++)); do [ "${w[i]}" = 'brd' ] && WT_BCAST[${w[i + 1]}]=1; done
+        for ((i = 4; i < ${#w[@]} - 1; i++)); do [ "${w[i]}" = 'brd' ] && WT_BCAST[${w[i + 1]}]=${w[1]%@*}; done
     done <<<"$CL_OUT"
     return 0
 }
@@ -7129,14 +7501,6 @@ cl_watch_read_firewall() {
         case $CL_FW in ufw | firewalld | unread) WT_FW=$CL_FW; return 0 ;; both) WT_FW='other'; return 0 ;; esac
     elif cl_watch_read_ufw; then return 0; fi
     say=$WT_FW_SAY
-    if ! cl_ports_door; then
-        cl_fwd_on
-        case $CL_OUT in
-            on) WT_FW='other'; WT_FW_SAY='the firewall firewalld is on, and this page does not read its rules'; return 0 ;;
-            off) say+=', firewalld is not running' ;;
-            unread) WT_FW='unread'; WT_FW_SAY='the firewall program firewalld gave no answer'; return 0 ;;
-        esac
-    fi
     cl_rules_read
     case $CL_OUT in
         none) WT_FW_SAY="$say, and no other rules that refuse something are loaded" ;;
@@ -7500,9 +7864,15 @@ cl_watch_take() {
     #   1798430766.253998 ens160 In  IP 10.0.0.7.50849 > 10.0.0.5.514: UDP, length 138
     # B stands there for a packet to everybody, M for one to a group, P for one to somebody else. The same packet is seen on every
     # adapter it passes (a network card and its bridge): so it is counted for each adapter, and the one with the most counts.
+    # tcpdump before 4.99 (Red Hat 8) names neither the adapter nor the direction. Then it is the adapter with the address that was asked for.
     local re='^([0-9]{1,12})\.[0-9]+ +([^ ]+) +(In|B|M|P|Out) +(IP6?) +([0-9A-Fa-f.:]+)\.([0-9]{1,5}) > ([0-9A-Fa-f.:]+)\.([0-9]{1,5}): (UDP|tcp)[, ]'
-    local when dev dir src dst key n
-    if ! [[ $1 =~ $re ]]; then
+    local when dev dir src dst key n line=$1
+    if [[ $line =~ ^([0-9]+\.[0-9]+)\ (IP6?\ .*\ \>\ ([0-9A-Fa-f.:]+)\.[0-9]{1,5}:\ .*)$ ]]; then
+        dev=${WT_OWN[${BASH_REMATCH[3]}]:-${WT_BCAST[${BASH_REMATCH[3]}]:-1}}
+        [ "$dev" != 1 ] || dev=$WT_FIRST
+        line="${BASH_REMATCH[1]} $dev In ${BASH_REMATCH[2]}"
+    fi
+    if ! [[ $line =~ $re ]]; then
         case $1 in
             [0-9]*.[0-9]*' '*) WT_ODD=$((WT_ODD + 1)) ;;
             *'listening on '*) WT_BEGUN=1 ;;
@@ -7653,11 +8023,10 @@ cl_watch_warning() {
 cl_watch_install() {
     # tcpdump is missing: installs it after a question. 0 = it is there now
     local size warn
-    if ! cl_need_family debian rhel; then WT_CANNOT=1; cl_note INFO 'tcpdump is missing' "Watching needs the program tcpdump, and it is not installed. $CL_OUT"; return 1; fi
     cl_busy 'Asking how large the download is...'
     if cl_pkg_plan tcpdump; then size=$CL_OUT
-    elif [ "$CL_FAMILY" = 'rhel' ]; then
-        # (no package source, no answer from it: a question about the installation would lead to nothing)
+    elif [ -n "$CL_OUT" ]; then
+        # (no package source, no answer from it, neither apt nor dnf: a question about the installation would lead to nothing)
         WT_CANNOT=1
         cl_note WARN 'This page cannot watch here' "Watching needs the program tcpdump, and it is not installed. $CL_OUT" 'Without tcpdump the page cannot see what arrives. It still shows who listens on the port and what the firewall would do.'
         return 1
@@ -7701,9 +8070,8 @@ cl_watch_let() {
     # F: lets senders that were seen through the firewall, one rule for each
     local i n all=0 key addr proto what list='' names='' rule='' udp=0 rc done_='' bad='' had='' no='' why
     local -a offer=() pick=() nums=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [[ $WT_FW != ufw && $WT_FW != firewalld ]]; then
-        what='ufw'; if cl_ports_door; then what='firewalld'; fi
+        what='ufw'; if cl_ports_door; then what='firewalld'; ! cl_have ufw || what='ufw or firewalld'; fi
         cl_hide "$WT_FW_SAY"
         cl_note INFO 'Nothing to let in' "This key adds rules to the firewall program $what, and only while it is on." "On this computer: $CL_OUT."
         return 0
@@ -7773,7 +8141,6 @@ cl_watch_let() {
 cl_watch_undo() {
     # U: takes the rules away that this page made for this port, the newest first
     local i n=0 bad='' list='' look='sudo ufw status numbered'
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_watch_read_records
     if [ "${#WT_U_DIR[@]}" -eq 0 ]; then cl_note INFO 'Nothing to take away' "This page has made no firewall rule for port $WT_PORT that is still there."; return 0; fi
     for i in "${!WT_U_DIR[@]}"; do
@@ -8016,13 +8383,12 @@ cl_job_watch() {
 # What it changes: one rule of ufw for each opened port, one record for each rule (tag "ports", see 36-firewall.sh). On Red Hat the same
 # through the door for both firewalls (38-firewalld.sh): one entry in the zone of the adapter, now and for the next start.
 # Never: the firewall on or off, rules made by hand, a zone of firewalld that stands for certain senders, Docker, the ports of SSH and
-# VNC (their own pages). On Ubuntu and Debian firewalld is only named: its rules are not judged there and never changed.
+# VNC (their own pages; the one of VNC leaves firewalld alone on Ubuntu and Debian, so there this page opens that port, too).
 #
 # Globals, filled by cl_ports_read:
 #   PT_LIST    1 when the list of programs could be read
 #   PT_FW      the firewall program: on | off | none (not installed) | unread;  PT_NAME = its name for the texts: ufw | firewalld;
 #              PT_WHY = unread: why, in the words of the door ('' on Ubuntu and Debian)
-#   PT_FWD     firewalld on Ubuntu and Debian: on | off | unread
 #   PT_RULES   other rules (cl_rules_read, only asked while ufw and firewalld are not on): none | rules | unread
 #   PT_NET PT_DEV PT_ADDR  the lab networks: network, adapter, address of this computer in it
 # and for the picked port by cl_ports_judge: PT_V (the verdict), PT_KIND, PT_SAY, PT_I (its entry in the list), PT_NO (firewalld: why F
@@ -8031,7 +8397,7 @@ cl_job_watch() {
 
 PT_SYS="${PT_SYS:-/sys/class/net}"      # (the tests point it at a folder of their own)
 PT_MAX=40                               # lines in the table, and ports that the first line judges
-PT_LIST=0; PT_FW='unread'; PT_NAME='ufw'; PT_WHY=''; PT_FWD='off'; PT_RULES='none'
+PT_LIST=0; PT_FW='unread'; PT_NAME='ufw'; PT_WHY=''; PT_RULES='none'
 PT_NET=(); PT_DEV=(); PT_ADDR=()
 PT_LO=(); PT_HI=(); PT_AT=(); PT_CLASS=(); PT_ASK=()          # the lines of the table: first and last port, entry, others | self
 PT_PROTO=''; PT_PORT=0; PT_I=''; PT_V=''; PT_KIND=''; PT_SAY=''; PT_ANY=''; PT_LABEL=''
@@ -8074,8 +8440,8 @@ cl_ports_read_nets() {
 }
 
 cl_ports_door() {
-    # 0 when this page and "Is the data arriving?" judge and change firewalld too: on Red Hat, in the versions that the toolbox knows
-    [ "$CL_FAMILY" = 'rhel' ] && cl_need_family rhel
+    # 0 when this page and "Is the data arriving?" judge and change firewalld too: on Red Hat, and wherever else it is installed
+    [ "$CL_FAMILY" = 'rhel' ] || cl_have firewall-cmd
 }
 
 cl_ports_read_fw() {
@@ -8109,12 +8475,8 @@ cl_ports_read() {
     PT_LIST=0
     cl_ports_list && PT_LIST=1
     cl_ports_read_fw
-    PT_FWD='off'; PT_RULES='none'
-    if ! cl_ports_door; then
-        cl_fwd_on
-        case $CL_OUT in on | unread) PT_FWD=$CL_OUT ;; esac
-    fi
-    if [ "$PT_FW" != 'on' ] && [ "$PT_FWD" != 'on' ]; then cl_rules_read; PT_RULES=$CL_OUT; fi
+    PT_RULES='none'
+    if [ "$PT_FW" != 'on' ]; then cl_rules_read; PT_RULES=$CL_OUT; fi
     cl_ports_read_nets
     return 0
 }
@@ -8168,10 +8530,15 @@ cl_ports_own_page() {
     [ -z "${CL_L_BOX[$1]}" ] || return 1
     case ${CL_L_UNIT[$1]} in ssh.service | sshd.service | ssh@*.service | sshd@*.service) CL_OUT='Remote access > Remote sign-in (SSH)'; return 0 ;; esac
     if [ "${CL_L_PROG[$1]}" = 'sshd' ] && [ -z "${CL_L_BY[$1]}" ]; then CL_OUT='Remote access > Remote sign-in (SSH)'; return 0; fi
-    # (what somebody starts on a VNC desktop runs on in the service of that desktop: then the program has another name. On the systems
-    # made from Red Hat the page for VNC sets nothing up and opens nothing - see cl_vnc_rh -, so there such a port is opened here)
-    if { [ "$CL_FAMILY" != 'rhel' ] || cl_vnc_rh; } && [[ ${CL_L_PROG[$1],,} == *vnc* || ( -z ${CL_L_PROG[$1]} && ${CL_L_UNIT[$1],,} == *vnc* ) ]]; then CL_OUT='Remote access > Remote desktop (VNC)'; return 0; fi
+    # (what somebody starts on a VNC desktop runs on in the service of that desktop: then the program has another name)
+    if [[ ${CL_L_PROG[$1],,} == *vnc* || ( -z ${CL_L_PROG[$1]} && ${CL_L_UNIT[$1],,} == *vnc* ) ]]; then CL_OUT='Remote access > Remote desktop (VNC)'; return 0; fi
     return 1
+}
+
+cl_ports_elsewhere() {
+    # cl_ports_elsewhere I - cl_ports_own_page, and that page also opens and closes the port: the one of VNC does not change firewalld where apt brings the
+    # programs
+    cl_ports_own_page "$1" && { [ "$PT_NAME" != 'firewalld' ] || [[ $CL_OUT != *'(VNC)' ]] || cl_vnc_rh; }
 }
 
 cl_ports_adapter() {
@@ -8285,10 +8652,10 @@ cl_ports_first_line() {
             ;;
         off | none)
             key='them'; [ "$n" != 1 ] || key='it'
-            if [ "$PT_FW" = 'off' ] && [ "$PT_FWD" = 'off' ] && [ "$PT_RULES" = 'none' ]; then text+=' The firewall of this computer is off'
+            if [ "$PT_FW" = 'off' ] && [ "$PT_RULES" = 'none' ]; then text+=' The firewall of this computer is off'
             elif [ "$PT_FW" = 'off' ]; then text+=" The firewall program $PT_NAME is off"
             else text+=" The firewall program $PT_NAME is not installed on this computer"; fi
-            if [ "$PT_FWD" != 'off' ] || [ "$PT_RULES" != 'none' ] || [ "$n" = 0 ]; then text+='.'
+            if [ "$PT_RULES" != 'none' ] || [ "$n" = 0 ]; then text+='.'
             elif [ "$PT_FW" = 'none' ]; then text+=", and no other firewall was found that stops $key."
             elif [ "$n" = 1 ]; then text+=', so it does not stop it.'
             else text+=', so it stops none of them.'; fi
@@ -8308,8 +8675,6 @@ cl_ports_unjudged() {
     # What keeps the toolbox from judging the firewall -> CL_OUT, '' when nothing does
     CL_OUT=''
     if [ "$PT_FW" = 'unread' ]; then CL_OUT="${PT_WHY:-The firewall of this computer (ufw) gave no answer that could be read.}"
-    elif [ "$PT_FWD" = 'on' ]; then CL_OUT='The firewall program firewalld is on. The toolbox does not judge its rules on this page and never changes them here.'
-    elif [ "$PT_FWD" = 'unread' ]; then CL_OUT='The firewall program firewalld is installed, but it gave no answer that could be read.'
     elif [ "$PT_RULES" = 'rules' ]; then CL_OUT="This computer has firewall rules that neither ufw nor firewalld made ($CL_RULES_NOTE). The toolbox cannot judge such rules and never changes them."
     elif [ "$PT_RULES" = 'unread' ]; then CL_OUT='Whether other firewall rules are loaded could not be read.'; fi
 }
@@ -8490,7 +8855,7 @@ cl_ports_judge() {
         PT_V='self'; PT_SAY="$label listens only for this computer itself. Other computers cannot get to it."
         return 0
     fi
-    if cl_ports_own_page "$PT_I"; then how="Its own page opens it: $CL_OUT."; fi
+    if cl_ports_elsewhere "$PT_I"; then how="Its own page opens it: $CL_OUT."; fi
     if cl_ports_published "$PT_I"; then
         cl_listen_who "$PT_I"
         PT_V='box'; PT_SAY="Port $PT_PORT (${PT_PROTO^^}) belongs to $CL_OUT. Such a port goes past the firewall program $PT_NAME: its rules neither close nor open it, and this page does not touch it."
@@ -8510,13 +8875,13 @@ cl_ports_judge() {
             elif ! cl_ports_barred; then PT_NO=''; fi
         done
         # (the rule itself stands below, behind the senders that it refuses)
-        [ -z "$PT_NO" ] || cl_ports_own_page "$PT_I" || how="F does not open it: ${PT_NO%%: rule *}."
+        [ -z "$PT_NO" ] || cl_ports_elsewhere "$PT_I" || how="F does not open it: ${PT_NO%%: rule *}."
         if [ "$PT_ANY" = 0 ]; then
             PT_V='closed'; PT_KIND='FAIL'; PT_SAY="$label is closed by the firewall of this computer. $how"
             return 0
         elif [ "$PT_ANY" = 2 ] && [ "$some" = 0 ]; then
             PT_V='part'; PT_KIND='WARN'
-            if cl_ports_own_page "$PT_I"; then
+            if cl_ports_elsewhere "$PT_I"; then
                 # (neither page counts that as a fault; F of the SSH page can open a port that is open for some addresses only)
                 page=$CL_OUT
                 # (the rules are read the way its page reads them)
@@ -8852,7 +9217,7 @@ cl_ports_open_no() {
         asks) cl_note INFO 'There is nothing to open' "$PT_SAY"; return 0 ;;
         none) cl_note INFO 'There is nothing to open yet' "$PT_SAY" 'Start the program first, then come back to this page.'; return 0 ;;
     esac
-    if cl_ports_own_page "$PT_I"; then cl_note INFO 'This port has a page of its own' "$name is opened and closed on the page: $CL_OUT"; return 0; fi
+    if cl_ports_elsewhere "$PT_I"; then cl_note INFO 'This port has a page of its own' "$name is opened and closed on the page: $CL_OUT"; return 0; fi
     case $PT_V in
         self) cl_note INFO 'The firewall is not the reason' "$PT_SAY" "The program's own settings decide this, so there is nothing to open in the firewall. The page shows how SSH brings a TCP port to another computer."; return 0 ;;
         box) cl_note INFO 'The firewall does not count here' "$PT_SAY"; return 0 ;;
@@ -8879,7 +9244,6 @@ cl_ports_open() {
     # F
     local from='' n rc whom name old what back='' why
     local -a items=() froms=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_ports_open_no && return 0
     if [ "${CL_L_V6[PT_I]}" = 0 ]; then
         for n in ${PT_FIT[@]+"${PT_FIT[@]}"}; do
@@ -9024,8 +9388,7 @@ cl_ports_left_fwd() {
 cl_ports_close() {
     # cl_ports_close [PORT PROTO] - C: closes one port that this page opened
     local n=0 port proto from whom dir name text='The rule is gone.'
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
-    if [ $# -gt 0 ] && [ -n "$PT_I" ] && cl_ports_own_page "$PT_I"; then cl_note INFO 'This port has a page of its own' "${PT_LABEL^} is opened and closed on the page: $CL_OUT"; return 0; fi
+    if [ $# -gt 0 ] && [ -n "$PT_I" ] && cl_ports_elsewhere "$PT_I"; then cl_note INFO 'This port has a page of its own' "${PT_LABEL^} is opened and closed on the page: $CL_OUT"; return 0; fi
     cl_ports_records "$@"
     if [ "${#PT_DIRS[@]}" = 0 ]; then
         text=''; [ $# = 0 ] || text=" for port $1"
@@ -9064,7 +9427,6 @@ cl_ports_close() {
 cl_ports_putback() {
     # U: takes out everything this page changed that is still there, newest first
     local i n=0 bad='' warn='' names=''
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_ports_records
     if [ "${#PT_DIRS[@]}" = 0 ]; then cl_note INFO 'Nothing to put back' 'The toolbox has no note of a change by this page that is still to be put back.'; return 0; fi
     for i in "${!PT_DIRS[@]}"; do
@@ -9632,12 +9994,9 @@ cl_names_look() {
     # Reads everything about NM_ASK ('' = the name of this computer itself) and finds the reason. Changes nothing.
     cl_names_read_servers
     cl_names_read_own
-    # the same answer as the page Network finds (cl_net_read): with netplan, and where NetworkManager runs the network without it (Red Hat, Kali), its key A does it
-    NM_HOW='other'; NM_CAN=0
-    if cl_unit_active NetworkManager; then
-        NM_HOW='nm'
-        if cl_have nmcli && ! cl_have netplan && cl_need_family debian rhel; then NM_CAN=1; fi
-    elif cl_have netplan && cl_unit_active systemd-networkd; then NM_HOW='netplan'; NM_CAN=1; fi
+    # the same answer as the page Network finds: can its key A set the DNS servers here?
+    cl_net_who
+    NM_HOW=$N_MANAGER; NM_CAN=$N_CAN
     NM_KIND='name'; NM_FULL=''; NM_MDNS=0
     if [ -z "$NM_ASK" ]; then NM_ASK=$NM_OWN; fi
     if [ -z "$NM_ASK" ]; then NM_GOT='unknown'; NM_KIND='own'; NM_WHY='noname'; NM_F=''; return 0; fi
@@ -10006,7 +10365,11 @@ cl_names_words() {
             ;;
         nodns)
             cl_line FAIL "$n $lost: this computer has no DNS server, so it only knows the names in its own hosts file."
-            if [ "$NM_CAN$NM_HOW" = '0nm' ]; then bad='Type "sudo nmtui" and choose "Edit a connection" to set one.'; else bad='Network and firewall > Network > A sets one.'; fi
+            case $NM_CAN$NM_HOW in
+                0nm) bad='Type "sudo nmtui" and choose "Edit a connection" to set one.' ;;
+                0*) bad='The page Network and firewall > Network says where it is set here.' ;;
+                *) bad='Network and firewall > Network > A sets one.' ;;
+            esac
             cl_line '' "$bad In a Windows domain it is the address of the domain controller."
             ;;
         nodig)
@@ -10212,7 +10575,6 @@ cl_names_fix() {
     # F: the wrong lines of the hosts file off, the name service started again, and the look-up once more as the proof
     local i text='' mode others word question said='' get
     local -a plan=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ "$NM_F" = 'hosts' ]; then
         question='Switch the old line in the hosts file off'
         [ "$NM_RESOLVED" = 0 ] || question+=', and start the name service again'
@@ -10287,7 +10649,6 @@ cl_undo_warn_names() {
 
 cl_names_back() {
     # U: the hosts file as it was before F
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_confirm 'Bring the hosts file back as it was before the change?' "$(head -n 1 "$NM_UNDO/what.txt" 2>/dev/null)" 'The old line counts again after this, before every DNS server. What somebody changed in the hosts file since then is lost.' || return 0
     if cl_put_back "$NM_UNDO"; then
         if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; else cl_note OK 'Put back' "The file $NM_HOSTS is as it was before the change."; fi
@@ -10316,14 +10677,12 @@ cl_names_ask_public() {
 
 cl_names_tool() {
     # D: installs dig
-    local size='How much that is could not be read.' pkg tool='apt'
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
-    [ "$CL_FAMILY" != 'rhel' ] || tool='dnf'
-    cl_pkg_names "$NM_PKG"; pkg=${CL_PKGS[0]}
+    local size='How much that is could not be read.' pkg away
+    cl_pkg_away "$NM_PKG"; away=$CL_OUT; pkg=${CL_PKGS[0]}
     cl_busy 'Looking how much has to be installed...'
     if cl_pkg_plan "$NM_PKG"; then size="That is: $CL_OUT."
-    elif [ "$CL_FAMILY" = 'rhel' ]; then cl_note INFO 'dig cannot be installed now' "$CL_OUT" "The package is called $pkg. Nothing was changed."; return 0; fi
-    cl_confirm "Install the package $pkg?" "It brings the program dig, which asks one certain DNS server for a name. $size It comes from the package servers of this system, so this computer needs a way to them." "It stays installed. To take it away again: sudo $tool remove $pkg" || return 0
+    elif [ -n "$CL_OUT" ]; then cl_note INFO 'dig cannot be installed now' "$CL_OUT" "The package is called $pkg. Nothing was changed."; return 0; fi
+    cl_confirm "Install the package $pkg?" "It brings the program dig, which asks one certain DNS server for a name. $size It comes from the package servers of this system, so this computer needs a way to them." "It stays installed. To take it away again: $away" || return 0
     if ! cl_pkg_install 'Installing dig' "$NM_PKG"; then cl_note FAIL 'Not installed' "$CL_OUT"; return 0; fi
     if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
     cl_busy "Looking $NM_ASK up again..."
@@ -10427,6 +10786,7 @@ S_FW_ZONES=''
 S_FW_UNREAD=0
 S_HOLDS=()
 S_INCLUDE=0
+S_MAIN='/etc/ssh/sshd_config'
 S_INSSH=0
 S_PEER=''
 S_SESS_PORT=''
@@ -10655,7 +11015,7 @@ cl_ssh_can_set() {
     # file names are compared byte by byte, as the service sorts them
     local LC_ALL=C
     CL_OUT=''
-    [ "$S_INCLUDE" = 1 ] && [ "$S_CONF_OK" = 1 ] || { CL_OUT='the toolbox has no safe place for a line of its own here'; return 1; }
+    [ "$S_INCLUDE" = 1 ] && [ "$S_CONF_OK" = 1 ] || { CL_OUT="the toolbox has no safe place for a line of its own here (${S_MAIN} reads no extra files, or it has a mistake)"; return 1; }
     for i in "${!S_L_KEY[@]}"; do
         if [ "$inc" -lt 0 ] && [ "${S_L_KEY[i]}" = 'include' ] && [ -z "${S_L_MATCH[i]}" ] && [[ ${S_L_VAL[i]} == *sshd_config.d/\*.conf* ]]; then inc=$i; fi
         [ "${S_L_KEY[i]}" = "$key" ] && [ -z "${S_L_MATCH[i]}" ] || continue
@@ -10757,7 +11117,10 @@ cl_ssh_no_port() {
 cl_ssh_port_way() {
     # -> CL_OUT: the command that lets SSH use the port S_SHUT
     CL_OUT="sudo semanage port -a -t ssh_port_t -p tcp $S_SHUT"
-    cl_have semanage || CL_OUT="sudo dnf install $CL_SELINUX_PKG; $CL_OUT"
+    if ! cl_have semanage; then
+        cl_pkg_hand "$CL_SELINUX_PKG"
+        CL_OUT="${CL_OUT:+$CL_OUT; }sudo semanage port -a -t ssh_port_t -p tcp $S_SHUT"
+    fi
 }
 
 # ---- reading: the service ---------------------------------------------------------------------
@@ -10886,7 +11249,7 @@ cl_ssh_read_hostkeys() {
     if [ "$S_HK_GOOD" -eq 0 ]; then
         if [ "${#S_HK_BAD[@]}" -gt 0 ]; then
             cl_ssh_fail c "This computer has no usable SSH keys of its own (host keys), so the service cannot start. These key files are there but cannot be used (damaged, or open to other people): ${S_HK_BAD[*]}." hostkeys
-        elif [ "$CL_FAMILY" = 'rhel' ]; then
+        elif [ "$CL_FAMILY" != 'debian' ]; then
             cl_ssh_fail c 'This computer has no SSH keys of its own (host keys). The system makes them when the service starts.' hostkeys
         else
             cl_ssh_fail c 'This computer has no SSH keys of its own (host keys), so the service cannot start.' hostkeys
@@ -10904,7 +11267,7 @@ cl_ssh_read_unit() {
     local out accept port hit unit='ssh.service'
     S_SOCK_PORTS=''
     if [ -z "$S_UNIT" ]; then
-        [ "$CL_FAMILY" != 'rhel' ] || unit='sshd.service'
+        [ "$CL_FAMILY" = 'debian' ] || unit='sshd.service'
         cl_ssh_fail c "The SSH program is there, but the system has no service for it (no $unit), so nothing starts it. The toolbox cannot repair that: install the package openssh-server again."
         return 0
     fi
@@ -11108,8 +11471,8 @@ cl_ssh_probe() {
 cl_ssh_read_answer() {
     # The row "does it answer": the probe, in plain words.
     local port=${S_PORTS[0]:-22} where why='Possible causes: too many unfinished connections at the same time, or a rule in /etc/hosts.deny.'
-    # (the service of Red Hat is built without the library that reads that file)
-    [ "$CL_FAMILY" != 'rhel' ] || why='Possible cause: too many unfinished connections at the same time.'
+    # (the service of other systems than Debian's is built without the library that reads that file)
+    [ "$CL_FAMILY" = 'debian' ] || why='Possible cause: too many unfinished connections at the same time.'
     S_ADDR='127.0.0.1'
     case $S_SCOPE in
         any | none) [ "${#S_ADDRS4[@]}" -gt 0 ] && S_ADDR=${S_ADDRS4[0]#* } ;;
@@ -11236,7 +11599,7 @@ cl_ssh_read_firewall() {
     out='ufw is not installed'
     [ "$ufw" = 'off' ] && out='ufw is switched off'
     [ "$fwd" = 'off' ] && out+=', firewalld is not running'
-    if [ "$CL_FAMILY" = 'rhel' ] && [ "$ufw" = 'absent' ]; then
+    if [ "$CL_FAMILY" != 'debian' ] && [ "$ufw" = 'absent' ]; then
         # ufw is no part of these systems: only their own firewall is named
         out='firewalld is not running'
         [ "$fwd" != 'none' ] || out='firewalld is not installed'
@@ -11782,7 +12145,10 @@ cl_ssh_read() {
     S_VERSION=${S_VERSION%%,*}
     case $S_VERSION in OpenSSH*) ;; *) S_VERSION='' ;; esac
     cl_ssh_row c OK "The SSH service is installed${S_VERSION:+ ($S_VERSION)}."
-    cl_ssh_scan /etc/ssh/sshd_config 0 ''
+    S_MAIN='/etc/ssh/sshd_config'
+    # (openSUSE brings its file in /usr/etc, and one in /etc takes its place)
+    if [ ! -e "$S_ROOT$S_MAIN" ] && [ -e "$S_ROOT/usr$S_MAIN" ]; then S_MAIN="/usr$S_MAIN"; fi
+    cl_ssh_scan "$S_MAIN" 0 ''
     for unit in "${!S_L_KEY[@]}"; do
         if [ "${S_L_KEY[unit]}" = 'include' ] && [ -z "${S_L_MATCH[unit]}" ] && [[ ${S_L_VAL[unit]} == *sshd_config.d/\*.conf* ]]; then S_INCLUDE=1; fi
     done
@@ -11919,7 +12285,7 @@ cl_ssh_tries() {
         return 0
     fi
     # Red Hat keeps this log only until the next restart: who came before that is not in it
-    if [ "$CL_FAMILY" = 'rhel' ]; then
+    if [ "$CL_FAMILY" != 'debian' ]; then
         cl_events_times
         printf -v now '%(%s)T' -1; printf -v since '%(%Y-%m-%dT%H:%M:%S)T' "$((now - 86400))"
         if [[ $EV_BEGIN > $since ]]; then
@@ -12642,11 +13008,11 @@ cl_ssh_force() {
     # written down and the next one still runs. At the end the test connection again and a summary.
     local port fix n=0 text size name=$CL_PERSON every=0 dropin=0 restart=1 confbad=0 shut='' i kind lab='' was lead
     local -a plan=() steps=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_busy 'Reading everything again...'
     S_PROBE_AT=-1000
     cl_ssh_read
     port=${S_PORTS[0]:-22}
+    if cl_ssh_has_fix install && ! cl_pkg_can openssh-server; then cl_note INFO 'SSH is not installed' "$CL_OUT" 'After that F does the rest. Nothing was changed.'; return 0; fi
     if [ "${#S_FIXES[@]}" -eq 0 ] && [ "${#S_PROBLEMS[@]}" -gt 0 ]; then
         cl_note INFO 'Nothing the toolbox can repair by itself' "$(printf -- '- %s\n' "${S_PROBLEMS[@]}")" 'These need a person: each line says what to do.'
         return 0
@@ -12688,7 +13054,7 @@ cl_ssh_force() {
             install)
                 size='the size could not be read: the list of packages is missing here or the package servers cannot be reached'
                 if cl_pkg_plan openssh-server; then size=$CL_OUT
-                elif [ "$CL_FAMILY" = 'rhel' ] && [ -n "$CL_OUT" ]; then size=${CL_OUT%.}; fi
+                elif [ -n "$CL_OUT" ]; then size=${CL_OUT%.}; fi
                 text="Install the SSH service: the package openssh-server from the package servers of this system ($size). This needs a way to the package servers. An installed program is not taken away by \"Put it back\"."
                 ;;
             hostkeys) text="Make this computer's own SSH keys in /etc/ssh (only the missing kinds) and close key files that are open to other people. New keys stay; this is not put back." ;;
@@ -12904,12 +13270,14 @@ cl_ssh_password() {
     # from inside an SSH session can lock the person out, so that runs under the guard: without a yes in time the
     # old setting comes back by itself.
     local now=${S_CFG[passwordauthentication]:-} want text dir guard='' rc
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ -z "$S_SSHD" ]; then cl_note INFO 'SSH is not installed' 'Install it first: F on the page.'; return 0; fi
     if [ "$S_CONF_OK" != 1 ]; then cl_note FAIL 'The settings have a mistake' 'The toolbox does not change SSH settings while they have a mistake. The page names the mistake.'; return 0; fi
     if [ "$S_CFG_READ" != 1 ]; then cl_note INFO 'Not changed' 'The toolbox could not read the settings of the SSH service just now (see the page), so it does not change them.'; return 0; fi
+    want='yes'
+    [ "$now" = 'yes' ] && want='no'
     if [ "$S_INCLUDE" != 1 ]; then
-        cl_note INFO 'Not changed' 'The main SSH settings file (/etc/ssh/sshd_config) on this computer does not read extra files from /etc/ssh/sshd_config.d, so the toolbox has no safe place for its own setting. Nothing was changed.'
+        cl_note INFO 'Not changed' "The main SSH settings file ($S_MAIN) on this computer does not read extra files from /etc/ssh/sshd_config.d, so the toolbox has no safe place for its own setting. Nothing was changed." \
+            "By hand: write the line PasswordAuthentication $want at the top of that file (the first line counts), and take the new setting over with: sudo systemctl restart ${S_UNIT%.service}"
         return 0
     fi
     if cl_ssh_no_port "$S_SSHD"; then
@@ -12918,8 +13286,6 @@ cl_ssh_password() {
         cl_note INFO 'Not changed' "To read a new setting the service has to open its port again: $text. Nothing was changed." "Allow the port first, then press P again: $CL_OUT"
         return 0
     fi
-    want='yes'
-    [ "$now" = 'yes' ] && want='no'
     if ! cl_ssh_can_set passwordauthentication "$want"; then
         cl_note INFO 'Not changed' "The toolbox cannot switch sign-in with a password here: $CL_OUT." 'Nothing was changed. Change that line yourself, then press R.'
         return 0
@@ -13019,7 +13385,6 @@ $CL_OUT" "$guard"; then
 cl_ssh_restart() {
     # R: restart the service. The settings are checked before, and afterwards the toolbox looks whether it answers.
     local insess='' rc
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ -z "$S_UNIT" ]; then cl_note INFO 'SSH is not installed' 'Install it first: F on the page.'; return 0; fi
     cl_ssh_conf_test
     rc=$?
@@ -13049,7 +13414,6 @@ cl_ssh_putback() {
     # U: puts back everything this page changed, newest first.
     local i n=0 bad='' list='' warn
     local -a dirs=() texts=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_undo_list
     for i in "${!CL_U_DIR[@]}"; do
         cl_ssh_word_in "${CL_U_TAG[i]}" "$S_TAGS" || continue
@@ -13276,8 +13640,9 @@ cl_job_ssh() {
 # put back what this page changed.
 #
 # Three ways of starting ("kinds"): tiger = TigerVNC as Debian, Ubuntu and Kali have it (the program tigervncserver), tight = TightVNC
-# (tightvncserver), unit = TigerVNC from the TigerVNC project on Red Hat Enterprise Linux 10, run by its own service vncserver@:N.service.
-# What Red Hat has in other places was measured on a real RHEL 10.3: docs/facts-rhel/vnc-trial.txt.
+# (tightvncserver), unit = TigerVNC run by its own service. That is the way on Red Hat Enterprise Linux 10 (TigerVNC from the TigerVNC project,
+# vncserver@:N.service) and on Ubuntu with the desktop GNOME at the screen ("beside GNOME", tigervncserver@:N.service: cl_vnc_side).
+# What Red Hat has in other places was measured on a real RHEL 10.3.
 #
 # Never done here: a VNC server without a password, a server for root, switching the
 # firewall off, TightVNC's extra X11 port left open for other computers when the toolbox
@@ -13299,15 +13664,43 @@ V_MARK='# Written by the CyberLAB toolbox (Remote desktop (VNC)).'
 
 # the first line of TigerVNC's list of displays (/etc/tigervnc/vncserver.users), when there is no such file and the toolbox makes it
 V_LIST_HEAD='# TigerVNC User assignment: <display>=<username>'
+V_SHARING='the screen sharing of the GNOME desktop'
+# Red Hat with GNOME at the screen: the line above what the toolbox writes into the settings file there, so that exactly these lines can be taken out again
+V_SEAT_MARK="$V_MARK GNOME is at the screen of this computer. To take these lines away: U on that page."
 
-# Red Hat with GNOME: the lines of the toolbox in TigerVNC's own sign-in file /etc/pam.d/tigervnc, and the two files they name (cl_vnc_gate_read)
+# Ubuntu beside GNOME: the start file of the VNC desktop in the folder .vnc of the person, the line above what the toolbox writes into the settings
+# file, and the small file that lets TigerVNC's service start again by itself (cl_vnc_side_files)
+V_DESK_FILE='cyberlab-desktop'
+V_ROWS_MARK="$V_MARK VNC shows the small desktop (Xfce) with these lines. To take them away: U on that page."
+V_AGAIN="$V_MARK To take it away: U on that page.
+[Unit]
+StartLimitIntervalSec=120
+StartLimitBurst=6
+[Service]
+Restart=always
+RestartSec=3"
+
+# what a page may say about GNOME in a VNC server: it was tried on one version only (cl_vnc_side takes another sentence where GNOME has no X11 session any more)
+V_TRIED='GNOME did not come up in VNC when that was tried (Ubuntu 24.04)'
+
+# a line of a settings file that is written in the language Perl: $NAME = VALUE; and what stands behind it
+V_PERL='^[[:space:]]*\$([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=[[:space:]]*("([^"\\]|\\.)*"|'\''([^'\''\\]|\\.)*'\''|[^;#]*)[[:space:]]*(;(.*)|#.*)?$'
+# ... the line behind which nothing of such a file counts any more, and the one that the toolbox writes in front of its own lines when the last statement of the person may
+# have no ";" at its end (that is right as long as nothing stands behind it)
+V_PERL_END='^(__END__|__DATA__)[[:space:]]*$|^return([^A-Za-z0-9_]|$)'
+V_PERL_STOP='; # (this ends the line above, for the lines of the toolbox below)'
+V_BOOT_REMARK='# Your VNC server listens for other computers (not only for this one) and asks for the VNC password.'    # (in the lines of cl_vnc_boot_on)
+
+# A computer with GNOME: the lines of the toolbox in TigerVNC's own sign-in file /etc/pam.d/tigervnc, and the two files they name (cl_vnc_gate_read)
 V_GATE_MARK='# CyberLAB toolbox, Remote desktop (VNC): with cyberlab-login.conf and cyberlab-desktop.conf GNOME lets the same person in at the screen'
 V_GATE_1='session    optional     pam_env.so conffile=/etc/tigervnc/cyberlab-login.conf readenv=0'
 V_GATE_2='session    optional     pam_env.so conffile=/etc/tigervnc/cyberlab-desktop.conf readenv=0'
+# the line that they go around, as a pattern (on Ubuntu it is in the file common-session)
+V_SYSTEMD='^-?session[[:space:]]+(\[[^]]*\]|[a-z]+)[[:space:]]+([^[:space:]]*/)?pam_systemd\.so([[:space:]]|$)'
 
-# Red Hat 10 has no VNC server and no small desktop of its own. The server comes from the TigerVNC project: these four files and no others,
-# each one compared with the sum (sha256) of the file that was tried on a real Red Hat 10.3 (package, place, sum). The desktop comes from
-# EPEL, the extra packages of the Fedora project for Red Hat; the rest from Red Hat itself.
+# Version 10 of Red Hat and Rocky Linux has no VNC server and no small desktop of its own. The server comes from the TigerVNC project: these four files
+# and no others, each one compared with the sum (sha256) of the file that was tried on a real Red Hat 10.3 (package, place, sum). Version 9 has the server
+# itself (the package V_RH_SERVER). The desktop comes from EPEL, the extra packages of the Fedora project; the rest from the system itself.
 V_RH_FROM='https://downloads.sourceforge.net/project/tigervnc/stable/1.16.2/el10/RPMS'
 V_RH_FILES=(
     'tigervnc-license noarch/tigervnc-license-1.16.2-1.el10.noarch.rpm 918dd5e6928797a51d28ff958c6b34f2d60e80dcb7e50b279e6d94a93be575a6'
@@ -13315,9 +13708,13 @@ V_RH_FILES=(
     'tigervnc-server-minimal x86_64/tigervnc-server-minimal-1.16.2-1.el10.x86_64.rpm b512ff471f552b60885c98a7356da53b7e0a501912f21b28607cf17624cb60e5'
     'tigervnc-server x86_64/tigervnc-server-1.16.2-1.el10.x86_64.rpm 1ba3cb3aab1c24695c3310a6db7720a402c79f060f4f0008f9453adfe1211b16'
 )
-V_RH_EPEL='https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm'
-V_RH_OWN='xterm firefox nautilus libglvnd-gles'
+V_RH_SERVER='tigervnc-server'
+V_RH_EPEL='https://dl.fedoraproject.org/pub/epel/epel-release-latest-VERSION.noarch.rpm'
+V_RH_OWN='xterm firefox nautilus libglvnd-gles'                # (the last one only where dnf brings the programs)
+# how big all of that is, measured on systems without a desktop. (Rocky Linux as its small installation leaves it: more has to come along)
 V_RH_SIZE='up to 180 packages, about 225 MB to download, about 730 MB on the disk (measured on a Red Hat 10.3 without a desktop; Firefox is more than half of the download)'
+V_RH_SIZE_ROCKY='up to 300 packages, about 280 MB to download, about 930 MB on the disk (measured on a small Rocky Linux 10.3 without a desktop; Firefox is nearly half of the download)'
+V_RH_SIZE_9='up to 255 packages, about 255 MB to download, about 840 MB on the disk (measured on a small Rocky Linux 9.9 without a desktop; Firefox is half of the download)'
 V_LIST_BACK='In the list of TigerVNC (/etc/tigervnc/vncserver.users) only the line that the toolbox wrote is taken out; every other line stays.'
 
 V_ARCH=''
@@ -13340,20 +13737,50 @@ V_CF_SIZE=$V_GEOMETRY
 V_CF_PORT=''
 V_CF_ADD=''
 V_CF_PW=''
+V_CF_OLD=0                                         # 1: beside GNOME: the settings do not name the start file of the toolbox yet
 declare -A V_K=()
 V_K_NAME=''
 V_K_VALUE=''
+V_K_UNDEF=0                                        # 1: the line takes back what was said before it (undef, only in the language Perl)
+V_K_MORE=''                                        # what stands behind the setting on the same line (only there)
+V_K_TEXT=0                                         # 1: the settings file of the person (V_CONF) has lines NAME=VALUE although this is no Red Hat
+V_CF_FREE=''                                       # beside GNOME: the file with a line that names another start file and counts more than the one of the toolbox
+V_CF_LEFT=0                                        # 1: a line is missing without which the next start would not be the one that this page promises
+V_CF_SESSION=''                                    # Red Hat: the desktop that the next start shows, by its name in /usr/share/xsessions
+V_N_DESK=0
+V_N_AGAIN=0
+V_N_ALL=1                                          # 0: S writes only what is missing, and leaves a file alone that somebody has changed
+V_NOTED=''
 V_PWFILE=''
 V_DESK=''
 V_DESK_XFCE=0
 V_DESK_ICE=0
 V_DESK_FIRST=''
 V_GNOME=0
+V_GNOME_X=''                                       # version 9: the X11 session of GNOME, by its name in /usr/share/xsessions
+V_VNC_GNOME=0                                      # ... 1: the VNC server of this person shows GNOME, because somebody set it up like that
+V_GNOME_SAID=0                                     # ... 1: a settings file says so, and not only TigerVNC's list
 V_SM_GNOME=0                                       # 1: Ubuntu, Debian, Kali: the desktop that a VNC server starts there is GNOME
+V_SIDE=0                                           # 1: Ubuntu beside GNOME: the service runs the VNC server and shows the small desktop (cl_vnc_side)
+V_SEAT=0                                           # 1: TigerVNC's service runs the VNC server and the screen has GNOME, so display :1 belongs to the screen: beside GNOME on Ubuntu, and cl_vnc_seat
+V_TAKEN=''                                         # Red Hat with GNOME at the screen: a display that TigerVNC's list gives to the person and that something else has taken
+V_SIDE_OWN=''                                      # why it is not that way although GNOME is there: the file in which the desktop for VNC is chosen
+V_SIDE_IDLE=''                                     # beside GNOME: a file with such a choice that does not count, because the line of the toolbox in the settings does
+V_SIDE_ROOT=0                                      # 1: root itself works here, and for anybody else it would be that way
+V_GDM=''                                           # 1: the screen of this computer has GNOME: its sign-in screen and its desktop
+V_OLD=0                                            # beside GNOME: a server of the person runs that was not started that way (1), and the desktop in it is GNOME (2). Red Hat: it has display :1 (1)
+V_OLD_BOOT=''                                      # the service that starts such a server with the computer, or one on a display of V_SPARE
+V_GIVEN_UP=''                                      # beside GNOME: the service that has started the server several times and has given up
+V_OURS=' '                                         # beside GNOME: the displays for which the toolbox wrote the person into TigerVNC's list (" 1 2 "): cl_vnc_ours
+V_SPARE=()                                         # ... those of them that the server of the person does not use: cl_vnc_side_move
+V_ONE_ON=0                                         # 1: Red Hat: the service of display :1 is on for the same person as well, by a line that the toolbox did not write: cl_vnc_spare
+V_MOVED_ON=0                                       # put back, beside GNOME: 1: one of the displays that come back starts with the computer again (cl_vnc_moved_back)
+V_MOVED_OWN=''                                     # ... Red Hat: the service of a line that the toolbox did not write: it is switched on again
 V_GATE=''
 V_GATE_NEW=''
+V_GATE_OF=''                                       # V_GATE theirs: the person because of whom the sign-in file stays as it is
 V_VNC_X11=0                                        # 1: a VNC session of the person runs that keeps them out of GNOME's sign-in screen
-V_5901_OF=''                                       # Red Hat: the other person whose VNC server has port 5901 (it need not run at the moment)
+V_5901_OF=''                                       # kind "unit": the other person whose VNC server has port 5901 (it need not run at the moment)
 V_GONE=''                                          # trial run of U: the records that it has gone through already
 V_DM=''
 V_GREETER=0
@@ -13362,6 +13789,7 @@ V_SESS_READ=1
 V_HAVE_TIGER=0
 V_HAVE_TIGHT=0
 V_VER_TIGER=''
+V_VER_NEXT=''                                      # Red Hat: the version that dnf would install, as far as it was asked (cl_vnc_rh_need)
 V_VER_TIGHT=''
 V_FROM=''
 V_OTHERS=''
@@ -13423,6 +13851,7 @@ V_B_UNIT=''
 V_I_FILES=()
 V_I_NAMES=()
 V_I_EPEL=0
+V_I_EPEL_OWN=0                                     # 1: the system has the package that adds EPEL itself (Rocky Linux)
 V_I_DESK=0
 V_I_XINIT=0
 V_I_SIZE=''
@@ -13498,18 +13927,37 @@ printf "ok|%s|%s|%s" "$hello" "${types% }" "${sub% }"'
 # ---- small helpers --------------------------------------------------------------------------
 
 cl_vnc_rh() {
-    # 0 on Red Hat Enterprise Linux 10 itself, on a 64-bit Intel or AMD machine: there F, S, P, W and U work with the kind "unit". The systems
-    # made from Red Hat (Rocky, AlmaLinux ...) and other machines (ARM) were not tried: they get cl_vnc_none
+    # 0 where TigerVNC's own service (vncserver@) runs the VNC server: on every system whose programs do not come with apt. There F, S, P, W and U
+    # work with the kind "unit". Debian and the systems made from it have a start command of their own for TigerVNC (tigervncserver)
     local CL_OUT='' CL_RC=0
-    [ "$CL_FAMILY" = 'rhel' ] && [ "$CL_ID" = 'rhel' ] && [[ $CL_VER =~ ^10([.]|$) ]] || return 1
-    if [ -z "$V_ARCH" ]; then cl_read uname -m; V_ARCH=${CL_OUT:-unread}; fi
-    [ "$V_ARCH" = 'x86_64' ]
+    cl_pkg_tool
+    [ "$CL_PKG" != 'apt' ]
 }
 
-cl_vnc_here() {
-    # 0 when the keys that change something can work on this system, else 1 with the sentence in CL_OUT
-    if cl_vnc_rh; then CL_OUT=''; return 0; fi
-    cl_need_family debian
+cl_vnc_nine() {
+    # 0 on version 8 and 9 of Red Hat Enterprise Linux and of the systems made from it: GNOME still has its X11 session there, and shares its screen over VNC
+    [ "$CL_FAMILY$CL_FEDORA" = 'rhel0' ] && [[ $CL_VER =~ ^[89]([.]|$) ]]
+}
+
+cl_vnc_ten() {
+    # 0 on version 10 of them: the package sources of the system have no VNC server and no X server there, so it comes from the TigerVNC project
+    [ "$CL_FAMILY$CL_FEDORA" = 'rhel0' ] && [[ $CL_VER =~ ^10([.]|$) ]]
+}
+
+cl_vnc_by_unit() {
+    # 0 when TigerVNC's own service runs the VNC server of this person (the kind "unit"): on Red Hat, and on Ubuntu beside GNOME
+    [ "$V_SIDE" = 1 ] || cl_vnc_rh
+}
+
+cl_vnc_service() {
+    # cl_vnc_service DISPLAY -> CL_OUT: TigerVNC's own service for that display, under its name on this system
+    if cl_vnc_rh; then CL_OUT="vncserver@:$1.service"; else CL_OUT="tigervncserver@:$1.service"; fi
+}
+
+cl_vnc_unit_runs() {
+    # cl_vnc_unit_runs UNIT - 0 when that service runs, or tries to: beside GNOME it starts again by itself, and between two tries it is "activating"
+    cl_unit_active "$1" && return 0
+    [ "$V_SIDE" = 1 ] && cl_read systemctl show -p ActiveState --value "$1" && [ "$CL_OUT" = 'activating' ]
 }
 
 cl_vnc_fix() {
@@ -13551,7 +13999,7 @@ cl_vnc_inside() {
 
 cl_vnc_person_env() {
     # cl_vnc_person_env NAME -> V_AS, V_UID, V_GROUP, V_HOME, V_SHELL, V_LANG, V_CONFDIR (the folder with the settings of the VNC
-    # server), V_CONF (that file, on Red Hat), V_PWFILE. 1 when the account is not known. The VNC server and its files belong to this account, never to root.
+    # server), V_CONF (that file), V_PWFILE. 1 when the account is not known. The VNC server and its files belong to this account, never to root.
     local entry key value
     V_AS=$1; V_UID=''; V_GROUP=''; V_HOME=''; V_SHELL='/bin/sh'; V_LANG='C.UTF-8'; V_CONFDIR=''; V_CONF=''; V_PWFILE=''
     cl_read getent passwd "$1" || return 1
@@ -13561,10 +14009,12 @@ cl_vnc_person_env() {
     [ -n "$V_SHELL" ] || V_SHELL='/bin/sh'
     [ -d "$V_HOME" ] || { V_HOME=''; return 1; }
     V_CONFDIR="$V_HOME/.vnc"
-    # TigerVNC 1.16 (Red Hat) has a folder of its own for the password and the settings; it takes .vnc for both only when that one is
-    # missing and .vnc is there. So both files always go into the same folder
-    if cl_vnc_rh && { [ -e "$V_HOME/.config/tigervnc" ] || [ ! -e "$V_HOME/.vnc" ]; }; then V_CONFDIR="$V_HOME/.config/tigervnc"; fi
-    V_PWFILE="$V_CONFDIR/passwd"; V_CONF="$V_CONFDIR/config"
+    cl_vnc_conf_file "$V_HOME"; V_CONF=$CL_OUT
+    V_K_TEXT=0
+    if [[ $V_CONF == */config ]] && ! cl_vnc_rh; then V_K_TEXT=1; fi
+    # (the password goes into the folder of the settings. Where .vnc is only another name of that folder it is called .vnc here)
+    if cl_vnc_rh || [ ! "$V_CONFDIR" -ef "${V_CONF%/*}" ]; then V_CONFDIR=${V_CONF%/*}; fi
+    V_PWFILE="$V_CONFDIR/passwd"
     # the language of the desktop: the one this computer is set to
     if [ -r "$V_ROOT/etc/default/locale" ]; then
         while IFS='=' read -r key value; do
@@ -13574,6 +14024,58 @@ cl_vnc_person_env() {
         done <"$V_ROOT/etc/default/locale"
     fi
     return 0
+}
+
+cl_vnc_conf_file() {
+    # cl_vnc_conf_file HOME -> CL_OUT: the settings file that TigerVNC reads in that home folder (it need not be there). One called "config" has lines NAME=VALUE, the
+    # others are programs in the language Perl
+    local dir="$1/.vnc" name
+    if cl_vnc_rh; then
+        # TigerVNC 1.16 has a folder of its own for the password and the settings; it takes .vnc for both only when that one is missing and .vnc is there. (Before 1.14 it knows
+        # .vnc only. That folder has to be there before the start, made by the person: the password goes into it first, see cl_vnc_write_password)
+        if cl_vnc_moves && { [ -e "$1/.config/tigervnc" ] || [ ! -e "$dir" ]; }; then dir="$1/.config/tigervnc"; fi
+        CL_OUT="$dir/config"
+    elif [ -d "$1/.config/tigervnc" ] && { [ "$dir" -ef "$1/.config/tigervnc" ] || cl_vnc_moves; }; then
+        dir="$1/.config/tigervnc"
+        CL_OUT="$dir/config.pl"
+        if [ ! -f "$CL_OUT" ] && [ -f "$dir/config" ]; then CL_OUT="$dir/config"; fi
+    else
+        # (the two older names count as long as there is no file with a newer one)
+        for name in tigervnc.conf vnc.conf config; do CL_OUT="$dir/$name"; [ ! -f "$CL_OUT" ] || return 0; done
+        CL_OUT="$dir/tigervnc.conf"
+    fi
+}
+
+cl_vnc_moves() {
+    # 0 when the TigerVNC of this computer, or the one that F would install, is 1.14 or newer (Ubuntu since 24.10, Debian 13). Those have a folder of their own for the password and the settings,
+    # .config/tigervnc: at the first start they move .vnc there and leave a link behind. Where that folder is there already they do not read .vnc. (TightVNC knows .vnc only)
+    # Red Hat: version 9 began with TigerVNC 1.11, version 10 gets 1.16. A version that is not known counts as a new one
+    local ver=$V_VER_TIGER re='^([0-9]+:)?(1\.(1[4-9]|[2-9][0-9])|[2-9]|[1-9][0-9])([^0-9]|$)'
+    if cl_vnc_rh; then
+        cl_pkg_names tigervnc-server                    # (openSUSE calls it xorg-x11-Xvnc)
+        if [ -z "$ver" ] && cl_read rpm -q --qf '%{VERSION}' "${CL_PKGS[0]}"; then ver=$CL_OUT; fi
+        [ -n "$ver" ] || ver=$V_VER_NEXT
+        [ -z "$ver" ] || [[ $ver =~ $re ]]
+        return
+    fi
+    [ "$V_KIND" != 'tight' ] || return 1
+    if cl_read dpkg-query -W '-f=${Version}' tigervnc-standalone-server && [ -n "$CL_OUT" ]; then [[ $CL_OUT =~ $re ]]; return; fi
+    if cl_read apt-cache policy tigervnc-standalone-server && [[ $CL_OUT =~ Candidate:\ +([0-9][^[:space:]]*) ]]; then [[ ${BASH_REMATCH[1]} =~ $re ]]; return; fi
+    [ "$CL_ID" = 'ubuntu' ] && [[ $CL_VER =~ ^([0-9]{2})\.([0-9]{2})$ ]] && [ "${BASH_REMATCH[1]}${BASH_REMATCH[2]}" -ge 2410 ]
+}
+
+cl_vnc_home_ready() {
+    # Before a start: such a TigerVNC does not start at all when it cannot move .vnc, because the home folder has no folder .config yet. -> 1 and V_WHY
+    if cl_vnc_rh || [ -e "$V_HOME/.config" ] || ! cl_vnc_moves; then return 0; fi
+    cl_as "$V_AS"
+    cl_run ${CL_AS[@]+"${CL_AS[@]}"} mkdir -m 0700 -- "$V_HOME/.config" || { V_WHY="the folder $V_HOME/.config could not be made, and this version of TigerVNC needs it"; return 1; }
+}
+
+cl_vnc_home_text() {
+    # cl_vnc_home_text KIND -> CL_OUT: what cl_vnc_home_ready is going to do, a sentence behind another one ('' when nothing)
+    CL_OUT=''
+    if [ "$1" = 'tight' ] || cl_vnc_rh || [ -e "$V_HOME/.config" ] || ! cl_vnc_moves; then CL_OUT=''; return 0; fi
+    CL_OUT=' The folder .config is made in your home folder: this version of TigerVNC needs it.'
 }
 
 cl_vnc_as() {
@@ -13755,11 +14257,30 @@ cl_vnc_read_person() {
 }
 
 cl_vnc_own_session() {
-    # Ubuntu, Debian, Kali: 0 when a line in one of TigerVNC's settings files names the desktop that its server starts
+    # cl_vnc_own_session [side] - Ubuntu, Debian, Kali: 0 when a line in one of TigerVNC's settings files names the desktop that its server starts -> CL_OUT, that
+    # file. side (beside GNOME): the line of the toolbox does not count, and there a line can name it behind another setting, too
     local file line re='^[[:space:]]*\$(session|vncStartup)[[:space:]]*='
-    for file in "$V_ROOT/etc/tigervnc/vncserver-config-defaults" "$V_HOME/.vnc/tigervnc.conf" "$V_HOME/.config/tigervnc/tigervnc.conf" "$V_ROOT/etc/tigervnc/vncserver-config-mandatory"; do
+    [ -z "${1:-}" ] || re="^([^#]*;)?${re#^}"
+    for file in "$V_ROOT/etc/tigervnc/vncserver-config-defaults" "$V_CONF" "$V_ROOT/etc/tigervnc/vncserver-config-mandatory"; do
         [ -e "$file" ] && cl_read_own "$V_AS" "$file" || continue
-        while IFS= read -r line; do if [[ $line =~ $re ]]; then return 0; fi; done <<<"$CL_OUT"
+        while IFS= read -r line; do
+            if [ "$V_K_TEXT" = 1 ] && [ "$file" = "$V_CONF" ]; then [[ ${line,,} =~ ^[[:space:]]*(session|vncstartup)[[:space:]]*= ]] || continue
+            else [[ $line =~ $re ]] || continue; fi
+            if [ -n "${1:-}" ] && cl_vnc_side_mine "$line"; then continue; fi
+            CL_OUT=$file; return 0
+        done <<<"$CL_OUT"
+    done
+    return 1
+}
+
+cl_vnc_own_start() {
+    # Ubuntu, Debian, Kali: 0 when the person has a start file for the VNC desktop that TigerVNC takes -> CL_OUT, that file. (What the toolbox wrote for TightVNC is none)
+    local name
+    for name in Xtigervnc-session Xvnc-session xstartup; do
+        [ -e "$V_CONFDIR/$name" ] || continue
+        if [ "$name" = 'xstartup' ] && cl_read_own "$V_AS" "$V_CONFDIR/$name" && [[ $CL_OUT == *"$V_MARK"* ]]; then continue; fi
+        CL_OUT="$V_CONFDIR/$name"
+        return 0
     done
     return 1
 }
@@ -13767,11 +14288,17 @@ cl_vnc_own_session() {
 cl_vnc_read_desktop() {
     # Is there a desktop to show, a sign-in screen, somebody signed in at the screen of the VM?
     local file name key value id list who class type remote seat service state n=0 rh=0
-    V_SM_GNOME=0; V_VNC_X11=0; V_DESK=''; V_DESK_XFCE=0; V_DESK_ICE=0; V_DESK_FIRST=''; V_GNOME=0; V_DM=''; V_GREETER=0; V_AT_SCREEN=''; V_SESS_READ=1
+    V_SM_GNOME=0; V_VNC_X11=0; V_DESK=''; V_DESK_XFCE=0; V_DESK_ICE=0; V_DESK_FIRST=''; V_GNOME=0; V_GNOME_X=''; V_VNC_GNOME=0; V_DM=''; V_GREETER=0; V_AT_SCREEN=''; V_SESS_READ=1
     if cl_vnc_rh; then rh=1; fi
     for file in "$V_ROOT/usr/share/xsessions/"*.desktop; do
         [ -r "$file" ] || continue
         case ${file##*/} in lightdm-xsession.desktop) continue ;; esac
+        # (version 9 still has GNOME in this folder. It is not the desktop that the toolbox shows in VNC: see cl_vnc_gnome_own)
+        if [ "$rh" = 1 ] && [[ ${file##*/} == gnome*.desktop ]]; then
+            V_GNOME=1
+            if [ -z "$V_GNOME_X" ]; then V_GNOME_X=${file##*/}; V_GNOME_X=${V_GNOME_X%.desktop}; fi
+            continue
+        fi
         if [ -z "$V_DESK_FIRST" ]; then V_DESK_FIRST=${file##*/}; V_DESK_FIRST=${V_DESK_FIRST%.desktop}; fi
         # the small desktop for Red Hat comes with two of these files
         if [ "$rh" = 1 ] && [[ ${file##*/} == icewm*.desktop ]]; then
@@ -13806,10 +14333,8 @@ cl_vnc_read_desktop() {
     if [ "$rh" = 0 ]; then
         # the desktop that a VNC server starts there, when no settings and no start file of the person name another one
         file=$(readlink -f -- "$V_ROOT/etc/alternatives/x-session-manager" 2>/dev/null) || file=''
-        if [[ $file == */gnome-session ]] && [ ! -e "$V_HOME/.vnc/Xtigervnc-session" ] && ! cl_vnc_own_session; then
-            # (the start file that the toolbox writes for TightVNC starts that one too)
-            if [ ! -e "$V_HOME/.vnc/xstartup" ] || { cl_read_own "$V_AS" "$V_HOME/.vnc/xstartup" && [[ $CL_OUT == *"$V_MARK"* ]]; }; then V_SM_GNOME=1; fi
-        fi
+        # (the start file that the toolbox writes for TightVNC starts that one too)
+        if [[ $file == */gnome-session ]] && ! cl_vnc_own_start && ! cl_vnc_own_session; then V_SM_GNOME=1; fi
     fi
     if cl_unit_active display-manager.service; then
         V_DM='a sign-in screen'
@@ -13842,6 +14367,46 @@ cl_vnc_read_desktop() {
     return 0
 }
 
+cl_vnc_gnome_of() {
+    # cl_vnc_gnome_of NAME - version 9: 0 when the VNC server of NAME shows GNOME because somebody set it up like that. The settings of NAME, or the file that wins over all others, name a
+    # session of GNOME (V_GNOME_SAID 1). Or TigerVNC's list gives NAME a display by a line that the toolbox did not write, and GNOME is what the file for all accounts names
+    # (without any name, and without the small desktop, it is GNOME as well)
+    local n name
+    local -A V_K=()
+    V_GNOME_SAID=0
+    [ -n "$V_GNOME_X" ] && [ -n "$1" ] || return 1
+    cl_vnc_conf_of "$1" own; name=${V_K[session]-}
+    if [ -n "$name" ]; then V_GNOME_SAID=1; [[ $name == gnome* ]]; return; fi
+    cl_vnc_conf_of "$1"; name=${V_K[session]-}
+    if [ -z "$name" ] && [ "$V_DESK_ICE" = 0 ]; then name='gnome'; fi
+    [[ $name == gnome* ]] || return 1
+    for n in ${V_USERS[@]+"${!V_USERS[@]}"}; do
+        [ "${V_USERS[n]}" = "$1" ] || continue
+        if [ "$V_DESK_ICE" = 0 ] || ! cl_vnc_noted '' list "$n $1"; then return 0; fi
+    done
+    return 1
+}
+
+cl_vnc_line_used() {
+    # cl_vnc_line_used DISPLAY NAME - 0 when that line of TigerVNC's list is in use: the account exists, and its VNC server runs, or starts with the computer, or the person has a password or
+    # settings for one. (A line that was left over, or that nobody ever did more with, keeps nobody else from anything)
+    local home unit
+    cl_read getent passwd "$2" || return 1
+    IFS=: read -r _ _ _ _ _ home _ <<<"${CL_OUT%%$'\n'*}"
+    cl_vnc_service "$1"; unit=$CL_OUT
+    if cl_vnc_unit_runs "$unit" || cl_unit_enabled "$unit"; then return 0; fi
+    [ -n "$home" ] || return 1
+    cl_vnc_conf_file "$home"
+    [ -e "$CL_OUT" ] || [ -e "${CL_OUT%/*}/passwd" ]
+}
+
+cl_vnc_gnome_own() {
+    # Version 9: GNOME can run inside a VNC server there, and TigerVNC comes with "session=gnome" for all accounts. The toolbox sets up its small desktop
+    # all the same, so that the screen of the VM and VNC do not get into each other's way. But whoever has GNOME in VNC already keeps it (cl_vnc_gnome_of). -> V_VNC_GNOME, V_DESK
+    cl_vnc_gnome_of "$V_AS" || return 0
+    V_VNC_GNOME=1; V_DESK+="${V_DESK:+, }GNOME"
+}
+
 cl_vnc_gate_text() {
     # cl_vnc_gate_text login | desktop -> CL_OUT: what stands in that file
     if [ "$1" = 'login' ]; then
@@ -13851,25 +14416,119 @@ XDG_SESSION_TYPE OVERRIDE=unspecified"
     else
         CL_OUT="$V_MARK It belongs to the lines of the toolbox in /etc/pam.d/tigervnc.
 # The programs in the VNC session see an X11 desktop, and their windows open there, not on the screen of this computer.
-XDG_SESSION_TYPE OVERRIDE=x11
-GDK_BACKEND OVERRIDE=x11"
+XDG_SESSION_TYPE OVERRIDE=x11"
+        # (on Ubuntu the start file of the VNC desktop says that: cl_vnc_desk_text)
+        if cl_vnc_rh; then CL_OUT+=$'\nGDK_BACKEND OVERRIDE=x11'; fi
     fi
 }
 
 cl_vnc_gdm() {
-    # Red Hat: is GNOME's sign-in screen the one at the screen of this computer, now or after the next start?
+    # Is GNOME's sign-in screen the one at the screen of this computer, now or after the next start?
     case $V_DM in
         gdm*) return 0 ;;
-        '' | 'a sign-in screen') [ -e "$V_ROOT/usr/lib/systemd/system/gdm.service" ] && cl_read systemctl get-default && [ "$CL_OUT" = 'graphical.target' ] && cl_unit_enabled gdm.service ;;
+        '' | 'a sign-in screen') ;;
         *) return 1 ;;
     esac
+    if cl_vnc_rh; then [ -e "$V_ROOT/usr/lib/systemd/system/gdm.service" ] || return 1
+    else cl_read systemctl show -p Id --value display-manager.service && [[ $CL_OUT =~ ^gdm3?\.service$ ]] || return 1; fi
+    cl_read systemctl get-default && [ "$CL_OUT" = 'graphical.target' ] || return 1
+    # (on Ubuntu that name, display-manager.service, is itself what makes it start)
+    ! cl_vnc_rh || cl_unit_enabled gdm.service
+}
+
+cl_vnc_side_row() {
+    # -> CL_OUT: the line of the toolbox in the settings file of the person that names the start file of the VNC desktop beside GNOME
+    cl_vnc_conf_row vncstartup "$V_CONFDIR/$V_DESK_FILE"
+}
+
+cl_vnc_side_mine() {
+    # cl_vnc_side_mine LINE - 0 when LINE is that line. (TigerVNC 1.14 gives the folder of the settings another place: it can name the old one or the new one)
+    local dir
+    for dir in .vnc .config/tigervnc; do
+        cl_vnc_conf_row vncstartup "$V_HOME/$dir/$V_DESK_FILE"
+        [ "$1" != "$CL_OUT" ] || return 0
+    done
+    return 1
+}
+
+cl_vnc_side_own() {
+    # Ubuntu: has somebody chosen what VNC shows to the person? 0 and CL_OUT: the file that says it. (What the toolbox has written is no choice.)
+    cl_vnc_own_start || cl_vnc_own_session side
+}
+
+cl_vnc_side_set() {
+    # 0 when that line stands in the settings file. Then VNC was set up beside GNOME for this person, and the line decides what VNC shows, whatever else has been chosen since then
+    local line
+    [ -e "$V_CONF" ] && cl_read_own "$V_AS" "$V_CONF" || return 1
+    while IFS= read -r line; do if [[ $line == *"/$V_DESK_FILE"* ]] && cl_vnc_side_mine "$line"; then return 0; fi; done <<<"$CL_OUT"
+    return 1
+}
+
+cl_vnc_side_can() {
+    # 0 when the TigerVNC of this Ubuntu has a service of its own. Since 1.11 it has: Ubuntu 22.04 and newer
+    if [ "$V_HAVE_TIGER" = 1 ]; then [ -e "$V_ROOT/usr/lib/systemd/system/tigervncserver@.service" ] || [ -e "$V_ROOT/lib/systemd/system/tigervncserver@.service" ]
+    else [[ $CL_VER =~ ^([0-9]{2})\. ]] && [ "${BASH_REMATCH[1]}" -ge 22 ]; fi
+}
+
+cl_vnc_side_gnome() {
+    # 0 when the desktop GNOME itself is there: its session file says so. (Its sign-in screen gdm3 can stand in front of another desktop, and brings most programs of GNOME along)
+    local file
+    for file in "$V_ROOT/usr/share/"{xsessions,wayland-sessions}/{ubuntu,ubuntu-*,gnome,gnome-*}.desktop; do [ ! -e "$file" ] || return 0; done
+    return 1
+}
+
+cl_vnc_side_wayland() {
+    # 0 when the GNOME at the screen runs on Wayland only (Ubuntu 26.04): then it has no session for X11, and a VNC server shows nothing else
+    local file
+    for file in "$V_ROOT/usr/share/xsessions/"{ubuntu,ubuntu-*,gnome,gnome-*}.desktop; do [ ! -e "$file" ] || return 1; done
+}
+
+cl_vnc_side() {
+    # 0 when VNC is set up "beside GNOME" for this person: an Ubuntu whose screen has GNOME. GNOME did not come up in a VNC server there, so VNC
+    # shows the small desktop (Xfce), and TigerVNC's own service runs it. Everybody else keeps the way there was before.
+    # V_SIDE_OWN: the file that speaks against it, when only that is the reason. V_SIDE_IDLE: a file that would, but does not count. After cl_vnc_read_listen
+    local i theirs=0 tiger=0 re='^/[A-Za-z0-9._/@+-]+$'
+    V_SIDE_OWN=''; V_SIDE_IDLE=''; V_SIDE_ROOT=0; V_GDM=''
+    [ "$CL_ID" = 'ubuntu' ] && [ "$V_KIND" != 'tight' ] && [[ $V_HOME =~ $re ]] && cl_vnc_side_can || return 1
+    if cl_vnc_gdm && cl_vnc_side_gnome; then
+        V_GDM=1
+        if cl_vnc_side_wayland; then V_TRIED='GNOME of this version cannot run in a VNC server'; fi
+    fi
+    if [ "$V_ROOTSELF" = 1 ]; then V_SIDE_ROOT=${V_GDM:-0}; return 1; fi
+    # somebody who uses another VNC server keeps it. (GNOME's own remote desktop is one only on a port of VNC: on another one it speaks RDP)
+    for i in ${V_L_PORT[@]+"${!V_L_PORT[@]}"}; do
+        [ "${V_L_UID[i]}" = "$V_UID" ] || continue
+        case ${V_L_PROG[i]} in
+            Xtigervnc) tiger=1 ;;
+            gnome-remote*) if [ "${V_L_PORT[i]}" -ge 5900 ] && [ "${V_L_PORT[i]}" -le 5999 ]; then theirs=1; fi ;;
+            *[Vv][Nn][Cc]* | vino* | krfb*) theirs=1 ;;
+        esac
+    done
+    if [ "$theirs" = 1 ] && [ "$tiger" = 0 ]; then return 1; fi
+    if grep -Fxq "User=$V_UID" -- "$V_ROOT/etc/systemd/system/$V_TIGHT_UNIT" 2>/dev/null; then return 1; fi
+    if cl_vnc_side_set; then
+        if cl_vnc_side_own; then V_SIDE_IDLE=$CL_OUT; fi
+        return 0
+    fi
+    [ "$V_GDM" = 1 ] || return 1
+    if cl_vnc_side_own; then V_SIDE_OWN=$CL_OUT; return 1; fi
+    return 0
+}
+
+cl_vnc_seat() {
+    # Red Hat: 0 when the screen of this computer has GNOME, its sign-in screen and its desktop. Somebody who is signed in there takes the displays :0 and :1, at a start of the computer
+    # also before the VNC server does. So display :1 belongs to the screen, as beside GNOME on Ubuntu -> V_GDM. After cl_vnc_read_desktop
+    cl_vnc_rh && [ "$V_ROOTSELF$V_GNOME" = 01 ] && [ -n "$V_HOME" ] && cl_vnc_gdm || return 1
+    V_GDM=1
 }
 
 cl_vnc_text() {
-    # cl_vnc_text FILE -> CL_OUT: a file of the system letter for letter, with every line break at its end ('' when there is none). 1: it could not be read
-    CL_OUT=''
+    # cl_vnc_text FILE [ACCOUNT] -> CL_OUT: a file letter for letter, with every line break at its end ('' when there is none). 1: it could not be read.
+    # ACCOUNT: the file is in the home folder of this account and is read with its rights
+    CL_OUT=''; CL_AS=()
     [ -e "$1" ] || return 0
-    cl_read sh -c 'cat -- "$1" && echo .' _ "$1" || return 1
+    [ -z "${2:-}" ] || cl_as "$2"
+    cl_read ${CL_AS[@]+"${CL_AS[@]}"} sh -c 'cat -- "$1" && echo .' _ "$1" || return 1
     CL_OUT=${CL_OUT%.}                                  # (this full stop kept the empty lines at the end)
 }
 
@@ -13882,19 +14541,57 @@ cl_vnc_put_file() {
     [ -z "$owner" ] || [ "$(stat -c '%u:%g' -- "$file" 2>/dev/null)" = "$owner" ] || cl_run chown "$owner" -- "$file"
 }
 
+cl_vnc_gate_line() {
+    # cl_vnc_gate_line LINE N - what a line of TigerVNC's sign-in file is for the two lines of the toolbox. 0: the one that brings in pam_systemd | 1: another one |
+    # 2: with this line the file is not the one the toolbox knows. N: how many of the first kind came before it
+    # The two lines may only go where they cannot change what the others mean. So "2" for a line that goes on in the next one, for one up to pam_systemd that counts
+    # lines ("success=1") or brings in another file, and for one that names pam_systemd in any other way.
+    local low=${1,,} more='\\[[:space:]]*$' counts='^[[:space:]]*-?session[[:space:]]+\[[^]]*=[[:space:]]*[0-9]'
+    local brings='^[[:space:]]*(-?[a-z]+[[:space:]]+(include|substack)[[:space:]]|@include[[:space:]])'
+    if [[ $1 =~ $more ]] || { [ "$2" = 0 ] && [[ $low =~ $counts ]]; }; then return 2; fi
+    if cl_vnc_rh; then
+        # there the file names pam_systemd itself
+        brings='^[[:space:]]*(-?session[[:space:]]+(include|substack)[[:space:]]|@include[[:space:]])'
+        if [ "$2" = 0 ] && [[ $low =~ $brings ]]; then return 2; fi
+        if [[ $1 =~ $V_SYSTEMD ]]; then return 0; fi
+        if [[ $low == *pam_systemd.so* && ! $low =~ ^[[:space:]]*# ]]; then return 2; fi
+        return 1
+    fi
+    # on Ubuntu it is in common-session, which one line brings in, and other files may only be brought in before that one
+    if [ -z "${low//[[:space:]]/}" ] || [[ $low =~ ^[[:space:]]*# ]]; then return 1; fi
+    if [[ $low == *pam_systemd.so* ]]; then return 2; fi
+    if [[ $1 =~ ^@include[[:space:]]+common-session[[:space:]]*$ ]]; then return 0; fi
+    if [[ $low =~ $brings ]] && { [ "$2" != 0 ] || [[ ! $1 =~ ^@include[[:space:]]+common-(auth|account|password)[[:space:]]*$ ]]; }; then return 2; fi
+    return 1
+}
+
+cl_vnc_gate_common() {
+    # Ubuntu: 0 when /etc/pam.d/common-session names pam_systemd exactly once, in a line of the usual form
+    local line n=0
+    cl_vnc_text "$V_ROOT/etc/pam.d/common-session" || return 1
+    while IFS= read -r line; do
+        if [[ $line =~ $V_SYSTEMD ]]; then n=$((n + 1))
+        elif [[ ${line,,} == *pam_systemd.so* && ! $line =~ ^[[:space:]]*# ]]; then return 1; fi
+    done <<<"$CL_OUT"
+    [ "$n" = 1 ]
+}
+
+cl_vnc_gate_there() {
+    # 0 when the lines of the toolbox stand in TigerVNC's sign-in file. They count for every VNC session on this computer, also for one that the toolbox did not set up
+    grep -Fxq -- "$V_GATE_1" "$V_ROOT/etc/pam.d/tigervnc" 2>/dev/null
+}
+
 cl_vnc_gate_read() {
-    # Red Hat with the desktop GNOME: its sign-in screen turns a person away who has a graphical session already ("Session Already Running"), and its button
+    # A computer with the desktop GNOME: its sign-in screen turns a person away who has a graphical session already ("Session Already Running"), and its button
     # "Force Stop" cannot end a VNC session. TigerVNC registers its session as such a one. So a VNC server that starts with the computer would keep its owner
     # out of the screen. One line in front of pam_systemd in TigerVNC's own sign-in file registers the session without a type, one behind it gives the type
-    # back to the programs in it (measured on Red Hat 10.3).
-    # -> V_GATE: '' nothing to do with it here | ok | missing | later (the VNC server is not installed yet) | no (the file is not the one the toolbox knows: it
-    # stays as it is). V_GATE_NEW (missing): the new text of the file
-    # The two lines may only go where they cannot change what the others mean. So "no" also for a file in which a line goes on in the next one, or in which a line
-    # up to pam_systemd counts lines ("success=1") or brings in another file, and for one that names pam_systemd in any other way.
-    local file="$V_ROOT/etc/pam.d/tigervnc" name line low old out='' n=0 re='^-?session[[:space:]]+(\[[^]]*\]|[a-z]+)[[:space:]]+([^[:space:]]*/)?pam_systemd\.so([[:space:]]|$)'
-    local more='\\[[:space:]]*$' counts='^[[:space:]]*-?session[[:space:]]+\[[^]]*=[[:space:]]*[0-9]' brings='^[[:space:]]*(-?session[[:space:]]+(include|substack)[[:space:]]|@include[[:space:]])'
+    # back to the programs in it (measured on Red Hat 10.3 and on Ubuntu 24.04 with GNOME; there around the line that brings pam_systemd in).
+    # -> V_GATE: '' nothing to do with it here | ok | missing | later (the VNC server is not installed yet) | no (the file is not the one the toolbox knows, see
+    # cl_vnc_gate_line: it stays as it is) | theirs (Red Hat: it stays as it is because of V_GATE_OF). V_GATE_NEW (missing): the new text of the file
+    # (a VNC server that shows GNOME, set up by somebody else, stays as it is: see cl_vnc_gnome_own. The lines count for every VNC session, so also for the one of another person)
+    local file="$V_ROOT/etc/pam.d/tigervnc" name line old out='' n=0
     V_GATE=''; V_GATE_NEW=''
-    cl_vnc_rh && cl_vnc_gdm || return 0
+    cl_vnc_by_unit && [ "$V_VNC_GNOME" = 0 ] && cl_vnc_gdm || return 0
     if [ ! -e "$file" ]; then
         V_GATE='no'
         [ "$V_HAVE_TIGER" = 1 ] || V_GATE='later'
@@ -13906,20 +14603,34 @@ cl_vnc_gate_read() {
     [ -z "$old" ] || [[ $old == *$'\n' ]] || old+=$'\n'
     while IFS= read -r line; do
         case $line in "$V_GATE_MARK" | "$V_GATE_1" | "$V_GATE_2") continue ;; esac    # (its own: put in anew, at the right place)
-        low=${line,,}
-        if [[ $line =~ $more ]] || { [ "$n" = 0 ] && [[ $low =~ $counts || $low =~ $brings ]]; }; then return 0; fi
-        if [[ $line =~ $re ]]; then n=$((n + 1)); out+="$V_GATE_MARK"$'\n'"$V_GATE_1"$'\n'"$line"$'\n'"$V_GATE_2"$'\n'
-        elif [[ $low == *pam_systemd.so* && ! $low =~ ^[[:space:]]*# ]]; then return 0
-        else out+="$line"$'\n'; fi
+        cl_vnc_gate_line "$line" "$n"
+        case $? in
+            0) n=$((n + 1)); out+="$V_GATE_MARK"$'\n'"$V_GATE_1"$'\n'"$line"$'\n'"$V_GATE_2"$'\n' ;;
+            1) out+="$line"$'\n' ;;
+            *) return 0 ;;
+        esac
     done <<<"${old%$'\n'}"
     [ "$n" = 1 ] || return 0
+    cl_vnc_rh || cl_vnc_gate_common || return 0
     V_GATE='ok'; V_GATE_NEW=$out
     [ "$V_GATE_NEW" = "$old" ] || V_GATE='missing'
     for name in login desktop; do
         cl_vnc_gate_text "$name"; line=$CL_OUT
         cl_read cat -- "$V_ROOT/etc/tigervnc/cyberlab-$name.conf" && [ "$CL_OUT" = "$line" ] || V_GATE='missing'
     done
+    if [ "$V_GATE" = 'missing' ] && [ -n "$V_GNOME_X" ] && ! cl_vnc_gate_there; then
+        for n in ${V_USERS[@]+"${!V_USERS[@]}"}; do
+            name=${V_USERS[n]}
+            if [ -n "$name" ] && [ "$name" != "$V_AS" ] && cl_vnc_line_used "$n" "$name" && cl_vnc_gnome_of "$name"; then V_GATE='theirs'; V_GATE_OF=$name; break; fi
+        done
+    fi
     return 0
+}
+
+cl_vnc_gate_why() {
+    # -> CL_OUT: why the sign-in file stays as it is for V_GATE theirs, the end of a sentence
+    cl_clean "${V_GATE_OF:0:40}"
+    CL_OUT="${CL_OUT:-somebody else} has a VNC server that shows GNOME, and a change there would count for that one, too"
 }
 
 cl_vnc_gate_on() {
@@ -13931,6 +14642,7 @@ cl_vnc_gate_on() {
     case $V_GATE in
         ok | '') return 0 ;;
         missing) ;;
+        theirs) cl_vnc_gate_why; V_WHY=$CL_OUT; return 1 ;;
         *) V_WHY="TigerVNC's sign-in file (/etc/pam.d/tigervnc) is not the one the toolbox knows, so it was left as it is"; return 1 ;;
     esac
     # (first the two files, then the lines that name them)
@@ -13962,16 +14674,60 @@ cl_vnc_gate_off() {
 }
 
 cl_vnc_noted() {
-    # cl_vnc_noted RECORD_DIR NOTE [VALUE] - 0 when another record of this page than RECORD_DIR ('': any) that is not put back yet has this note. VALUE: the
-    # note says exactly that; with a blank in front of it: it ends so (the name of a person)
-    local i CL_OUT=''
+    # cl_vnc_noted RECORD_DIR NOTE [VALUE] - 0 when another record of this page than RECORD_DIR ('': any) that is not put back yet has this note -> V_NOTED, that record.
+    # VALUE: the note says exactly that; with a blank in front of it: it ends so (the name of a person). A fourth word: only records that are newer than RECORD_DIR count,
+    # and V_NOTED is the one that was made next after it (else the newest)
+    local i next='' CL_OUT=''
     local -a CL_U_DIR=() CL_U_TEXT=() CL_U_TAG=() CL_U_WHEN=()                # (a list of its own: the caller goes through one, too)
     cl_undo_list
     for i in ${CL_U_DIR[@]+"${!CL_U_DIR[@]}"}; do
+        if [ "${CL_U_DIR[i]}" = "$1" ] && [ -n "${4:-}" ]; then V_NOTED=$next; [ -n "$next" ]; return; fi
         [ "${CL_U_TAG[i]}" = 'vnc' ] && [ "${CL_U_DIR[i]}" != "$1" ] && [[ $V_GONE != *"|${CL_U_DIR[i]}|"* ]] && cl_undo_get "${CL_U_DIR[i]}" "$2" || continue
-        case ${3-} in '') return 0 ;; ' '*) [[ $CL_OUT != *"$3" ]] || return 0 ;; *) [ "$CL_OUT" != "$3" ] || return 0 ;; esac
+        V_NOTED=${CL_U_DIR[i]}
+        case ${3-} in '') ;; ' '*) [[ $CL_OUT == *"$3" ]] || continue ;; *) [ "$CL_OUT" = "$3" ] || continue ;; esac
+        [ -n "${4:-}" ] || return 0
+        next=$V_NOTED
     done
     return 1
+}
+
+cl_vnc_ours() {
+    # Beside GNOME -> V_OURS: the displays for which the toolbox has written the person into TigerVNC's list, as a record says that is not put back yet
+    local i n row dir CL_OUT=''
+    local -a CL_U_DIR=() CL_U_TEXT=() CL_U_TAG=() CL_U_WHEN=()
+    V_OURS=' '
+    cl_undo_list
+    for i in ${CL_U_DIR[@]+"${!CL_U_DIR[@]}"}; do
+        dir=${CL_U_DIR[i]}
+        [ "${CL_U_TAG[i]}" = 'vnc' ] && [[ $V_GONE != *"|$dir|"* ]] || continue
+        cl_vnc_list_in "$dir"
+        case $? in
+            0) [ "${CL_OUT#* }" = "$V_AS" ] || continue; n=${CL_OUT%% *} ;;
+            2)
+                # (1.3.0 and older: no note, but a copy of the list from before. The line is the one of the toolbox when it does not stand in there)
+                cl_vnc_record_who "$dir" && [ "$CL_OUT" = "$V_AS" ] && cl_undo_get "$dir" unit && [[ $CL_OUT =~ ^tigervncserver@:([0-9]{1,2})\.service$ ]] || continue
+                n=${BASH_REMATCH[1]}
+                row=$(grep -F $'\t'"$V_ROOT/etc/tigervnc/vncserver.users"$'\t' -- "$dir/files.tsv")
+                ! grep -Fxqs ":$n=$V_AS" -- "$dir/files/${row%%$'\t'*}" || continue
+                ;;
+            *) continue ;;
+        esac
+        [[ $V_OURS == *" $n "* ]] || V_OURS+="$n "
+    done
+}
+
+cl_vnc_spare() {
+    # cl_vnc_spare DISPLAY - beside GNOME, for a server of the person on DISPLAY -> V_SPARE: the other displays for which the toolbox has set VNC up for the same person before.
+    # V_ONE_ON 1 (Red Hat): and the service of display :1 is switched on for them, by a line that the toolbox did not write. That line stays, the service gives way: GNOME takes that
+    # display after one restart, and leaves it to this service after another
+    local n
+    V_SPARE=(); V_ONE_ON=0
+    [ "$V_SEAT" = 1 ] && [ -n "$1" ] || return 0
+    for n in $V_OURS; do if [ "$n" != "$1" ] && [ "${V_USERS[n]-}" = "$V_AS" ]; then V_SPARE+=("$n"); fi; done
+    [ "$V_SIDE" = 0 ] && [ "$1" != 1 ] && [ "${V_USERS[1]-}" = "$V_AS" ] && [[ $V_OURS != *' 1 '* ]] || return 0
+    cl_vnc_service 1; cl_unit_enabled "$CL_OUT" || return 0
+    # (whoever has switched on both without the toolbox keeps both)
+    cl_vnc_service "$1"; if ! cl_unit_enabled "$CL_OUT" || cl_vnc_noted '' unit "$CL_OUT $V_AS"; then V_ONE_ON=1; fi
 }
 
 cl_vnc_saved() {
@@ -14010,9 +14766,10 @@ cl_vnc_read_servers() {
     if cl_have x11vnc; then V_OTHERS+="${V_OTHERS:+, }x11vnc"; fi
     if [ -n "$V_KIND" ] && cl_vnc_rh; then :         # (there x0vncserver belongs to the package of the server itself)
     elif cl_have x0vncserver || cl_have x0tigervncserver; then V_OTHERS+="${V_OTHERS:+, }x0vncserver"; fi
-    if ! cl_have grdctl; then :
-    elif cl_vnc_rh; then V_OTHERS+="${V_OTHERS:+, }the remote desktop of GNOME (it speaks RDP, not VNC)"
-    else V_OTHERS+="${V_OTHERS:+, }the screen sharing of the GNOME desktop"; fi
+    if cl_vnc_nine; then
+        # (version 9: it speaks VNC there, and has no program grdctl)
+        if [ -e "$V_ROOT/usr/libexec/gnome-remote-desktop-daemon" ]; then V_OTHERS+="${V_OTHERS:+, }the screen sharing of the GNOME desktop"; fi
+    elif cl_have grdctl; then V_OTHERS+="${V_OTHERS:+, }$V_SHARING"; fi
     if cl_have krfb; then V_OTHERS+="${V_OTHERS:+, }the screen sharing of the KDE desktop (krfb)"; fi
     if cl_have wayvnc; then V_OTHERS+="${V_OTHERS:+, }wayvnc"; fi
     if [ "$V_HAVE_TIGER" = 0 ] && [ "$V_HAVE_TIGHT" = 0 ] && { cl_have vncserver || cl_have Xvnc; }; then
@@ -14043,10 +14800,13 @@ cl_vnc_read_unit() {
     cl_have Xvnc || return 0
     # (without its service it is not found out here how somebody starts it: named by cl_vnc_read_servers, not touched)
     [ -e "$V_ROOT/usr/lib/systemd/system/vncserver@.service" ] || return 0
+    # (before version 1.11 it was a file to be copied and filled in by hand, with <USER> in it)
+    if grep -qs '<USER>' -- "$V_ROOT/usr/lib/systemd/system/vncserver@.service"; then return 0; fi
     V_HAVE_TIGER=1; V_KIND='unit'
-    if cl_read rpm -q --qf '%{VERSION}' tigervnc-server && [[ $CL_OUT =~ ^[0-9][0-9.]{0,15}$ ]]; then V_VER_TIGER=$CL_OUT; fi
+    cl_pkg_names tigervnc-server
+    if cl_read rpm -q --qf '%{VERSION}' "${CL_PKGS[0]}" && [[ $CL_OUT =~ ^[0-9][0-9.]{0,15}$ ]]; then V_VER_TIGER=$CL_OUT; fi
     # (the packages of the project itself name nobody there; the ones of a system or of another package source do)
-    if cl_read rpm -q --qf '%{VENDOR}' tigervnc-server; then
+    if cl_read rpm -q --qf '%{VENDOR}' "${CL_PKGS[0]}"; then
         case $CL_OUT in '(none)' | *[Tt]iger[Vv][Nn][Cc]*) V_FROM='TigerVNC project' ;; esac
     fi
     return 0
@@ -14073,7 +14833,8 @@ cl_vnc_read_listen() {
         if [[ $rest =~ $re ]]; then prog=${BASH_REMATCH[1]}; pid=${BASH_REMATCH[2]}; fi
         isvnc=0
         case $prog in
-            gnome-remote*) cl_vnc_rh || isvnc=1 ;;      # (on Red Hat it speaks RDP only)
+            # (version 10 of Red Hat: it speaks RDP only. On Ubuntu it can speak VNC, too, but then on one of the ports of VNC: see below)
+            gnome-remote*) if [ "$V_SIDE" = 0 ] && { ! cl_vnc_rh || cl_vnc_nine; }; then isvnc=1; fi ;;
             *[Vv][Nn][Cc]* | vino* | krfb* | wayvnc*) isvnc=1 ;;
         esac
         host=${host%\%*}
@@ -14130,7 +14891,7 @@ cl_vnc_read_listen() {
 }
 
 cl_vnc_read_users() {
-    # Red Hat: who gets which display -> V_USERS[N] = the account. The list /etc/tigervnc/vncserver.users is read the way TigerVNC's own start
+    # Who gets which display -> V_USERS[N] = the account. The list /etc/tigervnc/vncserver.users is read the way TigerVNC's own start
     # program reads it: a line is ":1=anna", with blanks only in front of it and behind it (":1 = anna" is none), and of two lines for the
     # same display the first one counts
     local line n name file="$V_ROOT/etc/tigervnc/vncserver.users"
@@ -14144,19 +14905,27 @@ cl_vnc_read_users() {
     return 0
 }
 
-cl_vnc_port_of() {
-    # cl_vnc_port_of NAME DISPLAY - Red Hat -> CL_OUT: the port that the VNC server of NAME on that display gets. It need not run now. A line "rfbport" in its
-    # settings can name another one than the usual (the files are those of cl_vnc_conf_plan)
-    local port=$((5900 + $2)) home='' dir
-    local -A V_K=()
+cl_vnc_conf_of() {
+    # cl_vnc_conf_of NAME [own] - what TigerVNC's settings files say for the VNC server of NAME, added to V_K: the file for all accounts (not with "own"), the one of NAME, and the one that
+    # wins over both (the files are those of cl_vnc_conf_plan)
+    local home='' file V_K_TEXT=0
     if [ -n "$1" ] && cl_read getent passwd "$1"; then IFS=: read -r _ _ _ _ _ home _ <<<"${CL_OUT%%$'\n'*}"; fi
-    cl_read cat -- "$V_ROOT/etc/tigervnc/vncserver-config-defaults" && cl_vnc_conf_read "$CL_OUT"
+    if [ -z "${2:-}" ] && cl_read cat -- "$V_ROOT/etc/tigervnc/vncserver-config-defaults"; then cl_vnc_conf_read "$CL_OUT"; fi
     if [ -n "$home" ]; then
-        dir="$home/.config/tigervnc"
-        if [ ! -e "$dir" ] && [ -e "$home/.vnc" ]; then dir="$home/.vnc"; fi
-        if [ -e "$dir/config" ] && cl_read_own "$1" "$dir/config"; then cl_vnc_conf_read "$CL_OUT"; fi
+        cl_vnc_conf_file "$home"; file=$CL_OUT
+        [[ $file != */config ]] || V_K_TEXT=1
+        if [ -e "$file" ] && cl_read_own "$1" "$file"; then cl_vnc_conf_read "$CL_OUT"; fi
+        V_K_TEXT=0
     fi
-    cl_read cat -- "$V_ROOT/etc/tigervnc/vncserver-config-mandatory" && cl_vnc_conf_read "$CL_OUT"
+    if cl_read cat -- "$V_ROOT/etc/tigervnc/vncserver-config-mandatory"; then cl_vnc_conf_read "$CL_OUT"; fi
+}
+
+cl_vnc_port_of() {
+    # cl_vnc_port_of NAME DISPLAY -> CL_OUT: the port that the VNC server of NAME on that display gets from TigerVNC's service. It need not run now. A line
+    # "rfbport" in its settings can name another one than the usual
+    local port=$((5900 + $2))
+    local -A V_K=()
+    cl_vnc_conf_of "$1"
     if cl_is_port "${V_K[rfbport]-}"; then port=$((10#${V_K[rfbport]})); fi
     CL_OUT=$port
 }
@@ -14164,25 +14933,45 @@ cl_vnc_port_of() {
 cl_vnc_find_mine() {
     # cl_vnc_find_mine [DISPLAY] - the VNC server of the person (V_UID) among what listens (the one on DISPLAY, when there are several) -> V_MY_*, and the display a new start would take
     # -> V_NEW_DISP (V_NEW_WHY says why it is not display :1; V_NEW_OWN=1: the list of TigerVNC gives it to the person already).
-    local i n busy mine=-1 rh=0 unit=-1
+    # Beside GNOME: only TigerVNC's own server is the one of the person, and it does not take its display away from a new start (F starts it again there, on Red Hat with GNOME, too)
+    local i n busy mine=-1 unit=-1 prog='' own=''
     local -a order=() theirs=()
     V_5901_OF=''; V_MY_PORT=''; V_MY_DISP=''; V_MY_SCOPE=''; V_MY_PROG=''; V_MY_PID=''; V_MY_START=''; V_MY_KIND=''; V_MY_X11=''
     V_NEW_DISP=''; V_NEW_WHY=''; V_NEW_OWN=0; V_NEW_X1=0
-    if cl_vnc_rh; then
-        rh=1
+    if cl_vnc_by_unit; then
+        prog='Xvnc'
+        [ "$V_SIDE" = 0 ] || prog='Xtigervnc'
         cl_vnc_read_users
         for n in ${V_USERS[@]+"${!V_USERS[@]}"}; do
             if [ -n "$V_AS" ] && [ "${V_USERS[n]}" = "$V_AS" ]; then order+=("$n")
             elif [ -n "${V_USERS[n]}" ]; then cl_vnc_port_of "${V_USERS[n]}" "$n"; theirs[CL_OUT]=${V_USERS[n]}; fi
         done
+        # (GNOME wants display :1 as well, so another one that the list gives to the person goes first. And a line for :1 that an older version of the toolbox wrote is no
+        # choice of the person: with it there would be no VNC after a restart with automatic sign-in at the screen. On Red Hat a line for :1 that somebody else wrote keeps its
+        # place, as long as the toolbox has not set up another display for the same person)
+        if [ "$V_SEAT" = 1 ] && [ "${order[0]:-}" = 1 ]; then
+            if [[ $V_OURS == *' 1 '* ]]; then order=("${order[@]:1}")
+            elif [ "$V_SIDE" = 1 ] || [ "$V_OURS" != ' ' ]; then order=("${order[@]:1}" 1); fi
+        fi
         if [ -n "${theirs[5901]+x}" ]; then cl_clean "${theirs[5901]:0:40}"; V_5901_OF=${CL_OUT:-somebody else}; fi
+    elif [ "$CL_ID" = 'ubuntu' ]; then
+        # (for somebody else VNC can be set up beside GNOME here: that display and that port are theirs, also while their server is stopped)
+        cl_vnc_read_users
+        for n in ${V_USERS[@]+"${!V_USERS[@]}"}; do
+            cl_vnc_dropin "$n"
+            if [ -e "$CL_OUT" ] && [ -n "${V_USERS[n]}" ] && [ "${V_USERS[n]}" != "$V_AS" ]; then cl_vnc_port_of "${V_USERS[n]}" "$n"; theirs[CL_OUT]=${V_USERS[n]}
+            else unset "V_USERS[n]"; fi
+        done
     fi
     for i in "${!V_L_PORT[@]}"; do
         [ -n "$V_UID" ] && [ "${V_L_UID[i]}" = "$V_UID" ] || continue
+        [ "$V_SIDE" = 0 ] || [ "${V_L_PROG[i]}" = "$prog" ] || continue
+        # (Red Hat: GNOME shares the screen of the VM itself, that is no server of this page. And a question to its port makes GNOME ask at the screen)
+        if [ "$prog" = 'Xvnc' ] && [[ ${V_L_PROG[i]} == gnome-remote* ]]; then continue; fi
         if [ "$mine" -lt 0 ] || [ "${V_L_PORT[i]}" = 5901 ]; then mine=$i; fi
         if [ -n "${1:-}" ] && [ "${V_L_DISP[i]}" = "$1" ]; then mine=$i; break; fi
-        # (Red Hat: the one that the service runs goes before one that was started by hand: only that one can be stopped and started here)
-        if [ "$rh" = 1 ] && [ -z "${1:-}" ] && [ "${V_L_PROG[i]}" = 'Xvnc' ] && cl_unit_active "vncserver@:${V_L_DISP[i]}.service"; then
+        # (the one that the service runs goes before one that was started by hand: only that one can be stopped and started here)
+        if [ -n "$prog" ] && [ -z "${1:-}" ] && [ "${V_L_PROG[i]}" = "$prog" ] && cl_vnc_service "${V_L_DISP[i]}" && cl_vnc_unit_runs "$CL_OUT"; then
             if [ "$unit" -lt 0 ] || [ "${V_L_PORT[i]}" = 5901 ]; then unit=$i; fi
         fi
     done
@@ -14191,8 +14980,12 @@ cl_vnc_find_mine() {
         V_MY_PORT=${V_L_PORT[mine]}; V_MY_DISP=${V_L_DISP[mine]}; V_MY_SCOPE=${V_L_SCOPE[mine]}
         V_MY_PROG=${V_L_PROG[mine]}; V_MY_PID=${V_L_PID[mine]}; V_MY_START=${V_L_START[mine]}
         case $V_MY_PROG in Xtigervnc) V_MY_KIND='tiger' ;; Xtightvnc) V_MY_KIND='tight' ;; *) V_MY_KIND='other' ;; esac
-        # Red Hat: the service of TigerVNC runs it. An Xvnc without that service was started by hand: named, never touched
-        if [ "$rh" = 1 ] && [ "$V_MY_PROG" = 'Xvnc' ] && [ -n "$V_MY_DISP" ] && cl_unit_active "vncserver@:$V_MY_DISP.service"; then V_MY_KIND='unit'; fi
+        # The service of TigerVNC runs it. (On Red Hat an Xvnc without that service was started by hand: named, never touched. Beside GNOME it is one of
+        # the old way, and F starts it anew)
+        if [ -n "$prog" ] && [ "$V_MY_PROG" = "$prog" ] && [ -n "$V_MY_DISP" ] && cl_vnc_service "$V_MY_DISP" && cl_vnc_unit_runs "$CL_OUT"; then V_MY_KIND='unit'; fi
+        if [ "$V_SIDE" = 1 ] || [ "$V_SEAT$V_MY_KIND" = '1unit' ]; then own=$mine; fi
+        # (Red Hat: a server that is started again keeps its display, when that is not the one of the screen)
+        if [ "$V_SEAT$V_SIDE$V_MY_KIND" = '10unit' ] && { [ "$V_MY_DISP" != 1 ] || { [[ $V_OURS != *' 1 '* ]] && ! cl_vnc_beside; }; }; then order=("$V_MY_DISP" ${order[@]+"${order[@]}"}); fi
         for i in "${!V_X_PORT[@]}"; do
             if [ "${V_X_PID[i]}" = "$V_MY_PID" ]; then V_MY_X11=${V_X_PORT[i]}; fi
         done
@@ -14200,9 +14993,10 @@ cl_vnc_find_mine() {
     for n in ${order[@]+"${order[@]}"} 1 2 3 4 5 6 7 8 9; do
         busy=''
         for i in "${!V_L_PORT[@]}"; do
+            [ "$i" != "$own" ] || continue
             if [ "${V_L_PORT[i]}" = "$((5900 + n))" ]; then busy="port $((5900 + n)) is in use by ${V_L_PROG[i]:-another program}${V_L_USER[i]:+ of ${V_L_USER[i]}}"; fi
         done
-        if [ -z "$busy" ] && [ -e "$V_ROOT/tmp/.X11-unix/X$n" ]; then
+        if [ -z "$busy" ] && [ -e "$V_ROOT/tmp/.X11-unix/X$n" ] && { [ -z "$own" ] || [ "$V_MY_DISP" != "$n" ]; }; then
             busy="display :$n is in use on this computer"
             [ "$n" != 1 ] || V_NEW_X1=1
         fi
@@ -14212,6 +15006,8 @@ cl_vnc_find_mine() {
         fi
         # (that server can have another display and only be stopped at the moment: two servers cannot share a port)
         if [ -z "$busy" ] && [ -n "${theirs[5900 + n]+x}" ]; then cl_clean "${theirs[5900 + n]:0:40}"; busy="port $((5900 + n)) belongs to the VNC server of ${CL_OUT:-somebody else}"; fi
+        # Beside GNOME display :1 counts as taken, also when nobody is signed in at the screen now: with an automatic sign-in there GNOME takes it at every start of the computer
+        if [ -z "$busy" ] && [ "$V_SEAT" = 1 ] && [ "$n" = 1 ] && { [ -z "${V_USERS[1]+x}" ] || [[ $V_OURS == *' 1 '* ]] || cl_vnc_beside; }; then busy='it belongs to the desktop at the screen of the VM'; V_NEW_X1=1; fi
         if [ -z "$busy" ]; then
             V_NEW_DISP=$n
             if [ -n "${V_USERS[n]+x}" ]; then V_NEW_OWN=1; fi
@@ -14220,6 +15016,38 @@ cl_vnc_find_mine() {
         [ "$n" = 1 ] && V_NEW_WHY=$busy
     done
     return 0
+}
+
+cl_vnc_beside() {
+    # Red Hat with GNOME at the screen: 0 when the toolbox has set up another display than :1 for the person, and TigerVNC's list still gives it to them. That one counts then, also when
+    # there is a line for :1 that somebody else wrote: GNOME takes that display after one restart, and leaves it to the VNC server after another
+    local n
+    [ "$V_SEAT$V_SIDE" = 10 ] || return 1
+    for n in $V_OURS; do if [ "$n" != 1 ] && [ "${V_USERS[n]-}" = "$V_AS" ]; then return 0; fi; done
+    return 1
+}
+
+cl_vnc_lost() {
+    # cl_vnc_lost DISPLAY - Red Hat with GNOME at the screen: 0 when that display is in use, but not by a VNC server. So none can start there now
+    local i
+    [ "$V_SEAT$V_SIDE$V_SS_OK" = 101 ] && [ -e "$V_ROOT/tmp/.X11-unix/X$1" ] || return 1
+    for i in ${V_L_DISP[@]+"${!V_L_DISP[@]}"}; do [ "${V_L_DISP[i]}" != "$1" ] || return 1; done
+    return 0
+}
+
+cl_vnc_taken() {
+    # While no VNC server of the person runs -> V_TAKEN: a display that TigerVNC's list gives to them and that is lost (cl_vnc_lost), when the list has no other one for them
+    local n
+    V_TAKEN=''
+    [ "$V_NEW_OWN" = 0 ] || return 0
+    for n in ${V_USERS[@]+"${!V_USERS[@]}"}; do
+        if [ "${V_USERS[n]}" = "$V_AS" ] && cl_vnc_lost "$n"; then V_TAKEN=$n; return 0; fi
+    done
+}
+
+cl_vnc_unit_dead() {
+    # cl_vnc_unit_dead DISPLAY - 0 when that display is lost and TigerVNC's service for it counts as running all the same: its VNC server has ended, and a helper of it (xinit) goes on waiting
+    cl_vnc_lost "$1" && cl_vnc_service "$1" && cl_unit_active "$CL_OUT"
 }
 
 cl_vnc_new_why() {
@@ -14244,19 +15072,20 @@ cl_vnc_tight_of() {
 }
 
 cl_vnc_read_boot() {
-    # Does the person's VNC server start by itself with the computer? V_BOOT: yes | no | na (no systemd here).
-    # V_UNIT_ACTIVE = the service that runs it now ('' when it was started by hand; on Red Hat the kind "unit" says that).
+    # cl_vnc_read_boot [DISPLAY] - does the person's VNC server start by itself with the computer? V_BOOT: yes | no | na (no systemd here).
+    # DISPLAY (kind "unit"): only the service of that display counts.
+    # V_UNIT_ACTIVE = the service that runs it now ('' when it was started by hand; where the service always runs it the kind "unit" says that).
     local file line n unit
     V_BOOT='no'; V_BOOT_UNIT=''; V_BOOT_DISP=''; V_UNIT_ACTIVE=''
     if ! cl_have systemctl || [ ! -d "$V_ROOT/run/systemd/system" ]; then V_BOOT='na'; return 0; fi
     [ -n "$V_UID" ] || return 0
     # TigerVNC's own way: a line ":1=NAME" in its list of people, and its service for that display
     file="$V_ROOT/etc/tigervnc/vncserver.users"
-    if cl_vnc_rh; then
+    if cl_vnc_by_unit; then
         cl_vnc_read_users
         for n in ${V_USERS[@]+"${!V_USERS[@]}"}; do
-            [ "${V_USERS[n]}" = "$V_AS" ] || continue
-            unit="vncserver@:$n.service"
+            [ "${V_USERS[n]}" = "$V_AS" ] && { [ -z "${1:-}" ] || [ "$n" = "$1" ]; } || continue
+            cl_vnc_service "$n"; unit=$CL_OUT
             if cl_unit_enabled "$unit"; then V_BOOT='yes'; V_BOOT_UNIT=$unit; V_BOOT_DISP=$n; fi
         done
         return 0
@@ -14340,13 +15169,24 @@ cl_vnc_read_firewall() {
     return 0
 }
 
+cl_vnc_conf_plain() {
+    # 0 when the settings are lines NAME=VALUE: on Red Hat, and in the file "config" of the person elsewhere (V_K_TEXT). Else they are a program in the language Perl
+    [ "$V_K_TEXT" = 1 ] || cl_vnc_rh
+}
+
 cl_vnc_conf_line() {
-    # cl_vnc_conf_line LINE - Red Hat: one line of a settings file, read the way TigerVNC 1.16 reads it -> V_K_NAME (in small letters; '' when the
-    # line sets nothing) and V_K_VALUE. NAME=VALUE, or a word alone, which is a switch ("+" here). A line that begins with # is skipped
-    V_K_NAME=''; V_K_VALUE='+'
-    if [[ $1 == '#'* ]]; then return 0; fi
-    if [[ $1 =~ ^[[:space:]]*([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*(.*)$ ]]; then V_K_NAME=${BASH_REMATCH[1],,}; V_K_VALUE=${BASH_REMATCH[2]}
-    elif [[ $1 =~ ^[[:space:]]*([^[:space:]]+) ]]; then
+    # cl_vnc_conf_line LINE - one line of a settings file, read the way TigerVNC reads it -> V_K_NAME (in small letters; '' when the
+    # line sets nothing) and V_K_VALUE. Lines NAME=VALUE (cl_vnc_conf_plain), or a word alone, which is a switch ("+" here). A line that begins with # is skipped.
+    # Perl: $NAME = "VALUE"; V_K_UNDEF 1: the line takes back what was said before it. V_K_MORE: what stands behind it on the
+    # same line. Only names that this page asks for, in the spelling that counts there
+    local line=$1
+    V_K_NAME=''; V_K_VALUE='+'; V_K_UNDEF=0; V_K_MORE=''
+    if ! cl_vnc_conf_plain; then cl_vnc_conf_perl "$1"; return 0; fi
+    # (outside Red Hat a remark can also stand behind a setting)
+    if ! cl_vnc_rh; then cl_trim "${line%%#*}"; line=$CL_OUT; fi
+    if [[ $line == '#'* ]]; then return 0; fi
+    if [[ $line =~ ^[[:space:]]*([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*(.*)$ ]]; then V_K_NAME=${BASH_REMATCH[1],,}; V_K_VALUE=${BASH_REMATCH[2]}
+    elif [[ $line =~ ^[[:space:]]*([^[:space:]]+) ]]; then
         V_K_NAME=${BASH_REMATCH[1],,}
         # (TigerVNC puts a "-" in front of such a word, and its server takes "--localhost" and "--securitytypes=none" as well: so a line written like a command line counts)
         if [[ $V_K_NAME =~ ^-([a-z0-9_]+)(=(.*))?$ ]]; then V_K_NAME=${BASH_REMATCH[1]}; [ -z "${BASH_REMATCH[2]}" ] || V_K_VALUE=${BASH_REMATCH[3]}; fi
@@ -14354,14 +15194,89 @@ cl_vnc_conf_line() {
     return 0
 }
 
+cl_vnc_conf_perl() {
+    # cl_vnc_conf_perl LINE - for cl_vnc_conf_line
+    local at='\@'
+    [[ $1 =~ $V_PERL ]] || return 0
+    V_K_NAME=${BASH_REMATCH[1]}; V_K_VALUE=${BASH_REMATCH[2]}; V_K_MORE=${BASH_REMATCH[6]}
+    case $V_K_NAME in
+        localhost | interface | session | vncStartup | SecurityTypes | rfbport | geometry | depth | rfbauth | PasswordFile | vncPasswdFile | Password) V_K_NAME=${V_K_NAME,,} ;;
+        *) V_K_NAME='' ;;
+    esac
+    case $V_K_VALUE in
+        \"*\") V_K_VALUE=${V_K_VALUE#\"}; V_K_VALUE=${V_K_VALUE%\"}; V_K_VALUE=${V_K_VALUE//"$at"/@} ;;
+        \'*\') V_K_VALUE=${V_K_VALUE#\'}; V_K_VALUE=${V_K_VALUE%\'} ;;
+        *) cl_trim "$V_K_VALUE"; V_K_VALUE=$CL_OUT; if [ "$V_K_VALUE" = 'undef' ]; then V_K_UNDEF=1; fi ;;
+    esac
+    return 0
+}
+
 cl_vnc_conf_read() {
     # cl_vnc_conf_read TEXT - adds the settings in TEXT to V_K. Of several lines with one name the last one counts
-    local line
+    local line perl=1 pod=0
+    if cl_vnc_conf_plain; then perl=0; fi
     while IFS= read -r line || [ -n "$line" ]; do
-        cl_vnc_conf_line "$line"
-        if [ -n "$V_K_NAME" ]; then V_K[$V_K_NAME]=$V_K_VALUE; fi
+        if [ "$perl" = 1 ]; then
+            # (from "=pod" to "=cut" stands a text for people, and the program can end before the file does)
+            if [[ $line =~ ^=[A-Za-z] ]]; then pod=1; [[ $line != '=cut'* ]] || pod=0; continue; fi
+            [ "$pod" = 0 ] || continue
+            [[ ! $line =~ $V_PERL_END ]] || break
+        fi
+        while :; do
+            cl_vnc_conf_line "$line"
+            if [ "$V_K_UNDEF" = 1 ]; then case $V_K_NAME in ?*) unset "V_K[$V_K_NAME]" ;; esac
+            elif [ -n "$V_K_NAME" ]; then V_K[$V_K_NAME]=$V_K_VALUE; fi
+            # (on Ubuntu an "interface" takes back what "localhost" said before it)
+            if [ "$V_K_NAME" = 'interface' ] && ! cl_vnc_rh; then unset 'V_K[localhost]'; fi
+            [ -n "$V_K_MORE" ] || break
+            line=$V_K_MORE
+        done
     done <<<"$1"
     return 0
+}
+
+cl_vnc_conf_name() {
+    # cl_vnc_conf_name NAME -> CL_OUT: a setting the way the settings file spells it (NAME in small letters, as in V_K)
+    CL_OUT=$1
+    if cl_vnc_rh; then return 0; fi
+    case $1 in securitytypes) CL_OUT='SecurityTypes' ;; vncstartup) CL_OUT='vncStartup' ;; passwordfile) CL_OUT='PasswordFile' ;; vncpasswdfile) CL_OUT='vncPasswdFile' ;; password) CL_OUT='Password' ;; esac
+    cl_vnc_conf_plain || CL_OUT="\$$CL_OUT"
+}
+
+cl_vnc_conf_row() {
+    # cl_vnc_conf_row NAME VALUE -> CL_OUT: that setting as a line of the settings file
+    local at='\@' value=$2
+    cl_vnc_conf_name "$1"
+    if cl_vnc_conf_plain; then CL_OUT+="=$value"; return 0; fi
+    value=${value//@/"$at"}                             # (in Perl an @ begins the name of a list)
+    CL_OUT+=" = \"$value\";"
+}
+
+cl_vnc_conf_said() {
+    # cl_vnc_conf_said NAME VALUE -> CL_OUT: that setting in the middle of a sentence
+    local value
+    cl_clean "$2"; value=$CL_OUT
+    cl_vnc_conf_name "$1"
+    if ! cl_vnc_conf_plain; then CL_OUT+=" = $value"
+    elif [ "$1" != 'localhost' ]; then CL_OUT+="=$value"; fi       # (there "localhost" can be a word alone)
+}
+
+cl_vnc_conf_join() {
+    # cl_vnc_conf_join TEXT LINES -> CL_OUT: the settings file TEXT with LINES of the toolbox behind everything that counts in it. In the language Perl that is not always the end
+    # of the file: they go in front of a text for people and of what stands behind the end of the program. And there the last statement of the person can be without the ";"
+    # at its end: then a line in front of ours ends it (one too many does no harm)
+    local line head='' tail='' code='' pod=0 over=0 add=$2
+    if [ -z "$1" ] || cl_vnc_conf_plain; then CL_OUT="$1${1:+$'\n'}$2"; return 0; fi
+    while IFS= read -r line; do
+        if [ "$over$pod" != 00 ]; then :
+        elif [[ $line =~ $V_PERL_END ]]; then over=1
+        elif [[ $line =~ ^=[A-Za-z] ]]; then pod=1
+        elif [[ $line =~ ^[[:space:]]*[^#[:space:]] ]]; then code=$line; fi
+        if [ "$over$pod" = 00 ]; then head+="$line"$'\n'; else tail+="$line"$'\n'; fi
+        if [ "$pod" = 1 ] && [[ $line == '=cut'* ]]; then pod=0; head+=$tail; tail=''; fi
+    done <<<"$1"
+    if [ -n "$code" ] && { [[ $code == *'#'* ]] || [[ ! $code =~ \;[[:space:]]*$ ]]; }; then add="$V_PERL_STOP"$'\n'"$add"; fi
+    CL_OUT="$head$add${tail:+$'\n'}${tail%$'\n'}"
 }
 
 cl_vnc_conf_local() {
@@ -14379,17 +15294,44 @@ cl_vnc_conf_nopass() {
 
 cl_vnc_conf_pw() {
     # From V_K -> V_CF_PW, a sentence, when a line makes the server ask for another password than the one this page knows and sets. (TigerVNC puts
-    # its own place, rfbauth, behind the settings: so a line "passwordfile" alone changes nothing.) What the line says is never shown
-    local key=''
-    case ${V_K[rfbauth]-} in '' | "$V_PWFILE") ;; *) key='rfbauth' ;; esac
+    # its own place, rfbauth, behind the settings: so a line "passwordfile" alone changes nothing. On Ubuntu there are three names for it.) What the line says
+    # is never shown
+    local key='' name
+    for name in rfbauth passwordfile vncpasswdfile; do
+        [ "$name" = 'rfbauth' ] || ! cl_vnc_rh || break
+        case ${V_K[$name]-} in '' | "$V_PWFILE" | "\$ENV{HOME}${V_PWFILE#"$V_HOME"}") ;; *) key=$name ;; esac
+    done
     [ -z "${V_K[password]-}" ] || key='password'
+    [ -z "$key" ] || { cl_vnc_conf_name "$key"; key=$CL_OUT; }
     [ -z "$key" ] || V_CF_PW="The settings of your VNC server have a line \"$key\". So it asks for the password which that line names, and not for the one in $V_PWFILE that P sets. The toolbox does not change that line."
 }
 
+cl_vnc_5901_taken() {
+    # Beside GNOME: 0 when the server of the person cannot have port 5901 -> CL_OUT: who has it, behind the words "port 5901". (Not only a program that listens there: the server
+    # of somebody else may only be stopped at the moment. The person's own server gives the port away before a new start)
+    local i of
+    CL_OUT="belongs to the VNC server of $V_5901_OF"
+    [ -z "$V_5901_OF" ] || return 0
+    for i in ${V_L_PORT[@]+"${!V_L_PORT[@]}"}; do
+        [ "${V_L_PORT[i]}" = 5901 ] && { [ -z "$V_MY_PID" ] || [ "${V_L_PID[i]}" != "$V_MY_PID" ]; } || continue
+        of=${V_L_USER[i]:+ of ${V_L_USER[i]}}
+        case ${V_L_PROG[i]} in X*vnc) CL_OUT="is in use by the VNC server$of" ;; *) CL_OUT="is in use by ${V_L_PROG[i]:-another program}$of" ;; esac
+        return 0
+    done
+    return 1
+}
+
 cl_vnc_5901() {
-    # Red Hat: 0 when a server that is started now gets another display than :1 although port 5901 is free. GNOME at the screen of the VM takes display
+    # Kind "unit": 0 when a server that is started now gets another display than :1 although port 5901 is free. GNOME at the screen of the VM takes display
     # :1 as well. The port need not follow the display, and 5901 is the one that people and lab platforms expect. (Not when it belongs to the server of
-    # somebody else, which may only be stopped at the moment. And not in the middle of F's "restart": that one keeps the port which its question named.)
+    # somebody else, which may only be stopped at the moment. And on Red Hat not in the middle of F's "restart": that one keeps the port which its question named.)
+    if [ "$V_SEAT" = 1 ]; then
+        # (there F's question names the port that a new start gets: cl_vnc_side_next. On Red Hat a display that TigerVNC's list gives to the person already keeps its port, so that
+        # nobody has to connect to another one: that is 5901 only when the toolbox gave it that one)
+        [ -n "$V_NEW_DISP" ] && [ "$V_NEW_DISP" != 1 ] && ! cl_vnc_5901_taken || return 1
+        [ "$V_SIDE" = 1 ] || [ "$V_NEW_X1$V_NEW_OWN" != 01 ] || cl_vnc_noted '' port "5901 $V_AS"
+        return
+    fi
     [ "${do_start:-}" != 'restart' ] || return 1
     [ -z "$V_MY_PORT" ] && [ "$V_NEW_X1" = 1 ] && [ -n "$V_NEW_DISP" ] && [ "$V_NEW_DISP" != 1 ] && [ -z "$V_5901_OF" ]
 }
@@ -14398,8 +15340,17 @@ cl_vnc_5901_way() {
     # For a person whose VNC server has another port than 5901 -> CL_OUT: how it gets that one, or who has it ('' when the toolbox knows no way)
     local i own=0
     CL_OUT=''
-    if cl_vnc_rh; then
+    if cl_vnc_by_unit; then
         if [ -n "$V_5901_OF" ]; then CL_OUT="Port 5901 belongs to the VNC server of $V_5901_OF."; return 0; fi
+        if [ "$V_SIDE" = 1 ] || { [ "$V_SEAT$V_CF_PORT" = 15901 ] && [ "$V_MY_KIND" != 'other' ]; }; then
+            if cl_vnc_5901_taken; then CL_OUT="Port 5901 $CL_OUT."; return 0; fi
+            CL_OUT=''
+            # (the settings give it to the next start, or cl_vnc_conf_plan would add that line)
+            [ "$V_CF_PORT" = 5901 ] || return 0
+            CL_OUT='S pressed twice (stop, then start) gives it that port.'
+            if cl_vnc_fix restart; then CL_OUT='F gives it that port.'; fi
+            return 0
+        fi
         case $V_MY_KIND in '' | unit) ;; *) return 0 ;; esac            # (another server does not read these settings)
         [ -z "$V_CF_PORT" ] && [ -n "$V_CONF" ] || return 0             # (somebody chose the port)
         for i in ${V_L_PORT[@]+"${!V_L_PORT[@]}"}; do if [ "${V_L_PORT[i]}" = 5901 ]; then return 0; fi; done
@@ -14419,35 +15370,26 @@ cl_vnc_5901_way() {
     elif [ "$own" = 1 ]; then CL_OUT+=' Sign out there, then put back with U and press F again.'; fi
 }
 
-cl_vnc_conf_plan() {
-    # Red Hat: what the person's own settings file (V_CONF) needs, so that the server that the service starts is the one this page promises.
-    # TigerVNC reads three files: /etc/tigervnc/vncserver-config-defaults, the person's own, /etc/tigervnc/vncserver-config-mandatory; a later
-    # one wins. What is there stays as it is, only what is missing is added behind it.
-    # -> V_CF_DO 1: the file has to be written, V_CF_NEW: its new text, V_CF_ADD: what is added, in words. V_CF_SAY: lines that break the purpose and have to give way, in words.
-    # V_CF_SYS: a sentence about such a line in the last file: that one binds every account and is never changed here. V_CF_SIZE: how large
-    # the desktop gets. V_CF_PORT: the port, when a line "rfbport" names one ('' = the usual one of the display). V_CF_PW: see cl_vnc_conf_pw
-    local below='' old='' out='' add='' held=' ' line key='' size='' port='' sys="$V_ROOT/etc/tigervnc" re='^[0-9]{2,5}x[0-9]{2,5}$'
-    V_CF_DO=0; V_CF_NEW=''; V_CF_SAY=''; V_CF_SYS=''; V_CF_SIZE=$V_GEOMETRY; V_CF_PORT=''; V_CF_ADD=''; V_CF_PW=''
-    [ -n "$V_CONF" ] || return 0
-    # the file that wins over all others
-    V_K=()
-    cl_read cat -- "$sys/vncserver-config-mandatory" && cl_vnc_conf_read "$CL_OUT"
-    for line in ${V_K[@]+"${!V_K[@]}"}; do held+="$line "; done
-    if [ -n "${V_K[localhost]+x}" ] && cl_vnc_conf_local "${V_K[localhost]}"; then key='localhost'
-    elif cl_vnc_is_local "${V_K[interface]-}"; then cl_clean "${V_K[interface]:0:40}"; key="interface=$CL_OUT"; fi
-    if [ -n "$key" ]; then
-        V_CF_SYS="The file /etc/tigervnc/vncserver-config-mandatory has the line \"$key\". It counts for every account of this computer and keeps other computers out of every VNC server that is started here. The toolbox does not change that file: take the line out yourself, then press F."
-    elif cl_vnc_conf_nopass "${V_K[securitytypes]-}"; then
-        cl_clean "${V_K[securitytypes]:0:60}"
-        V_CF_SYS="The file /etc/tigervnc/vncserver-config-mandatory has the line \"securitytypes=$CL_OUT\". It counts for every account of this computer and lets people into every VNC server here without a password. The toolbox starts no such server and does not change that file: correct that line yourself, then press F."
+cl_vnc_conf_reach() {
+    # For cl_vnc_conf_plan (its variables): lets other computers in to the server
+    local line
+    if [ "$V_SIDE" = 1 ]; then
+        # there $interface takes back what $localhost said, so it comes first; and without $localhost the server listens for this computer only
+        if [[ $held != *' interface '* ]] && cl_vnc_is_local "${V_K[interface]-}"; then
+            cl_vnc_conf_said interface "${V_K[interface]:0:40}"
+            V_CF_SAY="The line \"$CL_OUT\" in the settings of your VNC server keeps every other computer out: the toolbox writes a line behind it that counts instead."
+            cl_vnc_conf_row interface all; add+="$CL_OUT"$'\n'
+            unset 'V_K[localhost]'
+        fi
+        if [[ $held == *' localhost '* ]]; then return 0; fi
+        if [ -z "${V_K[localhost]+x}" ]; then V_CF_ADD='connections from other computers'
+        elif cl_vnc_conf_local "${V_K[localhost]}"; then
+            cl_vnc_conf_said localhost "${V_K[localhost]:0:40}"
+            V_CF_SAY+="${V_CF_SAY:+ }The line \"$CL_OUT\" in the settings of your VNC server keeps every other computer out: the toolbox writes a line behind it that counts instead."
+        else return 0; fi
+        cl_vnc_conf_row localhost no; add+="$CL_OUT"$'\n'
+        return 0
     fi
-    size=${V_K[geometry]-}; port=${V_K[rfbport]-}; cl_vnc_conf_pw
-    # the file for all accounts, then the person's own
-    V_K=()
-    cl_read cat -- "$sys/vncserver-config-defaults" && below=$CL_OUT
-    if [ -e "$V_CONF" ] && cl_read_own "$V_AS" "$V_CONF"; then old=$CL_OUT; fi
-    cl_vnc_conf_read "$below"; cl_vnc_conf_read "$old"; cl_vnc_conf_pw
-    out=$old
     if [[ $held != *' localhost '* && -n ${V_K[localhost]+x} ]] && cl_vnc_conf_local "${V_K[localhost]}"; then
         # the person's own line has to go ("Put it back" brings the file from before)
         out=''
@@ -14472,32 +15414,106 @@ cl_vnc_conf_plan() {
         V_CF_SAY+="${V_CF_SAY:+ }The line \"interface=$CL_OUT\" in the settings of your VNC server keeps every other computer out: the toolbox writes a line behind it that counts instead."
         add+=$'interface=all\n'
     fi
-    if [[ $held != *' session '* && -z ${V_K[session]+x} ]]; then
+}
+
+cl_vnc_conf_plan() {
+    # Kind "unit": what the person's own settings file (V_CONF) needs, so that the server that the service starts is the one this page promises.
+    # TigerVNC reads three files: /etc/tigervnc/vncserver-config-defaults, the person's own, /etc/tigervnc/vncserver-config-mandatory; a later
+    # one wins. What is there stays as it is, only what is missing is added behind it.
+    # -> V_CF_DO 1: the file has to be written, V_CF_NEW: its new text, V_CF_ADD: what is added, in words. V_CF_SAY: lines that break the purpose and have to give way, in words.
+    # V_CF_SYS: a sentence about such a line in the last file: that one binds every account and is never changed here. V_CF_SIZE: how large
+    # the desktop gets. V_CF_PORT: the port, when a line "rfbport" names one ('' = the usual one of the display). V_CF_PW: see cl_vnc_conf_pw.
+    # V_CF_SESSION: the desktop that it shows (Red Hat).
+    # V_CF_OLD 1: beside GNOME they do not name the start file of the toolbox, so a server that runs with them shows GNOME. V_CF_FREE: there the file with a line that names
+    # another one and counts more than the line of the toolbox. V_CF_LEFT 1: one of the lines is missing that a new start cannot be without
+    local below='' old='' out='' add='' held=' ' line key='' size='' port='' sys="$V_ROOT/etc/tigervnc" re='^[0-9]{2,5}x[0-9]{2,5}$' plain=$V_K_TEXT other='[!$]'
+    local mark=$V_ROWS_MARK behind=$V_ROWS_MARK         # (the line above ours, and the text behind which a line can be ours)
+    local -a rows=()
+    local V_K_TEXT=0                                    # (the files for all accounts are programs in Perl)
+    V_CF_DO=0; V_CF_NEW=''; V_CF_SAY=''; V_CF_SYS=''; V_CF_SIZE=$V_GEOMETRY; V_CF_PORT=''; V_CF_ADD=''; V_CF_PW=''; V_CF_OLD=0; V_CF_FREE=''; V_CF_LEFT=0; V_CF_SESSION=''
+    [ -n "$V_CONF" ] && cl_vnc_by_unit || return 0
+    if cl_vnc_rh; then mark=$V_SEAT_MARK; behind=$V_MARK; fi
+    # the file that wins over all others
+    V_K=()
+    cl_read cat -- "$sys/vncserver-config-mandatory" && cl_vnc_conf_read "$CL_OUT"
+    for line in ${V_K[@]+"${!V_K[@]}"}; do held+="$line "; done
+    if [ -n "${V_K[localhost]+x}" ] && cl_vnc_conf_local "${V_K[localhost]}"; then cl_vnc_conf_said localhost "${V_K[localhost]:0:40}"; key=$CL_OUT
+    elif cl_vnc_is_local "${V_K[interface]-}"; then cl_vnc_conf_said interface "${V_K[interface]:0:40}"; key=$CL_OUT; fi
+    if [ -n "$key" ]; then
+        V_CF_SYS="The file /etc/tigervnc/vncserver-config-mandatory has the line \"$key\". It counts for every account of this computer and keeps other computers out of every VNC server that is started here. The toolbox does not change that file: take the line out yourself, then press F."
+    elif cl_vnc_conf_nopass "${V_K[securitytypes]-}"; then
+        cl_vnc_conf_said securitytypes "${V_K[securitytypes]:0:60}"
+        V_CF_SYS="The file /etc/tigervnc/vncserver-config-mandatory has the line \"$CL_OUT\". It counts for every account of this computer and lets people into every VNC server here without a password. The toolbox starts no such server and does not change that file: correct that line yourself, then press F."
+    fi
+    size=${V_K[geometry]-}; port=${V_K[rfbport]-}; V_CF_SESSION=${V_K[session]-}; cl_vnc_conf_pw
+    # the file for all accounts, then the person's own
+    V_K=()
+    cl_read cat -- "$sys/vncserver-config-defaults" && below=$CL_OUT
+    if [ ! -e "$V_CONF" ]; then :
+    elif [ "$V_SEAT" = 1 ]; then cl_vnc_text "$V_CONF" "$V_AS" && old=${CL_OUT%$'\n'}      # (letter for letter)
+    elif cl_read_own "$V_AS" "$V_CONF"; then old=$CL_OUT; fi
+    cl_vnc_conf_read "$below"; V_K_TEXT=$plain; cl_vnc_conf_read "$old"; cl_vnc_conf_pw
+    out=$old
+    cl_vnc_conf_reach
+    # (version 9 brings "session=gnome" along in the file for all accounts: nobody chose that. Whoever has GNOME in VNC keeps it)
+    if [[ $held != *' session '* ]]; then V_CF_SESSION=${V_K[session]-}; fi
+    if [ "$V_SIDE" = 0 ] && [[ $held != *' session '* ]] && [ "$V_VNC_GNOME" = 0 ] && [[ -z ${V_K[session]+x} || ${V_K[session]} == gnome* ]]; then
         key=$V_DESK_FIRST
         if [ "$V_DESK_ICE" = 1 ] || [ -z "$key" ]; then key='icewm-session'; fi
-        add+="session=$key"$'\n'; V_CF_ADD='which desktop it shows'
+        add+="session=$key"$'\n'; V_CF_ADD='which desktop it shows'; V_CF_SESSION=$key
     fi
+    key='vncauth,tlsvnc'
+    [ "$V_SIDE" = 0 ] || key='VncAuth,TLSVnc'
     if [[ $held != *' securitytypes '* ]] && cl_vnc_conf_nopass "${V_K[securitytypes]-}"; then
-        cl_clean "${V_K[securitytypes]:0:60}"
-        V_CF_SAY+="${V_CF_SAY:+ }The line \"securitytypes=$CL_OUT\" in the settings of your VNC server lets people in without a password: the toolbox writes a line behind it that counts instead, so the VNC password is asked for."
-        add+=$'securitytypes=vncauth,tlsvnc\n'
+        cl_vnc_conf_said securitytypes "${V_K[securitytypes]:0:60}"
+        V_CF_SAY+="${V_CF_SAY:+ }The line \"$CL_OUT\" in the settings of your VNC server lets people in without a password: the toolbox writes a line behind it that counts instead, so the VNC password is asked for."
+        cl_vnc_conf_row securitytypes "$key"; add+="$CL_OUT"$'\n'
     elif [[ $held != *' securitytypes '* && -z ${V_K[securitytypes]+x} ]]; then
-        add+=$'securitytypes=vncauth,tlsvnc\n'; V_CF_ADD+="${V_CF_ADD:+, }the sign-in with the VNC password"
+        cl_vnc_conf_row securitytypes "$key"; add+="$CL_OUT"$'\n'; V_CF_ADD+="${V_CF_ADD:+, }the sign-in with the VNC password"
     fi
+    [ -z "$add" ] || [ "$V_SIDE" = 0 ] || V_CF_LEFT=1
     [ -n "$size" ] || size=${V_K[geometry]-}
     if [[ $size =~ $re ]]; then V_CF_SIZE=$size; fi
     [ -n "$port" ] || port=${V_K[rfbport]-}
-    if [ -z "$port" ] && [[ $held != *' rfbport '* ]] && cl_vnc_5901; then port=5901; add+=$'rfbport=5901\n'; V_CF_ADD+="${V_CF_ADD:+, }the port 5901"; fi
+    if [ "$V_SEAT" = 1 ] && [ "$port" = 5901 ] && [[ $held != *' rfbport '* ]] && [ -n "$V_NEW_DISP" ] && cl_vnc_5901_taken; then
+        # the port is in the settings because of a line of the toolbox: that one goes, and the server gets the port of its display
+        key=$CL_OUT; cl_vnc_conf_row rfbport 5901; line=$'\n'"$CL_OUT"$'\n'
+        if [[ $'\n'"$out"$'\n' == *"$behind"*"$line"* ]]; then
+            out=$'\n'"$out"$'\n'; out="${out%"$line"*}"$'\n'"${out##*"$line"}"; out=${out#$'\n'}; out=${out%$'\n'}; port=''
+            cl_vnc_conf_said rfbport 5901
+            V_CF_SAY+="${V_CF_SAY:+ }Port 5901 $key, so yours takes port $((5900 + V_NEW_DISP)): the toolbox takes its own line \"$CL_OUT\" out of the settings of your VNC server."
+        fi
+    fi
+    if [ -z "$port" ] && [[ $held != *' rfbport '* ]] && cl_vnc_5901; then
+        port=5901; cl_vnc_conf_row rfbport 5901; add+="$CL_OUT"$'\n'; V_CF_ADD+="${V_CF_ADD:+, }the port 5901"
+        # (a server that has that port now would lose it with the next start that comes by itself)
+        [ "$V_SIDE$V_MY_PORT" != 15901 ] || V_CF_LEFT=1
+    fi
     if cl_is_port "$port"; then V_CF_PORT=$((10#$port)); fi
-    for line in "geometry=$V_GEOMETRY the size" 'depth=24 the colours' 'nolisten=tcp no extra port for X11 programs'; do
-        key=${line%%=*}
-        if [[ $held != *" $key "* && -z ${V_K[$key]+x} ]]; then add+="${line%% *}"$'\n'; V_CF_ADD+="${V_CF_ADD:+, }${line#* }"; fi
+    rows=("geometry $V_GEOMETRY the size" 'depth 24 the colours' 'nolisten tcp no extra port for X11 programs')
+    if [ "$V_SIDE" = 1 ]; then
+        # (the extra port is closed there without a line)
+        rows=('depth 24 the colours' "geometry $V_GEOMETRY the size")
+        cl_vnc_side_row
+        if [[ $held == *' vncstartup '* ]]; then V_CF_FREE="$sys/vncserver-config-mandatory"
+        elif [ "${V_K[vncstartup]-}" = "$V_CONFDIR/$V_DESK_FILE" ]; then :
+        elif [[ $'\n'"$old"$'\n' == *$'\n'"$CL_OUT"$'\n'* ]]; then V_CF_FREE=$V_CONF
+        else V_CF_OLD=1; add+="$CL_OUT"$'\n'; V_CF_ADD+="${V_CF_ADD:+, }which desktop it shows"; fi
+    fi
+    for line in "${rows[@]}"; do
+        read -r key size line <<<"$line"
+        if [[ $held != *" $key "* && -z ${V_K[$key]+x} ]]; then cl_vnc_conf_row "$key" "$size"; add+="$CL_OUT"$'\n'; V_CF_ADD+="${V_CF_ADD:+, }$line"; fi
     done
     [ -n "$add" ] || [ "$out" != "$old" ] || return 0
     V_CF_DO=1
     if [ -n "$add" ]; then
-        [[ $out == *"$V_MARK"* ]] || add="$V_MARK To take it away: U on that page."$'\n'"$add"
-        out+="${out:+$'\n'}${add%$'\n'}"
+        if [ "$V_SEAT" = 1 ]; then
+            # what cl_vnc_conf_clean takes out again: the lines right below that mark (they can be there already, at the end of the file)
+            [ "$plain$V_SIDE" = 01 ] || other='[!A-Za-z]'
+            line=${out##*"$mark"}
+            if [ "$line" = "$out" ] || [[ $line == *$'\n'$other* || $line == *$'\n' ]]; then add="$mark"$'\n'"$add"; fi
+        elif [[ $out != *"$V_MARK"* ]]; then add="$V_MARK To take it away: U on that page."$'\n'"$add"; fi
+        cl_vnc_conf_join "$out" "${add%$'\n'}"; out=$CL_OUT
     fi
     V_CF_NEW=$out
     return 0
@@ -14509,6 +15525,92 @@ cl_vnc_fw_part() {
     [ "$V_FW_OPEN" = 2 ] && { [ "$V_FW" = 'ufw' ] || [[ $V_FW_NOTE == 'a rule of the zone '* ]]; }
 }
 
+cl_vnc_desk_ok() {
+    # 0 when a desktop is installed that a VNC server can show here: beside GNOME that is the small one (Xfce) and no other
+    if [ "$V_SIDE" = 1 ]; then [ "$V_DESK_XFCE" = 1 ]; else [ -n "$V_DESK" ]; fi
+}
+
+cl_vnc_old_text() {
+    # Beside GNOME -> CL_OUT: what is to say about a server that was not started the way of this page. V_OLD 2: what is wrong with it. V_OLD 1: it works, so only what is left to do
+    if [ "$V_OLD" = 1 ]; then
+        CL_OUT='it was not started by TigerVNC'\''s own service. F starts it again by that service, which also starts it with the computer and after a log-out.'
+        if [ "$V_SIDE" = 1 ] && [ -n "$V_OLD_BOOT" ] && [ "$V_GDM" = 1 ] && ! cl_vnc_gate_there; then
+            CL_OUT='after a restart of the computer GNOME does not let you sign in at the screen of the VM while this VNC server runs (it says "Session Already Running"). F sets that right: it starts your VNC server again, by TigerVNC'\''s own service.'
+        elif [ "$V_MY_KIND" = 'unit' ] && [ "$V_CF_OLD" = 0 ]; then
+            CL_OUT='your VNC server has display :1, and after a restart of the computer the desktop at the screen of the VM can take that one first. F sets that right: it starts your VNC server again, on another display.'
+        elif [ "$V_MY_KIND" = 'unit' ]; then
+            CL_OUT='its settings do not name the start file of the toolbox. Without that file the windows of programs that you open in VNC can appear at the screen of the VM. F sets that right: it starts your VNC server again.'
+        fi
+        return 0
+    fi
+    CL_OUT='The settings of your VNC server do not name the small desktop (Xfce) yet.'
+    [ "$V_MY_KIND" = 'unit' ] || CL_OUT="Your VNC server was started by hand or by an older version of the toolbox, and not by TigerVNC's own service."
+    CL_OUT+=' The desktop in it is GNOME, and that one did not come up in VNC when that was tried on Ubuntu 24.04 (its window only said "Oh no! Something has gone wrong").'
+}
+
+cl_vnc_side_left() {
+    # Beside GNOME, for a server that runs the way of this page -> CL_OUT: which pieces of its set-up are missing or were changed, in words ('' when all are in place): V_N_*, V_CF_LEFT
+    local text=''
+    [ "$V_N_DESK" = 0 ] || text="the start file of the VNC desktop ($V_CONFDIR/$V_DESK_FILE)"
+    if [ "$V_N_AGAIN" != 0 ]; then cl_vnc_dropin "$V_MY_DISP"; text+="${text:+, }the small file with which TigerVNC's service starts the desktop again by itself ($CL_OUT)"; fi
+    [ "$V_CF_LEFT" = 0 ] || text+="${text:+, }lines in your settings file ($V_CONF)"
+    CL_OUT=$text
+}
+
+cl_vnc_spare_text() {
+    # cl_vnc_spare_text WORDS -> CL_OUT: what V_SPARE holds, for a sentence: 'display :1WORDS (its line in TigerVNC's list and its start with the computer)'
+    local n text='' boot=''
+    for n in "${V_SPARE[@]}"; do
+        text+="${text:+, }:$n"
+        cl_vnc_service "$n"; if cl_unit_enabled "$CL_OUT"; then boot=' and its start with the computer'; fi
+    done
+    CL_OUT="display $text$1 (its line in TigerVNC's list$boot)"
+}
+
+cl_vnc_boot_line() {
+    # cl_vnc_boot_line UNIT DISPLAY - the page: that service starts the VNC server of the person with the computer (Red Hat with GNOME at the screen: on display :1 only when it is the faster one)
+    if [ "$V_SEAT$V_SIDE$2" = 101 ]; then cl_line INFO "It starts by itself when the computer starts (the service $1, display :1), but only when GNOME at the screen of the VM does not take that display first."
+    else cl_line OK "It starts by itself when the computer starts (the service $1${2:+, display :$2})."; fi
+}
+
+cl_vnc_left_lines() {
+    # cl_vnc_left_lines WORDS - beside GNOME, for the page: what F still puts in order although VNC works, each line behind WORDS
+    if [ "$V_OLD" = 1 ]; then cl_vnc_old_text; cl_line INFO "$1 $CL_OUT"; fi
+    cl_vnc_fix side || return 0
+    cl_vnc_side_left
+    [ -z "$CL_OUT" ] || cl_line INFO "$1 something of this set-up is missing or was changed: $CL_OUT. So the next start may go wrong, also the one after a log-out. F puts that in place; your server is not stopped for it."
+    if [ "${#V_SPARE[@]}" -gt 0 ]; then cl_vnc_spare_text ''; cl_line INFO "$1 this page has set up VNC for you on another display as well, $CL_OUT. Two VNC servers of one person get in each other's way. F takes that one away; your server is not stopped for it."; fi
+    if [ "$V_ONE_ON" = 0 ]; then :
+    elif [ "$V_BOOT" = 'no' ]; then cl_line INFO "$1 your VNC server starts with the computer on display :1 (the service vncserver@:1.service), and after a restart the desktop at the screen of the VM can take that one first. F sets that right: it starts with the computer on display :$V_MY_DISP then. It is not stopped for that."
+    else cl_line INFO "$1 the service vncserver@:1.service is switched on, too. After a restart of the computer it could start a second VNC server for you, on display :1, and two VNC servers of one person get in each other's way. F switches it off; your server is not stopped for it."; fi
+}
+
+cl_vnc_shows() {
+    # Beside GNOME -> CL_OUT: what a server that is started now shows, a sentence behind another one ('' when a line of the person decides that, and everywhere else)
+    CL_OUT=''
+    if cl_vnc_rh; then
+        if [ "$V_VNC_GNOME" = 1 ]; then CL_OUT=' It shows GNOME: it was set up like that by hand, and the toolbox leaves that as it is.'
+        elif [ "$V_SEAT" = 1 ] && [[ $V_CF_SESSION == icewm* ]]; then CL_OUT=' It shows the small desktop (IceWM), and the screen of the VM keeps GNOME.'; fi
+        return 0
+    fi
+    [ "$V_SIDE" = 1 ] && [ -z "$V_CF_FREE" ] || return 0
+    CL_OUT=" It shows the small desktop (Xfce)${V_GDM:+, and the screen of the VM keeps GNOME}."
+}
+
+cl_vnc_know() {
+    # Beside GNOME -> CL_OUT: what a server means for the sign-in at the screen when the toolbox leaves TigerVNC's sign-in file as it is ('' when it means nothing)
+    local why=''
+    CL_OUT=''
+    [ "$V_SEAT$V_GDM" = 11 ] || return 0
+    case $V_GATE in
+        no) why="because the toolbox does not know TigerVNC's sign-in file here (/etc/pam.d/tigervnc) and leaves it as it is" ;;
+        theirs) cl_vnc_gate_why; why="because the toolbox leaves TigerVNC's sign-in file (/etc/pam.d/tigervnc) as it is: $CL_OUT" ;;
+        '') if [ "$V_VNC_GNOME" = 1 ] && ! cl_vnc_gate_there; then why="and for a VNC server that shows GNOME the toolbox does not change that"; fi ;;
+    esac
+    CL_OUT=''
+    [ -z "$why" ] || CL_OUT="Good to know for the screen of the VM: GNOME does not let you sign in there while your VNC server runs (\"Session Already Running\"), $why. S stops the server."
+}
+
 cl_vnc_judge() {
     # From what was read: what stands in the way (V_PROBLEMS), what F would do (V_FIXES, in the order F does it),
     # and how many things could not be read (V_UNREAD). V_HAND: how many of the problems are left to the person.
@@ -14516,8 +15618,11 @@ cl_vnc_judge() {
     V_PROBLEMS=(); V_FIXES=(); V_HAND=0; V_UNREAD=0
     if [ "$V_ROOTSELF" = 1 ] || [ -z "$V_HOME" ]; then return 0; fi
     if cl_vnc_rh; then rh=1; fi
-    if [ -z "$V_DESK" ]; then
-        if [ "$V_GNOME" = 1 ]; then V_PROBLEMS+=('The desktop of this system (GNOME) does not run inside a VNC server, and no other one is installed, so a VNC server has nothing to show.')
+    if [ "$rh" = 1 ] && [ "$V_MY_KIND" = 'other' ]; then :          # (a server that was started without the toolbox shows what it wants)
+    elif ! cl_vnc_desk_ok; then
+        if [ "$V_SIDE" = 1 ]; then V_PROBLEMS+=('The small desktop for VNC (Xfce) is not installed, so a VNC server has nothing to show here.')
+        elif [ "$V_GNOME" = 1 ] && cl_vnc_nine; then V_PROBLEMS+=('The small desktop that the toolbox shows in VNC is not installed.')
+        elif [ "$V_GNOME" = 1 ]; then V_PROBLEMS+=('The desktop of this system (GNOME) does not run inside a VNC server, and no other one is installed, so a VNC server has nothing to show.')
         else V_PROBLEMS+=('No desktop is installed, so a VNC server has nothing to show.'); fi
         install=1
     fi
@@ -14527,12 +15632,16 @@ cl_vnc_judge() {
             V_PROBLEMS+=('No VNC server that the toolbox can start is installed.')
             install=1
             kind='tiger'
-            if [ "$rh" = 1 ]; then kind='unit'; fi
+            if cl_vnc_by_unit; then kind='unit'; fi
         fi
         V_PROBLEMS+=('Your VNC server is not running.')
         start='start'
     else
         if [ "$V_MY_KIND" = 'other' ]; then kind=''; else kind=$V_MY_KIND; fi
+        if [ "$V_SIDE" = 1 ]; then kind='unit'; fi
+        # (one with another desktop than GNOME in it works: what F does about it is no fault)
+        if [ "$V_OLD" = 2 ]; then cl_vnc_old_text; V_PROBLEMS+=("$CL_OUT"); fi
+        if [ "$V_OLD" != 0 ]; then start='restart'; fi
         if [ "$V_MY_SCOPE" = 'local' ]; then
             V_PROBLEMS+=('Your VNC server listens only for this computer itself, so no other computer can connect to it.')
             if [ "$V_MY_KIND" != 'other' ]; then start='restart'; else V_HAND=$((V_HAND + 1)); fi
@@ -14558,8 +15667,8 @@ cl_vnc_judge() {
             unknown) V_UNREAD=$((V_UNREAD + 1)) ;;
         esac
     fi
-    # (TigerVNC 1.16 looks at that before every start, and does not start then)
-    if [ "$rh" = 1 ] && [ "$V_PW_OPEN" = 1 ] && [ "$V_MY_KIND" != 'other' ]; then
+    # (TigerVNC looks at that before every start since 1.13, and does not start then)
+    if cl_vnc_by_unit && [ "$V_PW_OPEN" = 1 ] && [ "$V_MY_KIND" != 'other' ]; then
         V_PROBLEMS+=('Other people on this computer can read your VNC password file. With such a file the VNC server does not start.')
         rights=1
     fi
@@ -14588,6 +15697,7 @@ cl_vnc_judge() {
     # (not in the way of VNC, so not one of the problems)
     if [ -n "$start" ] || [ "$kind" = 'unit' ]; then case $V_GATE in missing | later) V_FIXES+=('gate') ;; esac; fi
     [ -n "$start" ] && V_FIXES+=("$start")
+    if [ "$V_SEAT" = 1 ] && [ -n "$V_MY_PORT" ] && [ -z "$start" ] && { [ "$V_N_DESK$V_N_AGAIN$V_CF_LEFT$V_ONE_ON" != 0000 ] || [ "${#V_SPARE[@]}" -gt 0 ]; }; then V_FIXES+=('side'); fi
     [ -n "$fw" ] && V_FIXES+=("$fw")
     [ "$boot" = 1 ] && V_FIXES+=('boot')
     return 0
@@ -14622,18 +15732,46 @@ cl_vnc_coming() {
 
 cl_vnc_read() {
     # Reads everything the page shows. Changes nothing.
-    local host='127.0.0.1'
-    V_RFB=''; V_RFB_VER=''; V_RFB_TYPES=''; V_RFB_SUB=''; V_RFB_SIGN='unknown'; V_RFB_TEXT=''; V_RFB_KEPT=''
+    local host='127.0.0.1' disp n gnome=0
+    V_RFB=''; V_RFB_VER=''; V_RFB_TYPES=''; V_RFB_SUB=''; V_RFB_SIGN='unknown'; V_RFB_TEXT=''; V_RFB_KEPT=''; V_SIDE=0; V_SEAT=0; V_OLD=0; V_OLD_BOOT=''; V_GIVEN_UP=''; V_TAKEN=''
+    V_OURS=' '; V_SPARE=(); V_ONE_ON=0; V_N_DESK=0; V_N_AGAIN=0; V_N_ALL=1
+    cl_vnc_read_servers
     cl_vnc_read_person
     cl_vnc_read_desktop
-    cl_vnc_read_servers
+    if cl_vnc_rh; then cl_vnc_ours; cl_vnc_read_users; cl_vnc_gnome_own; fi
+    cl_vnc_read_listen
+    if cl_vnc_side; then
+        gnome=$V_SM_GNOME; V_SIDE=1; V_SEAT=1; V_SM_GNOME=0
+        [ -z "$V_KIND" ] || V_KIND='unit'
+        cl_vnc_ours
+        # (GNOME's own remote desktop, RDP, is not one of the VNC servers there)
+        case " ${V_L_PROG[*]-}" in *' gnome-remote'*) cl_vnc_read_listen ;; esac
+    elif cl_vnc_seat; then V_SEAT=1; fi
     cl_vnc_gate_read
     cl_vnc_read_boot
-    cl_vnc_read_listen
     cl_vnc_find_mine
     cl_vnc_coming
     case $V_MY_KIND in '' | tiger | tight) ;; *) V_SM_GNOME=0 ;; esac      # (a server of another kind, x11vnc, shows what it wants)
-    if cl_vnc_rh; then cl_vnc_conf_plan; fi
+    cl_vnc_conf_plan
+    # (Red Hat: a server that the service of TigerVNC does not run is left alone, and so is everything that goes with it)
+    if [ "$V_SEAT" = 1 ] && { [ "$V_SIDE" = 1 ] || [ "$V_MY_KIND" != 'other' ]; }; then
+        if [ -z "$V_MY_PORT" ]; then cl_vnc_taken
+        elif [ "$V_SIDE" = 1 ] && { [ "$V_MY_KIND" != 'unit' ] || [ "$V_CF_OLD" = 1 ]; }; then V_OLD=$((1 + gnome))
+        elif [ "$V_MY_DISP" = 1 ] && { [[ $V_OURS == *' 1 '* ]] || cl_vnc_beside; }; then V_OLD=1; fi             # (see cl_vnc_find_mine: that display is the one of GNOME)
+        # (the person can stand for two displays in the list: what counts is the service of the one that is used)
+        disp=$V_MY_DISP
+        if [ "$V_OLD" != 0 ]; then cl_vnc_read_boot "$disp"; V_OLD_BOOT=$V_BOOT_UNIT; fi
+        if [ -z "$disp" ] || [ "$V_OLD" != 0 ]; then disp=$V_NEW_DISP; fi
+        cl_vnc_read_boot "$disp"
+        cl_vnc_side_need "$disp"
+        cl_vnc_spare "$disp"
+        for n in ${V_SPARE[@]+"${V_SPARE[@]}"}; do cl_vnc_service "$n"; if [ -z "$V_OLD_BOOT" ] && cl_unit_enabled "$CL_OUT"; then V_OLD_BOOT=$CL_OUT; fi; done
+        if [ "$V_ONE_ON" = 1 ] && [ -z "$V_OLD_BOOT" ]; then cl_vnc_service 1; V_OLD_BOOT=$CL_OUT; fi
+        if [ "$V_SIDE" = 1 ] && [ -z "$V_MY_PORT" ] && [ -n "$disp" ] && [ "$V_N_AGAIN" != 1 ]; then
+            cl_vnc_service "$disp"; n=$CL_OUT
+            if cl_read systemctl show -p Result --value "$n" && [ "$CL_OUT" = 'start-limit-hit' ]; then V_GIVEN_UP=${n%.service}; fi
+        fi
+    fi
     V_PORT=5901
     if [ -n "$V_MY_PORT" ]; then
         V_PORT=$V_MY_PORT
@@ -14650,11 +15788,11 @@ cl_vnc_read() {
 
 cl_vnc_logfile() {
     # cl_vnc_logfile DISPLAY -> CL_OUT: the newest log of the person's VNC server on that display. 1 = none found.
-    # Both programs write HOME/.vnc/COMPUTER:DISPLAY.log; newer TigerVNC versions use .local/state/tigervnc.
+    # Both programs write HOME/.vnc/COMPUTER:DISPLAY.log; newer TigerVNC versions use .local/state/tigervnc, or .config/tigervnc for a server that was started by hand.
     local file best=''
     CL_OUT=''
     [ -n "$V_HOME" ] && [ -n "$1" ] || return 1
-    for file in "$V_HOME/.vnc/"*":$1.log" "$V_HOME/.local/state/tigervnc/"*":$1.log"; do
+    for file in "$V_HOME/.vnc/"*":$1.log" "$V_HOME/.config/tigervnc/"*":$1.log" "$V_HOME/.local/state/tigervnc/"*":$1.log"; do
         [ -f "$file" ] && [ -r "$file" ] || continue
         if [ -z "$best" ] || [ "$file" -nt "$best" ]; then best=$file; fi
     done
@@ -14664,8 +15802,10 @@ cl_vnc_logfile() {
 
 cl_vnc_log_place() {
     # -> CL_OUT: where cl_vnc_logfile looks, in words
-    CL_OUT='the folder .vnc of your home folder'
-    if cl_vnc_rh; then CL_OUT='the folders .local/state/tigervnc and .vnc of your home folder'; fi
+    local place='the folder .vnc of your home folder'
+    if cl_vnc_rh; then ! cl_vnc_moves || place='the folders .local/state/tigervnc and .vnc of your home folder'
+    elif [ -d "$V_HOME/.config/tigervnc" ]; then place='the folders .vnc, .config/tigervnc and .local/state/tigervnc of your home folder'; fi
+    CL_OUT=$place
 }
 
 cl_vnc_log_line() {
@@ -14810,8 +15950,11 @@ cl_vnc_page() {
         text='asks for a password'
         [ "$V_RFB_SIGN" = 'other' ] && text='asks for a sign-in'
         cl_line OK "VNC is ready here on port $port: your VNC server answers and $text, and nothing on this computer keeps other computers away from it. Whether a connection from outside arrives shows under \"Last tries from outside\" and with W."
-        if cl_vnc_fix boot; then cl_line INFO 'One thing is left: it does not start by itself when the computer starts. F sets that up.'; fi
-        if cl_vnc_fix gate; then cl_line INFO 'At the screen of the VM GNOME does not let you sign in while your VNC server runs. F sets that right.'; fi
+        cl_vnc_left_lines 'One thing is left:'
+        if [ "$V_OLD" = 0 ]; then
+            if cl_vnc_fix boot && [ "$V_ONE_ON" = 0 ]; then cl_line INFO 'One thing is left: it does not start by itself when the computer starts. F sets that up.'; fi
+            if cl_vnc_fix gate; then cl_line INFO 'At the screen of the VM GNOME does not let you sign in while your VNC server runs. F sets that right.'; fi
+        fi
         if [ "$V_SM_GNOME" = 1 ]; then cl_line WARN 'But the desktop it shows is GNOME, and that one did not come up in VNC when it was tried. "The desktop" says what helps.'; fi
     elif [ "${#V_FIXES[@]}" -eq 0 ]; then
         cl_line FAIL 'Something stands in the way of VNC here, and the toolbox cannot set it right by itself. The lines below say what it is.'
@@ -14824,31 +15967,53 @@ cl_vnc_page() {
 
     cl_head 'The desktop'
     cl_line '' 'VNC shows a desktop: windows, a mouse pointer. A VNC server of the usual kind makes a desktop of its own for you; it is not the picture on the screen of the VM.'
-    if [ -n "$V_DESK" ]; then
+    if [ "$V_SIDE" = 1 ]; then
+        if [ "$V_OLD" = 2 ]; then cl_vnc_old_text; cl_line FAIL "$CL_OUT F starts it again with the small desktop (Xfce)${V_GDM:+; the screen of the VM keeps GNOME}."; fi
+        if ! cl_vnc_desk_ok; then cl_line FAIL "The small desktop for VNC (Xfce) is not installed${V_GDM:+, and $V_TRIED}. F installs Xfce for it${V_GDM:+; the screen of the VM keeps GNOME}."
+        elif [ -n "$V_CF_FREE" ]; then cl_line INFO "What VNC shows to you is decided by a line \"\$vncStartup\" in $V_CF_FREE that counts more than the one of the toolbox. The toolbox leaves it as it is."
+        elif [ "$V_MY_KIND" = 'unit' ] && [ "$V_OLD" = 0 ]; then cl_line OK "VNC shows the small desktop (Xfce) here.${V_GDM:+ The screen of the VM keeps GNOME.}"
+        else cl_line OK 'The small desktop for VNC (Xfce) is installed.'; fi
+        [ "$n" -eq 0 ] || cl_vnc_left_lines 'F also does this:'
+        if [ -z "$V_SIDE_IDLE" ] || [ -n "$V_CF_FREE" ]; then :
+        elif [ "$V_SIDE_IDLE" = "$V_CONF" ]; then cl_line INFO "In $V_CONF another desktop is chosen for VNC. That does not count as long as the line \"\$vncStartup\" of the toolbox stands there, too. U brings the file from before back; a line with your choice counts after that."
+        else cl_line INFO "In $V_SIDE_IDLE another desktop is chosen for VNC. That does not count as long as the line \"\$vncStartup\" of the toolbox stands in $V_CONF. U takes that line out, and then the choice decides."; fi
+        if [ "$V_MY_KIND" = 'unit' ] && [ "$V_OLD$V_N_AGAIN$V_GDM" = 001 ]; then cl_line INFO 'When you sign out at the screen of the VM, your VNC desktop starts again: programs that are open in it are closed.'; fi
+    elif [ -n "$V_DESK" ]; then
         cl_line OK "A desktop is installed: $V_DESK."
         if [ "$rh" = 1 ]; then
-            if [ "$V_DESK_ICE" != 1 ]; then cl_line INFO 'On Red Hat the toolbox was tried with the small desktop IceWM only. Other desktops can need settings of their own for VNC.'; fi
+            [ "$n" -eq 0 ] || cl_vnc_left_lines 'F also does this:'
+            if [ "$V_VNC_GNOME$V_GNOME_SAID" = 11 ] && [ -z "$V_KIND" ]; then cl_line INFO 'Your settings file for a VNC server names GNOME as its desktop. The toolbox did not write that, and leaves it as it is.'
+            elif [ "$V_VNC_GNOME" = 1 ]; then cl_line INFO 'Your VNC server is set up to show GNOME. The toolbox did not set it up like that, and leaves it as it is.'
+            elif [ "$V_DESK_ICE" != 1 ]; then cl_line INFO 'This page was tried with the small desktop IceWM only (on Red Hat and Rocky Linux). Other desktops can need settings of their own for VNC.'; fi
         elif [ "$V_SM_GNOME" = 1 ]; then :
         elif [ "$V_DESK_XFCE" != 1 ]; then cl_line INFO 'The toolbox was tried with the Xfce desktop only. Other desktops can need settings of their own for VNC.'; fi
+    elif [ "$rh" = 1 ] && [ "$V_MY_KIND" = 'other' ]; then cl_line INFO 'No desktop that the toolbox shows in VNC is installed. Your VNC server was started without the toolbox and does not need it.'
+    elif [ "$rh" = 1 ] && [ "$V_GNOME" = 1 ] && cl_vnc_nine; then
+        cl_line FAIL 'The small desktop that the toolbox shows in VNC is not installed. F installs it (IceWM, with a terminal window, Firefox and a file manager). GNOME stays the desktop at the screen of the VM.'
     elif [ "$rh" = 1 ]; then
         cl_line FAIL 'No desktop that a VNC server can show is installed. F installs a small one (IceWM, with a terminal window, Firefox and a file manager).'
     else
         cl_line FAIL 'No desktop is installed. A server without one (Ubuntu Server as it is delivered) has nothing to show over VNC. F installs a small one (Xfce).'
     fi
-    if [ "$V_SM_GNOME" = 1 ]; then
+    if [ "$V_SIDE_ROOT" = 1 ]; then cl_line INFO 'F of your own account sets up the small desktop (Xfce) for VNC here, and the screen of the VM keeps GNOME.'
+    elif [ "$V_SM_GNOME" = 1 ]; then
         cl_line WARN 'A VNC server shows GNOME here, and GNOME did not come up in it when that was tried on Ubuntu 24.04: the VNC window only said "Oh no! Something has gone wrong". The small desktop Xfce works in VNC, and the screen of the VM keeps GNOME. This lets VNC show Xfce:'
         [ "$V_DESK_XFCE" = 1 ] || cl_kv 'Install it' 'sudo apt install xfce4 xfce4-terminal dbus-x11'
         cl_kv 'Choose it' 'sudo update-alternatives --config x-session-manager'
         cl_line '' 'It shows a list: type the number of startxfce4. After that S starts your VNC server with it (when it runs already, press S twice: stop, then start).'
     fi
-    [ "$V_GNOME" = 1 ] && cl_line INFO 'The desktop of the system itself (GNOME) does not run inside a VNC server on this version of Red Hat. So VNC shows a small desktop of its own, not the one from the screen of the VM.'
+    [ -n "$V_SIDE_OWN" ] && cl_line INFO "What VNC shows to you is decided by the file $V_SIDE_OWN, so the toolbox leaves that as it is. Without such a choice of your own F sets up the small desktop (Xfce) for VNC here, and the screen of the VM keeps GNOME."
+    if [ "$rh" = 1 ] && [ "$V_MY_KIND" = 'other' ]; then
+        case $V_MY_PROG in x0vnc* | x11vnc* | vino* | krfb*) cl_line INFO "Your VNC server ($V_MY_PROG) shows the screen of the VM itself, not a desktop of its own." ;; esac
+    elif [ "$V_GNOME" = 1 ] && cl_vnc_nine; then [ "$V_VNC_GNOME" = 1 ] || [ -z "$V_DESK" ] || cl_line INFO 'VNC shows a small desktop of its own, not the desktop from the screen of the VM (GNOME).'
+    elif [ "$V_GNOME" = 1 ]; then cl_line INFO "The desktop of the system itself (GNOME) does not run inside a VNC server on this version of $CL_SYSTEM_NAME. So VNC shows a small desktop of its own, not the one from the screen of the VM."; fi
     if [ -n "$V_DM" ]; then
         if [ "$V_GREETER" = 1 ]; then cl_line INFO "The screen of the VM shows a sign-in screen ($V_DM). VNC does not use it."
         else cl_line INFO "A sign-in screen runs for the screen of the VM ($V_DM). VNC does not use it."; fi
     elif [ -n "$V_DESK" ]; then cl_line INFO 'No sign-in screen runs for the screen of the VM (it shows text only). VNC does not need one.'; fi
     text='GNOME does not let you sign in at the screen of the VM (it says "Session Already Running", and its button "Force Stop" does not help).'
     if [[ $V_DM != gdm* ]]; then :                      # (GNOME's sign-in screen does not run)
-    elif [ "$rh" = 1 ]; then
+    elif cl_vnc_by_unit; then
         # only for a server that the service of TigerVNC runs, or will run after a restart: another one does not stand in the way of GNOME
         if [ "$V_MY_KIND" != 'unit' ] && { [ -n "$V_MY_PORT" ] || [ "$V_BOOT" != 'yes' ]; }; then :
         elif cl_vnc_fix gate; then cl_line WARN "While your VNC server runs, $text F changes that. Until then stop the VNC server first, with S."
@@ -14856,19 +16021,22 @@ cl_vnc_page() {
         elif [ "$V_GATE" = 'no' ]; then
             # (somebody has changed that file: what counts is whether the session of this server is in the way)
             if [ "$V_VNC_X11" = 1 ]; then cl_line WARN "While your VNC server runs, $text Stop the VNC server first, with S. The toolbox does not change that here, because TigerVNC's sign-in file (/etc/pam.d/tigervnc) is not the one it knows. And while you are signed in at the screen, the windows of some programs that you open in VNC appear there."; fi
+        elif [ "$V_GATE" = 'theirs' ]; then cl_vnc_gate_why; [ "$V_VNC_X11" = 0 ] || cl_line WARN "While your VNC server runs, $text Stop the VNC server first, with S. The toolbox does not change that here: $CL_OUT."
+        elif [ "$V_VNC_GNOME$V_VNC_X11" = 11 ]; then cl_line WARN "While your VNC server runs, $text Stop the VNC server first, with S. For a VNC server that shows GNOME the toolbox does not change that."
         elif [ "$V_GATE" = 'ok' ] && [ "$V_VNC_X11" = 1 ]; then cl_line WARN "Your VNC server was started before the toolbox set the sign-in at the screen right. Until its next start $text S pressed twice (stop, then start) starts it again."
         elif [ "$V_GATE" = 'ok' ]; then cl_line OK 'You can sign in at the screen of the VM while your VNC server runs: GNOME lets you in.'; fi
     elif [ "$V_VNC_X11" = 1 ]; then
         cl_line WARN "Your VNC server was started by its service, as after a start of the computer. While it runs, $text S stops it: use the toolbox in a text window at the screen (Ctrl+Alt+F3) or over SSH for that. Then sign in, and S starts it again: VNC and GNOME work side by side until the next restart."
-    elif [ "$V_BOOT" = 'yes' ] && [ "$V_KIND" != 'tight' ]; then
+    elif [ "$V_BOOT" = 'yes' ] && [ "$V_KIND" != 'tight' ] && ! cl_vnc_gate_there; then
         cl_line INFO 'After a restart of the computer GNOME does not let you sign in at the screen of the VM while your VNC server runs (it says "Session Already Running"). Then S stops the server, and after the sign-in S starts it again.'
     fi
     if [ "$V_SESS_READ" != 1 ]; then
         if [ -n "$V_DESK" ]; then cl_line '??' 'Who is signed in at the screen of the VM could not be read.'; fi
     elif [ -n "$V_AT_SCREEN" ]; then
         cl_line INFO "Signed in at the desktop on the screen of the VM: $V_AT_SCREEN."
-        if [[ " $V_AT_SCREEN " != *" $CL_PERSON "* ]]; then :
-        elif [ "$rh" = 1 ] && { [ "$V_DESK_ICE" = 1 ] || [ -z "$V_DESK" ]; }; then cl_line INFO 'That is you. The small desktop in VNC can be open at the same time. As long as you are signed in at the screen, the browser symbol in its bar does nothing: there Firefox opens from the menu.'
+        if [[ " $V_AT_SCREEN " != *" $CL_PERSON "* ]] || { [ "$rh" = 1 ] && [ "$V_MY_KIND" = 'other' ]; }; then :      # (what a server shows that was started without the toolbox is not known here)
+        elif [ "$rh" = 1 ] && [ "$V_VNC_GNOME" = 0 ] && { [ "$V_DESK_ICE" = 1 ] || [ -z "$V_DESK" ]; }; then cl_line INFO 'That is you. The small desktop in VNC can be open at the same time. As long as you are signed in at the screen, the browser symbol in its bar does nothing: there Firefox opens from the menu.'
+        elif [ "$V_SIDE" = 1 ]; then cl_line INFO 'That is you. VNC and the screen of the VM can be open at the same time. A few windows (the Terminal of GNOME, the file dialogs of some programs) then open at the screen of the VM, also when you work in VNC.'
         else cl_line WARN 'That is you. Some desktops do not start a second time for the same person: if the VNC window stays grey or empty, sign out at the screen of the VM first.'; fi
     elif [ -n "$V_DM" ]; then cl_line INFO 'Nobody is signed in at the desktop on the screen of the VM.'; fi
 
@@ -14879,10 +16047,15 @@ cl_vnc_page() {
     if [ -n "$text" ]; then
         cl_line OK "Installed: $text."
         if [ "$V_HAVE_TIGER" = 1 ] && [ "$V_HAVE_TIGHT" = 1 ]; then cl_vnc_kind_name "$V_KIND"; cl_line INFO "The toolbox uses $CL_OUT, the one this computer starts as \"vncserver\"."; fi
-        [ -n "$V_FROM" ] && cl_line INFO "It comes from the $V_FROM (tigervnc.org), not from Red Hat. It gets no updates together with the system."
-    elif [ "$rh" = 1 ]; then cl_line FAIL 'No VNC server that the toolbox can start is installed. This version of Red Hat has none of its own; F installs the one of the TigerVNC project.'
+        [ -n "$V_FROM" ] && cl_line INFO "It comes from the $V_FROM (tigervnc.org), not from $CL_SYSTEM_NAME. It gets no updates together with the system."
+    elif [ "$rh" = 1 ] && [ "$V_MY_KIND" = 'other' ]; then cl_line INFO 'No VNC server that the toolbox can start is installed. F installs one only when no other VNC server of yours runs.'
+    elif cl_vnc_ten; then cl_line FAIL "No VNC server that the toolbox can start is installed. This version of $CL_SYSTEM_NAME has none of its own; F installs the one of the TigerVNC project."
     else cl_line FAIL 'No VNC server that the toolbox can start is installed. F installs one (TigerVNC).'; fi
     [ -n "$V_CF_SYS" ] && cl_line FAIL "$V_CF_SYS"
+    if { [ "$V_SIDE" = 1 ] || { [ "$rh" = 1 ] && ! cl_vnc_nine; }; } && [[ ", $V_OTHERS," == *", $V_SHARING,"* ]]; then
+        cl_line INFO 'Also installed: the remote desktop of GNOME. It speaks RDP, not VNC; this page does not deal with it.'
+        V_OTHERS=", $V_OTHERS,"; V_OTHERS=${V_OTHERS/", $V_SHARING,"/,}; V_OTHERS=${V_OTHERS#,}; V_OTHERS=${V_OTHERS%,}; V_OTHERS=${V_OTHERS# }
+    fi
     [ -n "$V_OTHERS" ] && cl_line INFO "Also installed: $V_OTHERS. The toolbox shows these when they listen, but does not set them up."
     case $V_XRDP in
         1) cl_line INFO 'xrdp is installed. That is Remote Desktop (the Windows kind, port 3389), not VNC; this page does not deal with it.' ;;
@@ -14895,6 +16068,7 @@ cl_vnc_page() {
     else
         text=' (display :1 is port 5901, display :2 is port 5902, and so on)'
         for i in "${!V_L_PORT[@]}"; do if [ -n "${V_L_DISP[i]}" ] && [ "${V_L_PORT[i]}" != "$((5900 + V_L_DISP[i]))" ]; then text=''; fi; done
+        [ "$V_SIDE" = 0 ] || text=''                    # (there the server on display :2 usually has port 5901)
         cl_line '' "Running now$text:"
         printf -v row '%-8s %-6s %-14s %-12s %s' 'Display' 'Port' 'Whose' 'Program' 'Who can connect'
         cl_row "$row"
@@ -14909,13 +16083,17 @@ cl_vnc_page() {
             [ -z "${V_L_PROG[i]}" ] && printf -v row '%-8s %-6s %-14s %-12s %s' ":${V_L_DISP[i]:-?}" "${V_L_PORT[i]}" 'not known' 'not known' "${scope:0:28}"
             cl_row "$row"
         done
+        [ "$rh" = 0 ] || for i in "${!V_L_PORT[@]}"; do
+            if [[ ${V_L_PROG[i]} == gnome-remote* ]]; then cl_line INFO "Port ${V_L_PORT[i]} is the screen sharing of GNOME (Settings > Sharing > Screen Sharing). It shows the screen of the VM itself, not a desktop of its own, and it has its own settings there. The toolbox does not ask or change it."; fi
+        done
     fi
     if [ -n "$V_MY_PORT" ]; then
         case $V_MY_SCOPE in
             all) cl_line OK "Your server listens for other computers on port $V_MY_PORT." ;;
             local)
-                if [ "$rh" != 1 ] && [ "$bys" = 1 ]; then cl_line FAIL "Your server listens only for this computer itself (that is how TigerVNC starts when it is not told otherwise). No other computer can connect. F starts it again so that others can."
+                if [ "$rh" != 1 ] && [ "$bys" = 1 ] && [ "$V_MY_KIND" != 'unit' ]; then cl_line FAIL "Your server listens only for this computer itself (that is how TigerVNC starts when it is not told otherwise). No other computer can connect. F starts it again so that others can."
                 elif [ "$V_MY_KIND" = 'unit' ] && [ -n "$V_CF_SAY" ]; then cl_line FAIL 'Your server listens only for this computer itself (its settings say so). No other computer can connect. F puts the settings right and starts it again.'
+                elif [ "$V_SIDE" = 1 ] && [ "$V_CF_DO" = 1 ] && [ -z "$V_CF_SYS" ]; then cl_line FAIL 'Your server listens only for this computer itself. No other computer can connect. F puts its settings right and starts it again.'
                 elif [ "$V_MY_KIND" = 'unit' ] && [ -z "$V_CF_SYS" ]; then cl_line FAIL 'Your server listens only for this computer itself. No other computer can connect. Its settings do not say that any more, so a new start is enough: F starts it again.'
                 else cl_line FAIL 'Your server listens only for this computer itself. No other computer can connect.'; fi
                 ;;
@@ -14946,7 +16124,8 @@ cl_vnc_page() {
             other) cl_line FAIL "Port $V_MY_PORT answers, but not like a VNC server (it says: $V_RFB_TEXT)." ;;
             *) text="Port $V_MY_PORT is open, but nothing answered the toolbox there within a few seconds."; [ "$bys" = 0 ] || text+=' S stops and starts your server.'; cl_line FAIL "$text" ;;
         esac
-        if [ "$V_MY_KIND" = 'unit' ] || [ "$V_MY_KIND" = 'tiger' ]; then cl_line '' 'Logging out inside the VNC desktop ends the VNC server; S starts it again.'
+        if [ "$V_SIDE" = 1 ] && [ "$V_OLD$V_N_AGAIN" = 00 ]; then cl_line '' 'Logging out inside the VNC desktop closes the programs in it. A few seconds later a new desktop is there, and you connect again.'
+        elif [ "$V_MY_KIND" = 'unit' ] || [ "$V_MY_KIND" = 'tiger' ]; then cl_line '' 'Logging out inside the VNC desktop ends the VNC server; S starts it again.'
         elif [ "$V_MY_KIND" = 'tight' ]; then cl_line '' 'After a log-out inside the VNC desktop its window stays empty. S pressed twice (stop, then start) brings a new desktop.'
         elif [ "$rh" = 1 ]; then cl_line INFO "The service of TigerVNC does not run it: it was started by hand, or it is another program (${V_MY_PROG:-not known}). The toolbox does not stop or change it."
         elif [ "$V_MY_KIND" = 'other' ]; then cl_line INFO "It is not one of the VNC servers that the toolbox sets up (${V_MY_PROG:-not known}). The toolbox does not stop or change it."; fi
@@ -14957,10 +16136,12 @@ cl_vnc_page() {
         fi
     fi
     case $V_BOOT in
-        yes) cl_line OK "It starts by itself when the computer starts (the service $V_BOOT_UNIT${V_BOOT_DISP:+, display :$V_BOOT_DISP})." ;;
+        yes) cl_vnc_boot_line "$V_BOOT_UNIT" "$V_BOOT_DISP" ;;
         na) cl_line INFO 'This computer starts its services in another way than the toolbox knows (it has no systemd), so the toolbox cannot make a VNC server start with the computer here.' ;;
         *)
             if [ "$V_ROOTSELF" = 1 ] || [ -z "$V_HOME" ]; then :
+            elif [ -n "$V_TAKEN" ] && cl_vnc_service "$V_TAKEN" && cl_unit_enabled "$CL_OUT"; then cl_line WARN "It is set up to start with the computer on display :$V_TAKEN (the service $CL_OUT). But something else has that display now, usually the desktop at the screen of the VM, and then it cannot start."
+            elif [ -n "$V_OLD_BOOT" ]; then text=${V_OLD_BOOT#*@:}; cl_vnc_boot_line "$V_OLD_BOOT" "${text%.service}"
             elif cl_vnc_fix boot; then cl_line WARN 'The toolbox found nothing that starts your VNC server when the computer starts: after a restart it is gone until somebody starts it. F sets that up.'
             elif [ "${V_MY_KIND:-$V_KIND}" = 'tight' ] && cl_vnc_tight_of; then cl_line INFO "Your VNC server does not start by itself when the computer starts: there is one service for that ($V_TIGHT_UNIT), and it starts the VNC server of $CL_OUT. S starts yours."
             else cl_line INFO 'The toolbox found nothing that starts your VNC server when the computer starts.'; fi
@@ -14976,7 +16157,7 @@ cl_vnc_page() {
             elif [ "$V_FW" = 'firewalld' ] && [ "$rh" = 1 ]; then cl_vnc_fwd_line "$port"
             elif [ "$V_FW" = 'ufw' ] && [ "$V_FW_DENY" = 1 ]; then cl_line FAIL "The firewall of this computer (ufw) has a rule that refuses port $port ($V_FW_RULE). F opens the port all the same, after its question; U brings that rule back."
             elif [ "$V_FW" = 'ufw' ]; then cl_line FAIL "The firewall of this computer (ufw) is on and does not let port $port in. F opens that one port; the firewall stays on."
-            else cl_line FAIL "The firewall of this computer (firewalld) is on and does not let port $port in. The toolbox does not change firewalld: port $port (TCP) has to be added to its settings by hand."; fi
+            else cl_line FAIL "The firewall of this computer (firewalld) is on and does not let port $port in. This page does not change firewalld on this system. \"Who can reach this program?\" (in Network and firewall) can open the port: P there, then F."; fi
             ;;
         other)
             text='ufw or firewalld'
@@ -14999,7 +16180,7 @@ cl_vnc_page() {
             has)
                 cl_line OK "You have a VNC password (kept scrambled in $V_PWFILE). It is a password of its own, not the one of your account. P sets a new one."
                 if [ "$V_PW_OPEN" != 1 ]; then :
-                elif [ "$rh" = 1 ]; then cl_line FAIL 'Other people on this computer can read your VNC password file. With such a file TigerVNC does not start. F corrects its rights, so that only you can read it.'
+                elif cl_vnc_by_unit; then cl_line FAIL 'Other people on this computer can read your VNC password file. With such a file TigerVNC does not start. F corrects its rights, so that only you can read it.'
                 else cl_line WARN 'Other people on this computer can read your VNC password file. P writes it again so that only you can.'; fi
                 ;;
             none)
@@ -15024,7 +16205,15 @@ cl_vnc_page() {
             fi
         elif [ "$V_SS_OK" = 1 ]; then
             cl_line FAIL 'Your VNC server is not running. F sets up everything that is missing and starts it; S only starts it.'
-            [ -n "$V_NEW_WHY" ] && [ -n "$V_NEW_DISP" ] && cl_line INFO "Display :1 cannot be used ($V_NEW_WHY), so the toolbox would take display :$V_NEW_DISP, port $port."
+            [ -n "$V_GIVEN_UP" ] && cl_line WARN "TigerVNC's service for it ($V_GIVEN_UP) has started it several times within two minutes and has given up. S or F starts it again."
+            if [ -n "$V_TAKEN" ]; then
+                text="TigerVNC's list (/etc/tigervnc/vncserver.users) gives display :$V_TAKEN to you, but something else has it now, usually the desktop at the screen of the VM. So your VNC server cannot start there."
+                [ -z "$V_NEW_DISP" ] || text+=" F and S start it on display :$V_NEW_DISP, port $port."
+                [[ $V_OURS == *" $V_TAKEN "* ]] || text+=' The line in the list stays: the toolbox did not write it.'
+                cl_line WARN "$text"
+            elif [ -n "$V_NEW_WHY" ] && [ -n "$V_NEW_DISP" ]; then cl_line INFO "Display :1 cannot be used ($V_NEW_WHY), so the toolbox would take display :$V_NEW_DISP, port $port."; fi
+            if [ "${#V_SPARE[@]}" -gt 0 ]; then cl_vnc_spare_text ''; cl_line INFO "This page has set up VNC for you on another display before, $CL_OUT. F and S take that one away when they start your server: two VNC servers of one person get in each other's way."; fi
+            if [ "$V_ONE_ON" = 1 ]; then cl_line INFO "When F or S start your server on display :$V_NEW_DISP, they switch the service vncserver@:1.service off: two VNC servers of one person get in each other's way."; fi
             [ -z "$V_NEW_WHY" ] && [ "$V_NEW_OWN" = 1 ] && [ "$V_NEW_DISP" != 1 ] && cl_line INFO "Your name stands for display :$V_NEW_DISP in TigerVNC's list (/etc/tigervnc/vncserver.users), so the toolbox takes that one, port $port."
         fi
         [ -n "$V_CF_SAY" ] && [ -n "$V_KIND" ] && cl_line WARN "$V_CF_SAY F and S do that before they start the server; U brings the file from before back."
@@ -15104,7 +16293,7 @@ cl_vnc_pwtool() {
     local name
     CL_OUT=''
     case $1 in
-        tiger) for name in tigervncpasswd vncpasswd; do if cl_have "$name"; then CL_OUT=$name; return 0; fi; done ;;
+        tiger | unit) for name in tigervncpasswd vncpasswd; do if cl_have "$name"; then CL_OUT=$name; return 0; fi; done ;;
         tight) for name in tightvncpasswd vncpasswd; do if cl_have "$name"; then CL_OUT=$name; return 0; fi; done ;;
     esac
     for name in vncpasswd tigervncpasswd tightvncpasswd; do if cl_have "$name"; then CL_OUT=$name; return 0; fi; done
@@ -15167,12 +16356,12 @@ cl_vnc_scope() {
 }
 
 cl_vnc_unit_down() {
-    # Red Hat: cl_vnc_stop for a server that TigerVNC's service runs (V_MY_*). The service ends the server and its desktop. A helper program of
+    # cl_vnc_stop for a server that TigerVNC's service runs (V_MY_*). The service ends the server and its desktop. A helper program of
     # that session (ssh-agent) stays behind, one more with every start: so the rest of exactly this session is ended too, and no other one
     local disp=$V_MY_DISP port=$V_MY_PORT scope id
     [[ $disp =~ ^[0-9]{1,2}$ ]] || { V_WHY='the toolbox could not tell which display it uses'; return 1; }
     cl_vnc_scope "$V_MY_PID"; scope=$CL_OUT             # (after the stop nothing says any more which session it was)
-    cl_run systemctl stop "vncserver@:$disp.service"
+    cl_vnc_service "$disp"; cl_run systemctl stop "$CL_OUT"
     if [ "$CL_DRYRUN" != 1 ]; then
         sleep 1
         cl_vnc_read_listen; cl_vnc_find_mine "$disp"
@@ -15184,6 +16373,312 @@ cl_vnc_unit_down() {
         if [ "$CL_OUT" = 'tigervnc' ]; then cl_run systemctl stop "$scope"; fi
     fi
     return 0
+}
+
+cl_vnc_desk_text() {
+    # -> CL_OUT: the start file of the VNC desktop beside GNOME
+    IFS= read -r -d '' CL_OUT <<'DESKTOP' || true
+#!/bin/sh
+# Written by the CyberLAB toolbox (Remote desktop (VNC)). It starts the small desktop (Xfce) in your VNC session.
+# To take it away: in the CyberLAB toolbox, Remote desktop (VNC) > U.
+if [ "${1:-}" != 'desktop' ]; then
+    case ${SHELL##*/} in tcsh | csh) exec "$SHELL" -c "exec '$0' desktop" ;; esac
+    exec "${SHELL:-/bin/sh}" -l -c "exec '$0' desktop"
+fi
+unset WAYLAND_DISPLAY
+export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" XDG_CURRENT_DESKTOP=XFCE DESKTOP_SESSION=xfce XDG_SESSION_DESKTOP=xfce
+export XDG_DATA_DIRS="/usr/share/xfce4:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+
+# Some windows, like the file dialogs of Firefox, are drawn by services of your account. They open here as long as you are not signed in at the
+# screen of the computer as well. When you sign in there later, they start anew and open there.
+screen=0
+for s in $(loginctl show-user "$(id -u)" -p Sessions --value); do
+    case $(loginctl show-session "$s" -p Seat -p State -p Type | sort | tr '\n' ' ') in 'Seat=seat'*' State='[ao]*' Type='[wx]*) screen=1 ;; esac
+done
+if [ "$screen" = 0 ]; then
+    dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+    systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service
+    (while sleep 10 && kill -0 $$; do
+        if systemctl --user is-active -q graphical-session.target; then systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service; exit; fi
+    done) &
+fi
+
+export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
+tigervncconfig -nowin &
+exec startxfce4
+DESKTOP
+    CL_OUT=${CL_OUT%$'\n'}
+}
+
+cl_vnc_dropin() {
+    # cl_vnc_dropin DISPLAY -> CL_OUT: the small file that adds to TigerVNC's service for that display (beside GNOME)
+    cl_vnc_service "$1"
+    CL_OUT="$V_ROOT/etc/systemd/system/$CL_OUT.d/cyberlab.conf"
+}
+
+cl_vnc_side_need() {
+    # cl_vnc_side_need DISPLAY - beside GNOME, the two files that go with the settings -> V_N_DESK (the start file of the desktop) and V_N_AGAIN (the small file of the
+    # service): 0 it is in place, 1 it is missing, empty or cannot be run, 2 it says something else (with V_N_ALL 0 that counts as in place). 0 when there is something to write, else 1,
+    # also when it is not that way
+    local file="$V_CONFDIR/$V_DESK_FILE" now
+    V_N_DESK=0; V_N_AGAIN=0
+    [ "$V_SIDE" = 1 ] || return 1
+    if [ -n "$V_CF_FREE" ]; then :                      # (a line of the person names another start file)
+    elif [ ! -s "$file" ] || [ ! -x "$file" ] || ! cl_read_own "$V_AS" "$file"; then V_N_DESK=1
+    else
+        now=$CL_OUT; cl_vnc_desk_text
+        [ "$now" = "$CL_OUT" ] || V_N_DESK=2
+    fi
+    cl_vnc_dropin "$1"; file=$CL_OUT
+    if [ ! -s "$file" ] || ! cl_read cat -- "$file"; then V_N_AGAIN=1
+    elif [ "$CL_OUT" != "$V_AGAIN" ]; then V_N_AGAIN=2; fi
+    if [ "$V_N_ALL" = 0 ]; then V_N_DESK=${V_N_DESK/2/0}; V_N_AGAIN=${V_N_AGAIN/2/0}; fi
+    [ "$V_N_DESK$V_N_AGAIN" != 00 ]
+}
+
+cl_vnc_side_files() {
+    # cl_vnc_side_files DISPLAY - beside GNOME: writes what cl_vnc_side_need misses, and systemd reads its files again. -> 1 and V_WHY
+    local file
+    cl_vnc_side_need "$1"
+    if [ "$V_N_DESK" != 0 ]; then
+        file="$V_CONFDIR/$V_DESK_FILE"
+        cl_vnc_desk_text
+        cl_write_own "$V_AS" "$file" 0755 "$CL_OUT" || { V_WHY="the start file $file could not be written"; return 1; }
+    fi
+    if [ "$V_N_AGAIN" != 0 ]; then
+        cl_vnc_dropin "$1"; file=$CL_OUT
+        cl_run mkdir -p -m 0755 -- "${file%/*}" && cl_write_file "$file" 0644 "$V_AGAIN" || { V_WHY="the file $file could not be written"; return 1; }
+    fi
+    cl_run systemctl daemon-reload
+    return 0
+}
+
+cl_vnc_side_note() {
+    # cl_vnc_side_note DISPLAY - beside GNOME: the record that is open says that the server of the person on DISPLAY needs the lines in the settings file, the start
+    # file (the note "desktop") and the small file of the service (the note "again"). They leave with the last record that says so (cl_vnc_side_back). On Red Hat only the
+    # first note, for the lines in the settings file: it has neither of the two files. And the port, when it is not the usual one of the display (cl_vnc_5901)
+    if [ "$V_SEAT" = 1 ]; then cl_undo_note desktop "$V_AS"; fi
+    if [ "$V_SIDE" = 1 ]; then cl_undo_note again "$1"
+    elif [ "$V_SEAT$V_CF_PORT" = 15901 ]; then cl_undo_note port "5901 $V_AS"; fi
+}
+
+cl_vnc_side_share() {
+    # cl_vnc_side_share DISPLAY PORT - beside GNOME: the record that is open also names what an older one has set up and this server goes on using: the line in TigerVNC's list, the start with
+    # the computer, the server itself, the open PORT. So each of them leaves with the last record that names it. And it says what cl_vnc_side_move is going to take away: "moved NAME 1lua",
+    # for display :1 the line in the list, the service (switched on) and its small file. "1s" and "1u" (Red Hat): only the service gives way (V_ONE_ON), which somebody else has switched on
+    # (s) or an older record of the toolbox (u)
+    local n unit text='' key value fw='ufw'
+    [ "$V_SEAT" = 1 ] || return 0
+    if cl_vnc_rh && [ "$V_FW" != 'ufw' ]; then fw='fwd_port'; fi
+    cl_vnc_service "$1"; unit=$CL_OUT
+    if [ "$enter" != 1 ] && [[ $V_OURS == *" $1 "* ]]; then cl_undo_note list "$1 $V_AS"; fi
+    if ! cl_undo_get "$CL_UNDO_DIR" unit && cl_unit_enabled "$unit" && { cl_vnc_noted '' unit "$unit $V_AS" || cl_vnc_noted '' unit "$unit"; }; then cl_undo_note unit "$unit $V_AS"; fi
+    if ! cl_undo_get "$CL_UNDO_DIR" stop && cl_vnc_noted '' stop "unit $1 $V_AS"; then cl_undo_note stop "unit $1 $V_AS"; fi
+    if ! cl_undo_get "$CL_UNDO_DIR" "$fw" && cl_vnc_noted '' "$fw" "$2"; then
+        # (with everything that brings an older rule back; firewalld: with the zones)
+        while IFS=$'\t' read -r key value; do case $key in ufw* | fwd_*) cl_undo_note "$key" "$value" ;; esac; done <"$V_NOTED/notes.tsv"
+    fi
+    for n in ${V_SPARE[@]+"${V_SPARE[@]}"}; do
+        text+=" ${n}l"
+        cl_vnc_service "$n"; if cl_unit_enabled "$CL_OUT"; then text+='u'; fi
+        cl_vnc_dropin "$n"; if [ -e "$CL_OUT" ]; then text+='a'; fi
+    done
+    if [ "$V_ONE_ON" = 1 ]; then cl_vnc_service 1; if cl_vnc_noted '' unit "$CL_OUT $V_AS"; then text+=' 1u'; else text+=' 1s'; fi; fi
+    [ -z "$text" ] || cl_undo_note moved "$V_AS$text"
+}
+
+cl_vnc_side_move() {
+    # cl_vnc_side_move DISPLAY - beside GNOME, when the server of the person runs on DISPLAY: what this page has set up for the same person on other displays (V_SPARE) is taken away, and
+    # the service of display :1 is switched off (V_ONE_ON). -> 1 and V_WHY
+    local n unit bad=''
+    [ "${#V_SPARE[@]}" -gt 0 ] || [ "$V_ONE_ON" = 1 ] || return 0
+    for n in ${V_SPARE[@]+"${V_SPARE[@]}"}; do
+        [ "$n" != "$1" ] || continue
+        if cl_vnc_unit_dead "$n"; then cl_busy "Stopping the old service of display :$n. That can take up to two minutes..."; fi
+        cl_vnc_service "$n"; unit=$CL_OUT
+        if cl_unit_enabled "$unit"; then cl_run systemctl disable "$unit" || bad+="${bad:+; }the service ${unit%.service} could not be switched off"; fi
+        if cl_vnc_unit_runs "$unit"; then cl_run systemctl stop "$unit" || bad+="${bad:+; }the service ${unit%.service} could not be stopped"; fi
+        cl_vnc_list_take "$n" "$V_AS" || bad+="${bad:+; }$V_WHY"
+        cl_vnc_again_off "$n" || bad+="${bad:+; }$V_WHY"
+    done
+    if [ "$V_ONE_ON" = 1 ]; then cl_vnc_service 1; unit=$CL_OUT; cl_run systemctl disable "$unit" || bad+="${bad:+; }the service ${unit%.service} could not be switched off"; fi
+    [ "$V_SIDE" = 0 ] || cl_run systemctl daemon-reload             # (for the small file of the service)
+    V_WHY=$bad
+    [ -z "$bad" ]
+}
+
+cl_vnc_moved() {
+    # cl_vnc_moved RECORD_DIR -> CL_OUT: what its notes "moved" say, all of them in one line (NAME 1lu 2l). A record gets more than one when an older one goes first, see cl_vnc_moved_back
+    local key value name='' items=''
+    CL_OUT=''
+    [ -r "$1/notes.tsv" ] || return 1
+    while IFS=$'\t' read -r key value; do if [ "$key" = 'moved' ]; then name=${value%% *}; items+=" ${value#* }"; fi; done <"$1/notes.tsv"
+    CL_OUT="$name$items"
+    [ -n "$name" ]
+}
+
+cl_vnc_moved_back() {
+    # cl_vnc_moved_back RECORD_DIR [ask] - put back, beside GNOME: what cl_vnc_side_move took away for this record comes back, as far as the record that had set it up is still there. (Not while a
+    # newer record counts on another display. On Red Hat the next one takes the note over then, so that it comes back with the last of them, in whatever order they go.) -> 1 and V_WHY.
+    # ask: nothing is changed -> CL_OUT, the displays it would be about (':1, :3'; on Red Hat only those of which something is missing now), and V_MOVED_ON 1: it starts with the computer again.
+    # V_MOVED_OWN: a service that is switched on again without its line: the toolbox did not write that one (Red Hat)
+    local dir=$1 name='' items='' item n unit file text='' bad='' line on small V_SIDE=1 V_SEAT=1
+    if cl_vnc_rh; then V_SIDE=0; fi
+    V_WHY=''; V_MOVED_ON=0; V_MOVED_OWN=''
+    cl_vnc_moved "$dir" && read -r name items <<<"$CL_OUT"
+    CL_OUT=''
+    [ -n "$name" ] || return 0
+    if cl_vnc_noted "$dir" desktop "$name" newer; then
+        [ "$V_SIDE$CL_DRYRUN${2:-}" != 00 ] || CL_UNDO_DIR=$V_NOTED cl_undo_note moved "$name $items"
+        return 0
+    fi
+    cl_vnc_person_env "$name" || { CL_OUT=''; return 0; }
+    cl_vnc_ours; cl_vnc_read_users
+    [ "$V_SIDE" = 0 ] || ! [[ " $items" =~ \ [0-9]+lu ]] || V_MOVED_ON=1
+    for item in $items; do
+        if [[ $item =~ ^([0-9]{1,2})[su]$ ]]; then
+            n=${BASH_REMATCH[1]}; cl_vnc_service "$n"; unit=$CL_OUT
+            [ "${V_USERS[n]-}" = "$name" ] && { [[ $item == *s ]] || cl_vnc_noted "$dir" unit "$unit $name"; } && ! cl_unit_enabled "$unit" || continue
+            V_MOVED_OWN=$unit
+            [ -n "${2:-}" ] || cl_run systemctl enable "$unit" || bad+="${bad:+; }the service ${unit%.service} could not be switched on again"
+        fi
+        [[ $item =~ ^([0-9]{1,2})l(u?)(a?)$ ]] || continue
+        n=${BASH_REMATCH[1]}; item=${BASH_REMATCH[2]}${BASH_REMATCH[3]}
+        # (somebody else can have that display by now)
+        [[ $V_OURS == *" $n "* ]] && [ "${V_USERS[n]-$name}" = "$name" ] && [[ ", $text," != *", :$n,"* ]] || continue
+        cl_vnc_dropin "$n"; file=$CL_OUT; cl_vnc_service "$n"; unit=$CL_OUT
+        line=0; on=0; small=0
+        [ -n "${V_USERS[n]+x}" ] || line=1
+        if [[ $item == u* ]] && { cl_vnc_noted "$dir" unit "$unit $name" || cl_vnc_noted "$dir" unit "$unit"; } && ! cl_unit_enabled "$unit"; then on=1; fi
+        if [[ $item == *a ]] && cl_vnc_noted "$dir" again "$n" && [ ! -e "$file" ]; then small=1; fi
+        [ "$V_SIDE$line$on$small" != 0000 ] || continue
+        text+="${text:+, }:$n"
+        [[ $item != u* ]] || V_MOVED_ON=1
+        [ -z "${2:-}" ] || continue
+        [ "$line" = 0 ] || cl_vnc_list_put "$n" || bad+="${bad:+; }$V_WHY"
+        [ "$on" = 0 ] || cl_run systemctl enable "$unit" || bad+="${bad:+; }the service ${unit%.service} could not be switched on again"
+        [ "$small" = 0 ] || { cl_run mkdir -p -m 0755 -- "${file%/*}" && cl_write_file "$file" 0644 "$V_AGAIN"; } || bad+="${bad:+; }the file $file could not be written"
+    done
+    CL_OUT=$text; V_WHY=$bad
+    [ -z "$bad" ]
+}
+
+cl_vnc_side_put() {
+    # cl_vnc_side_put DISPLAY - beside GNOME, while the server of the person runs there: writes what its next start needs, and takes a set-up on another display away. -> 1 and V_WHY
+    cl_vnc_unit_line "$1" || return 1
+    cl_vnc_conf_plan
+    if [ "$V_CF_DO" = 1 ]; then cl_vnc_conf_write "$V_CF_NEW" || return 1; fi
+    if [ "$V_SIDE" = 1 ]; then cl_vnc_side_files "$1" || return 1; fi
+    cl_vnc_side_move "$1"
+}
+
+cl_vnc_side_keep() {
+    # cl_vnc_side_keep NAME - put back, beside GNOME: a record has brought the settings file from before back, but another one still counts on the lines of the toolbox in it. So they are
+    # written again. -> 1 and V_WHY
+    local V_SIDE=1 V_SEAT=1
+    [ "$CL_DRYRUN" != 1 ] && cl_vnc_person_env "$1" || return 0
+    cl_vnc_ours
+    # (there the lines say which desktop it is, and a GNOME that somebody set up by hand has none)
+    if cl_vnc_rh; then V_SIDE=0; cl_vnc_read_desktop; cl_vnc_read_users; cl_vnc_gnome_own; fi
+    cl_vnc_read_listen; cl_vnc_find_mine; cl_vnc_conf_plan
+    [ "$V_CF_DO" = 0 ] || cl_vnc_conf_write "$V_CF_NEW"
+}
+
+cl_vnc_again_off() {
+    # cl_vnc_again_off DISPLAY - beside GNOME: the small file of the service for that display is taken away, and nothing is left to say about its last start. -> 1 and V_WHY
+    local file unit
+    V_WHY=''
+    cl_vnc_dropin "$1"; file=$CL_OUT
+    cl_vnc_service "$1"; unit=$CL_OUT
+    if [ -e "$file" ]; then
+        cl_run rm -f -- "$file" || V_WHY="the file $file could not be taken away"
+        cl_run rmdir --ignore-fail-on-non-empty -- "${file%/*}"
+    fi
+    if cl_read systemctl show -p ActiveState --value "$unit" && [ "$CL_OUT" = 'failed' ]; then cl_run systemctl reset-failed "$unit"; fi
+    [ -z "$V_WHY" ]
+}
+
+cl_vnc_side_back() {
+    # cl_vnc_side_back RECORD_DIR - put back, beside GNOME: what cl_vnc_side_note has noted, when no other record needs it any more. -> 1 and V_WHY
+    local dir=$1 name='' disp='' file bad=''
+    if cl_undo_get "$dir" desktop; then name=$CL_OUT; fi
+    if cl_undo_get "$dir" again; then disp=$CL_OUT; fi
+    if [ -z "$name" ]; then :
+    elif cl_vnc_noted "$dir" desktop "$name"; then
+        file='the start file of the VNC desktop'
+        if cl_vnc_rh; then file='the VNC password'; fi
+        cl_log INFO "$file of $name and its settings stay: another change of this page needs them"
+    elif cl_vnc_person_env "$name"; then
+        if cl_vnc_rh; then cl_vnc_read_desktop; fi                  # (which desktop the lines can name)
+        cl_vnc_conf_clean "$dir" || bad=$V_WHY
+        # (its name is one of the toolbox: also what somebody has made of it goes)
+        for file in "$V_HOME/.vnc/$V_DESK_FILE" "$V_HOME/.config/tigervnc/$V_DESK_FILE"; do
+            if [ ! -e "$file" ] && [ ! -L "$file" ]; then continue; fi
+            cl_as "$V_AS"
+            cl_run ${CL_AS[@]+"${CL_AS[@]}"} rm -f -- "$file" || bad="${bad:+$bad; }the start file $file could not be taken away"
+        done
+    fi
+    if [[ $disp =~ ^[0-9]{1,2}$ ]] && ! cl_vnc_noted "$dir" again "$disp"; then cl_vnc_again_off "$disp" || bad="${bad:+$bad; }$V_WHY"; fi
+    V_WHY=$bad
+    [ -z "$bad" ]
+}
+
+cl_vnc_conf_write() {
+    # cl_vnc_conf_write TEXT - a new text for the person's settings file (V_CONF), which keeps its rights. -> 1 and V_WHY
+    local mode=''
+    cl_as "$V_AS"
+    if [ -e "$V_CONF" ]; then
+        cl_read_own "$V_AS" "$V_CONF" || { V_WHY="your settings file $V_CONF could not be read"; return 1; }
+        cl_read ${CL_AS[@]+"${CL_AS[@]}"} stat -L -c %a -- "$V_CONF"; mode=$CL_OUT
+    fi
+    [[ $mode =~ ^[0-7]{3,4}$ ]] || mode=0644
+    cl_write_own "$V_AS" "$V_CONF" "$mode" "$1" || { V_WHY="your settings file $V_CONF could not be written"; return 1; }
+}
+
+cl_vnc_conf_clean() {
+    # cl_vnc_conf_clean RECORD_DIR [old] - put back: takes the lines that cl_vnc_conf_plan wrote below V_ROWS_MARK (Red Hat: V_SEAT_MARK) out of the settings file of the person
+    # (V_CONF) again, and the one that names the start file wherever it stands. Every other line stays letter for letter, also one of ours that somebody has
+    # changed. Of a file that holds nothing else nothing is left. old: the lines of cl_vnc_boot_on instead, below its mark. -> 1 and V_WHY
+    local line new='' ours=$'\n' mark=$V_ROWS_MARK on=0 n=0 stop=0 row first='$' kinds='VncAuth,TLSVnc'
+    local -a more=()
+    # (a trial run has not put the file of this record back, so the lines still stand there)
+    if [ "$CL_DRYRUN" = 1 ] && grep -Fq $'\t'"$V_CONF"$'\t' "$1/files.tsv" 2>/dev/null; then return 0; fi
+    cl_vnc_text "$V_CONF" "$V_AS" || { V_WHY="the settings file $V_CONF could not be read"; return 1; }
+    [ -n "$CL_OUT" ] || return 0
+    line=${CL_OUT%$'\n'}
+    [ -z "${2:-}" ] || mark="$V_MARK To take it away: U on that page."
+    ! cl_vnc_conf_plain || first='[A-Za-z]'
+    if cl_vnc_rh; then mark=$V_SEAT_MARK; kinds='vncauth,tlsvnc'; more=('nolisten tcp' 'session icewm-session' "session $V_DESK_FIRST"); fi
+    for row in 'interface all' 'localhost no' "securitytypes $kinds" 'rfbport 5901' 'depth 24' "geometry $V_GEOMETRY" ${more[@]+"${more[@]}"}; do cl_vnc_conf_row "${row% *}" "${row#* }"; ours+="$CL_OUT"$'\n'; done
+    [ -z "${2:-}" ] || ours+="$V_BOOT_REMARK"$'\n'
+    while IFS= read -r line; do
+        # (the line that ends the statement of the person above ours goes with them)
+        if [ "$line" = "$V_PERL_STOP" ]; then stop=1; continue; fi
+        if [ "$line" = "$mark" ]; then on=1; n=1; stop=0; continue; fi
+        if [ "$stop" = 1 ]; then new+="$V_PERL_STOP"$'\n'; stop=0; fi
+        # shellcheck disable=SC2053
+        [[ $line == $first* || $line == "$V_BOOT_REMARK" ]] || on=0
+        if [ "$on" = 1 ] && [[ $ours == *$'\n'"$line"$'\n'* ]]; then n=1; continue; fi
+        if [ -z "${2:-}" ] && [[ $line == *"/$V_DESK_FILE"* ]] && cl_vnc_side_mine "$line"; then n=1; continue; fi
+        new+="$line"$'\n'
+    done <<<"$line"
+    [ "$n" = 1 ] || return 0
+    if [ -n "$new" ]; then cl_vnc_conf_write "${new%$'\n'}" && return 0
+    else
+        cl_as "$V_AS"
+        cl_run ${CL_AS[@]+"${CL_AS[@]}"} rm -f -- "$V_CONF" && return 0
+    fi
+    V_WHY="the settings file $V_CONF could not be set right"
+    return 1
+}
+
+cl_vnc_side_next() {
+    # Beside GNOME, before the question of F: a restart gives the server the display and the port of a new start, and they need not be the ones of the server that
+    # runs now (1.4.0 and older took port 5902 with display :2). So the firewall is judged for that port
+    [ "$V_SEAT" = 1 ] && cl_vnc_fix restart && [ -n "$V_NEW_DISP" ] || return 0
+    V_PORT=${V_CF_PORT:-$((5900 + V_NEW_DISP))}
+    cl_vnc_read_firewall
+    cl_vnc_judge
 }
 
 cl_vnc_list_text() {
@@ -15243,7 +16738,8 @@ cl_vnc_list_old() {
     who=$CL_OUT
     cl_vnc_list_text || return 1
     copy=$CL_OUT
-    cl_vnc_list_write "$now" && cl_vnc_list_take "$n" "$who" && cl_vnc_list_text || return 1
+    # (a newer record beside GNOME can count on that line, too)
+    cl_vnc_list_write "$now" && { cl_vnc_noted "$1" list "$n $who" || cl_vnc_list_take "$n" "$who"; } && cl_vnc_list_text || return 1
     # (those versions lost the empty lines at the end of the list: when nothing else is different, the copy is the right one)
     now=$(printf '%s' "$CL_OUT")
     [ "$now" != "$(printf '%s' "$copy")" ] || cl_vnc_list_write "$copy"
@@ -15280,7 +16776,7 @@ cl_vnc_unit_theirs() {
 }
 
 cl_vnc_unit_line() {
-    # cl_vnc_unit_line DISPLAY - Red Hat: the person's name for that display in the list of TigerVNC, when it is not there yet. -> 1 and V_WHY
+    # cl_vnc_unit_line DISPLAY - the person's name for that display in the list of TigerVNC, when it is not there yet. -> 1 and V_WHY
     local disp=$1
     [ "$CL_DRYRUN" = 1 ] || cl_vnc_read_users           # (a trial run writes nothing: there the line is only remembered)
     if [ -n "${V_USERS[disp]+x}" ]; then
@@ -15293,42 +16789,77 @@ cl_vnc_unit_line() {
 }
 
 cl_vnc_unit_files() {
-    # cl_vnc_unit_files DISPLAY START - Red Hat: looks once more, right before the record, and tells the caller what will be written: enter=1 (the
-    # person's name in TigerVNC's list), own (files in the home folder). START '': the server is not started, and only a start writes the settings
+    # cl_vnc_unit_files DISPLAY START - looks once more, right before the record, and tells the caller what will be written: enter=1 (the
+    # person's name in TigerVNC's list), own (files in the home folder), files (other files), side=1 (beside GNOME: something that cl_vnc_side_note or cl_vnc_side_share
+    # notes; Red Hat: a set-up on another display is taken away, or a service switched off). START '': the settings and what goes with them are not written, only a start does that
+    # (beside GNOME also F's step "side")
     cl_vnc_read_users; cl_vnc_conf_plan
     [ -n "${V_USERS[$1]+x}" ] || enter=1
-    if [ -n "$2" ] && [ "$V_CF_DO" = 1 ] && ! cl_vnc_saved "$V_CONF"; then own+=("$V_CONF"); fi
+    if [ -n "$2" ] && [ "$V_CF_DO" = 1 ] && ! cl_vnc_saved "$V_CONF"; then
+        own+=("$V_CONF")
+        # (TigerVNC gives that one its newer name at the next start)
+        [[ $V_CONF != */vnc.conf ]] || own+=("${V_CONF%/*}/tigervnc.conf")
+    fi
+    if [ "$V_SIDE" = 1 ] && [ -n "$2" ]; then
+        if cl_vnc_side_need "$1" || [ "$V_CF_DO" = 1 ] || [ "${#V_SPARE[@]}" -gt 0 ]; then side=1; fi
+        # (one that is missing is known by the note. Of one that somebody has changed there is a copy)
+        if [ "$V_N_DESK" != 0 ] && [ -e "$V_CONFDIR/$V_DESK_FILE" ]; then own+=("$V_CONFDIR/$V_DESK_FILE"); fi
+        cl_vnc_dropin "$1"
+        if [ "$V_N_AGAIN" != 0 ] && [ -e "$CL_OUT" ]; then files+=("$CL_OUT"); fi
+    elif [ -n "$2" ] && { [ "${#V_SPARE[@]}" -gt 0 ] || [ "$V_ONE_ON" = 1 ]; }; then side=1; fi
 }
 
 cl_vnc_unit_words() {
     # cl_vnc_unit_words DISPLAY -> CL_OUT: what cl_vnc_unit_up would write, as sentences behind another one ('' when nothing)
-    local text=''
+    local text='' line
     [ -n "${V_USERS[$1]+x}" ] || text=" For that your name is entered for display :$1 in TigerVNC's list (/etc/tigervnc/vncserver.users)."
     if [ -n "$V_CF_ADD" ] && [ -e "$V_CONF" ]; then text+=" Your settings file $V_CONF gets the lines that are missing in it ($V_CF_ADD)."
     elif [ -n "$V_CF_ADD" ]; then text+=" And your settings file for it is written, $V_CONF ($V_CF_ADD)."; fi
-    CL_OUT="$text${V_CF_SAY:+ $V_CF_SAY}"
+    text+=${V_CF_SAY:+ $V_CF_SAY}
+    if cl_vnc_side_need "$1"; then
+        case $V_N_DESK in
+            1) text+=" The start file of that desktop is written, $V_CONFDIR/$V_DESK_FILE." ;;
+            2) text+=" The start file of that desktop is written anew, because somebody has changed it, $V_CONFDIR/$V_DESK_FILE." ;;
+        esac
+        cl_vnc_dropin "$1"
+        case $V_N_AGAIN in
+            1) text+=" A small file lets TigerVNC's service start the desktop again by itself when it ends, $CL_OUT." ;;
+            2) text+=" The small file with which TigerVNC's service starts the desktop again by itself is written anew, because somebody has changed it, $CL_OUT." ;;
+        esac
+    fi
+    if [ "${#V_SPARE[@]}" -gt 0 ]; then
+        cl_vnc_spare_text ' is taken away for it'; text+=" The set-up of this page on $CL_OUT: two VNC servers of one person get in each other's way."
+        for line in "${V_SPARE[@]}"; do
+            cl_vnc_service "$line"
+            if cl_vnc_unit_dead "$line"; then text+=" TigerVNC's service for display :$line still counts as running, although its server could not start there: it is stopped, and that can take up to two minutes."
+            elif [ "$line" != "$V_MY_DISP" ] && cl_vnc_unit_runs "$CL_OUT"; then text+=" The VNC server on display :$line is stopped: the programs that are open in it are closed, and work in them that is not saved is lost."; fi
+        done
+    fi
+    if [ "$V_ONE_ON" = 1 ]; then text+=" The service vncserver@:1.service is switched off for it: after a restart it could start a second VNC server for you, on display :1, and two VNC servers of one person get in each other's way. The line for display :1 in TigerVNC's list stays."; fi
+    CL_OUT=$text
 }
 
 cl_vnc_unit_up() {
-    # cl_vnc_unit_up DISPLAY - Red Hat: writes what TigerVNC's service needs, starts it and waits for the server (V_MY_*). What it writes was
+    # cl_vnc_unit_up DISPLAY - writes what TigerVNC's service needs, starts it and waits for the server (V_MY_*). What it writes was
     # saved for "Put it back" by the caller. -> 1 and V_WHY
-    local disp=$1 mode='' since try
+    local disp=$1 unit since try pid=''
+    cl_vnc_service "$disp"; unit=$CL_OUT
     cl_vnc_unit_line "$disp" || return 1
     cl_vnc_conf_plan
     if [ -n "$V_CF_SYS" ]; then V_WHY='a line in /etc/tigervnc/vncserver-config-mandatory is in the way (the page names it)'; return 1; fi
-    if [ "$V_CF_DO" = 1 ]; then
-        cl_as "$V_AS"
-        if [ -e "$V_CONF" ]; then
-            cl_read_own "$V_AS" "$V_CONF" || { V_WHY="your settings file $V_CONF could not be read"; return 1; }
-            cl_read ${CL_AS[@]+"${CL_AS[@]}"} stat -L -c %a -- "$V_CONF"; mode=$CL_OUT
-        fi
-        [[ $mode =~ ^[0-7]{3,4}$ ]] || mode=0644
-        cl_write_own "$V_AS" "$V_CONF" "$mode" "$V_CF_NEW" || { V_WHY="your settings file $V_CONF could not be written"; return 1; }
+    if [ "$V_CF_DO" = 1 ]; then cl_vnc_conf_write "$V_CF_NEW" || return 1; fi
+    if [ "$V_SIDE" = 1 ]; then
+        cl_vnc_side_need "$disp"; try=$V_N_AGAIN
+        cl_vnc_side_files "$disp" || return 1
+        # systemd counts the starts of that service, also those that somebody asks for, and refuses the one that is too many (V_AGAIN). A start that is asked for here is not one of a
+        # desktop that ends again and again, so the count begins anew. (Before the very first one there is none, and systemd does not know the service yet)
+        if [ "$try" != 1 ] || { cl_read systemctl show -p ActiveState --value "$unit" && [ "$CL_OUT" = 'failed' ]; }; then cl_run systemctl reset-failed "$unit"; fi
     fi
     printf -v since '%(%s)T' -1
-    if ! cl_run systemctl start "vncserver@:$disp.service"; then
+    if ! cl_run systemctl start "$unit"; then
         cl_clean "${CL_OUT%%$'\n'*}"
-        V_WHY="the service vncserver@:$disp could not be started.${CL_OUT:+ The system said: ${CL_OUT:0:200}}"
+        V_WHY="the service ${unit%.service} could not be started.${CL_OUT:+ The system said: ${CL_OUT:0:200}}"
+        cl_vnc_side_off "$unit"
         return 1
     fi
     [ "$CL_DRYRUN" != 1 ] || return 0
@@ -15336,19 +16867,39 @@ cl_vnc_unit_up() {
     for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         sleep 1
         cl_vnc_read_listen; cl_vnc_find_mine "$disp"
-        if [ "$V_MY_KIND" = 'unit' ] && [ "$V_MY_DISP" = "$disp" ]; then return 0; fi
-        cl_unit_active "vncserver@:$disp.service" || break
+        if [ "$V_MY_KIND" = 'unit' ] && [ "$V_MY_DISP" = "$disp" ]; then
+            [ "$V_SIDE" = 1 ] || return 0
+            # (a desktop that cannot run ends at once and takes the server with it, and beside GNOME the service would begin again and again)
+            pid=$V_MY_PID
+            for try in 1 2 3 4 5; do
+                sleep 1
+                cl_vnc_read_listen; cl_vnc_find_mine "$disp"
+                [ "$V_MY_PID" = "$pid" ] || break 2
+            done
+            return 0
+        fi
+        cl_unit_active "$unit" || break
     done
-    cl_vnc_unit_why "$disp" "$since"
-    V_WHY="the service was started, but no VNC server of yours came up: $CL_OUT"
+    cl_vnc_unit_why "$disp" "$since" "$pid"
+    V_WHY="the service was started, but no VNC server of yours came up${pid:+ for long}: $CL_OUT"
     # (a server that comes up later would run without the checks behind every start)
-    if cl_unit_active "vncserver@:$disp.service"; then cl_run systemctl stop "vncserver@:$disp.service"; V_WHY+='. The toolbox stopped the service again'; fi
+    if [ "$V_SIDE" = 1 ]; then cl_vnc_side_off "$unit"; V_WHY+='. The toolbox stopped the service again'
+    elif cl_unit_active "$unit"; then cl_run systemctl stop "$unit"; V_WHY+='. The toolbox stopped the service again'; fi
     return 1
 }
 
+cl_vnc_side_off() {
+    # cl_vnc_side_off UNIT - beside GNOME, after a start that failed: the service is stopped whatever its state is. It starts again by itself there, so between two
+    # tries it is not "active" and goes on all the same. And systemd forgets the tries, or it would refuse the next start because of them
+    [ "$V_SIDE" = 1 ] || return 0
+    cl_run systemctl stop "$1"
+    cl_run systemctl reset-failed "$1"
+    return 0
+}
+
 cl_vnc_unit_why() {
-    # cl_vnc_unit_why DISPLAY SINCE - Red Hat: why no server came up after the start at SINCE (seconds since 1970), from the end of its log
-    # -> CL_OUT, a part of a sentence. systemctl does not say it
+    # cl_vnc_unit_why DISPLAY SINCE [PID] - why no server came up after the start at SINCE (seconds since 1970), from the end of its log
+    # -> CL_OUT, a part of a sentence. systemctl does not say it. PID: it was there with this number, and then it was gone
     local file line text='' re='couldn.t find "([A-Za-z0-9_.-]+)" on your PATH' none='the toolbox found no log that says why'
     if ! cl_vnc_logfile "$1"; then CL_OUT=$none; return 0; fi
     file=$CL_OUT
@@ -15356,10 +16907,21 @@ cl_vnc_unit_why() {
     cl_read ${CL_AS[@]+"${CL_AS[@]}"} stat -L -c %Y -- "$file"
     # (what an older log says is not the reason for this one)
     if ! [[ $CL_OUT =~ ^[0-9]{1,12}$ ]] || [ "$CL_OUT" -lt "$2" ] || ! cl_read ${CL_AS[@]+"${CL_AS[@]}"} tail -n 40 -- "$file"; then CL_OUT=$none; return 0; fi
+    if [ "$V_SIDE" = 1 ]; then
+        # (the words of TigerVNC on Ubuntu; with "running as" it means the port there)
+        case $CL_OUT in
+            *'server is already running for display'*) CL_OUT="something on this computer uses display :$1 already"; return 0 ;;
+            *'is already listening at port'* | *'server is already running as'*) CL_OUT='something on this computer uses its port already'; return 0 ;;
+            *'Session startup via '*) CL_OUT='its desktop ended right after the start'; return 0 ;;
+            *'Error parsing config file '*) text=${CL_OUT##*Error parsing config file }; cl_clean "${text%%: *}"; CL_OUT="the settings file ${CL_OUT:0:120} has a mistake in it"; return 0 ;;
+        esac
+        # (its service begins again by itself, and with that its log can be a new one)
+        if [ -n "${3:-}" ]; then CL_OUT='it ended again a few seconds after the start'; return 0; fi
+    fi
     case $CL_OUT in
         *'no password file created'*) CL_OUT='it found no VNC password file' ;;
         *'must NOT be accessible by others'*) CL_OUT='other people on this computer can read your VNC password file, and then it does not start (F corrects the rights of that file)' ;;
-        *'server is already running as'*) CL_OUT="something on this computer uses display :$1 already" ;;
+        *'server is already running as'* | *'erver is already active for display'*) CL_OUT="something on this computer uses display :$1 already" ;;
         *'Could not find a desktop session to run'* | *"Couldn't find suitable Xsession"* | *'No command specified for desktop session'*) CL_OUT='it found no desktop that it can show' ;;
         *)
             if [[ $CL_OUT =~ $re ]]; then CL_OUT="the program ${BASH_REMATCH[1]}, which it needs, is not on this computer"; return 0; fi
@@ -15381,6 +16943,7 @@ cl_vnc_start() {
     if [ "$CL_PERSON" = 'root' ] || [ "$V_AS" = 'root' ] || [ "$V_UID" = 0 ]; then V_WHY='the toolbox never starts a VNC server for root'; return 1; fi
     # never a server without a password
     if [ "$CL_DRYRUN" != 1 ] && [ ! -s "$V_PWFILE" ]; then V_WHY='there is no VNC password, and the toolbox starts no VNC server without one'; return 1; fi
+    [ "$kind" = 'tight' ] || cl_vnc_home_ready || return 1
     if [ "$kind" = 'unit' ]; then cl_vnc_unit_up "$disp" || return 1
     elif [ "$kind" = 'tiger' ]; then
         cl_vnc_as "$wrapper" ":$disp" -localhost no -SecurityTypes VncAuth,TLSVnc -geometry "$V_GEOMETRY" -depth 24
@@ -15420,7 +16983,7 @@ cl_vnc_boot_plan() {
     local kind=$1 disp=$2 file line
     V_B_FILES=(); V_B_OWN=(); V_B_LIST=0; V_B_UNIT=''; V_WHY=''
     if [ "$kind" = 'unit' ]; then
-        V_B_UNIT="vncserver@:$disp.service"
+        cl_vnc_service "$disp"; V_B_UNIT=$CL_OUT
         V_B_FILES=("$V_ROOT/etc/systemd/system/multi-user.target.wants/$V_B_UNIT")
         return 0
     fi
@@ -15439,7 +17002,9 @@ cl_vnc_boot_plan() {
             done <"$file"
         fi
         V_B_FILES=("$V_ROOT/etc/systemd/system/multi-user.target.wants/$V_B_UNIT")
-        V_B_OWN=("$V_HOME/.vnc/tigervnc.conf")
+        V_B_OWN=("$V_CONF")
+        # (TigerVNC gives that one its newer name at the next start)
+        [[ $V_CONF != */vnc.conf ]] || V_B_OWN+=("${V_CONF%/*}/tigervnc.conf")
     else
         # (F does not take it away from somebody else)
         if cl_vnc_tight_of; then V_WHY="the service $V_TIGHT_UNIT is there already, for the VNC server of $CL_OUT"; return 1; fi
@@ -15456,7 +17021,8 @@ cl_vnc_boot_on() {
     V_WHY=''
     if [ "$kind" = 'unit' ]; then
         cl_vnc_unit_line "$disp" || return 1
-        cl_run systemctl enable "vncserver@:$disp.service" || { V_WHY="the service vncserver@:$disp could not be switched on"; return 1; }
+        cl_vnc_service "$disp"; bin=${CL_OUT%.service}
+        cl_run systemctl enable "$CL_OUT" || { V_WHY="the service $bin could not be switched on"; return 1; }
         return 0
     fi
     if [ "$kind" = 'tiger' ]; then
@@ -15464,19 +17030,19 @@ cl_vnc_boot_on() {
         cl_read cat -- "$V_ROOT/etc/tigervnc/vncserver.users" || CL_OUT=''
         if ! printf '%s\n' "$CL_OUT" | tr -d ' \t' | grep -Fxq ":$disp=$V_AS"; then cl_vnc_list_put "$disp" || return 1; fi
         # 2. listen for other computers, also when the service starts it (the person's own file: their rights, not root's)
-        file="$V_HOME/.vnc/tigervnc.conf"
+        # (the server runs already, and TigerVNC can have given the file its newer name or place at that start)
+        cl_vnc_person_env "$V_AS"; file=$V_CONF
         cl_read_own "$V_AS" "$file"
         old=$CL_OUT
         if [[ $old != *"$V_MARK"* ]]; then
-            text="$V_MARK To take it away: U on that page.
-# Your VNC server listens for other computers (not only for this one) and asks for the VNC password.
-\$localhost = \"no\";
-\$SecurityTypes = \"VncAuth,TLSVnc\";"
-            if [ -n "$old" ]; then text="$old
-$text"
-            else text="$text
-\$depth = \"24\";
-\$geometry = \"$V_GEOMETRY\";"; fi
+            text="$V_MARK To take it away: U on that page."$'\n'"$V_BOOT_REMARK"
+            cl_vnc_conf_row localhost no; text+=$'\n'"$CL_OUT"
+            cl_vnc_conf_row securitytypes VncAuth,TLSVnc; text+=$'\n'"$CL_OUT"
+            if [ -n "$old" ]; then cl_vnc_conf_join "$old" "$text"; text=$CL_OUT
+            else
+                cl_vnc_conf_row depth 24; text+=$'\n'"$CL_OUT"
+                cl_vnc_conf_row geometry "$V_GEOMETRY"; text+=$'\n'"$CL_OUT"
+            fi
             cl_write_own "$V_AS" "$file" 0644 "$text" || { V_WHY="the file $file could not be written"; return 1; }
         fi
         # 3. TigerVNC's own service for this display
@@ -15538,65 +17104,99 @@ cl_vnc_pkg_servers() {
 
 # ---- the installation on Red Hat ------------------------------------------------------------
 
+cl_vnc_rh_unfit() {
+    # Can the toolbox not start the VNC server that is installed? It needs TigerVNC's own service, and not the older kind of it (see cl_vnc_read_unit)
+    # -> CL_OUT: why, to go on after "The VNC server of ... ". 1: that service is there
+    local unit="$V_ROOT/usr/lib/systemd/system/vncserver@.service"
+    if [ ! -e "$unit" ]; then CL_OUT="came without TigerVNC's own service (vncserver@.service), and the toolbox starts it through that one."; return 0; fi
+    grep -qs '<USER>' -- "$unit" || return 1
+    CL_OUT='has a service (vncserver@.service) of the older kind, which somebody has to copy and to fill in by hand. The toolbox starts it only through the newer kind.'
+}
+
 cl_vnc_rh_need() {
-    # Red Hat, before the question: what is missing, and can the package sources deliver it? -> V_I_FILES (rows of V_RH_FILES to fetch), V_I_NAMES (what
-    # dnf fetches), V_I_DESK 1: a desktop is one of them, V_I_XINIT 1: the server brings a package of EPEL along, V_I_EPEL 1: EPEL has to be added first,
-    # V_I_SIZE. 1: it cannot be done now, V_WHY = why
-    local row name word none
+    # Before the question, where TigerVNC's own service runs the server: what is missing, and can the package sources deliver it? -> V_I_FILES (rows of V_RH_FILES
+    # to fetch), V_I_NAMES (what the package program fetches), V_I_DESK 1: a desktop is one of them, V_I_XINIT 1: the server brings a package of EPEL along, V_I_EPEL 1: EPEL has to be added first,
+    # V_I_SIZE, V_VER_NEXT: the version of the VNC server that comes from the system itself. 1: it cannot be done now, V_WHY = why
+    local row name word none re='(^|[[:space:]])tigervnc-server[[:space:]]+[a-z0-9_]+[[:space:]]+([0-9]+:)?([0-9][0-9.]*)-'
     local -a own=() extra=()
-    V_I_FILES=(); V_I_NAMES=(); V_I_EPEL=0; V_I_DESK=0; V_I_XINIT=0; V_I_SIZE=''; V_WHY=''
+    V_I_FILES=(); V_I_NAMES=(); V_I_EPEL=0; V_I_EPEL_OWN=0; V_I_DESK=0; V_I_XINIT=0; V_I_SIZE=''; V_WHY=''
+    if [ -z "$V_KIND" ] && { ! cl_have systemctl || [ ! -d "$V_ROOT/run/systemd/system" ]; }; then
+        V_WHY='The toolbox starts a VNC server through its service for systemd, and this system starts its services in another way.'
+        return 1
+    fi
+    # (no other package would change that)
+    if [ -z "$V_KIND" ] && ! cl_vnc_ten && cl_pkg_installed "$V_RH_SERVER" && cl_vnc_rh_unfit; then V_WHY="The VNC server of this computer $CL_OUT"; return 1; fi
     if [ -z "$V_DESK" ]; then
         V_I_DESK=1
-        for name in $V_RH_OWN; do cl_pkg_installed "$name" || own+=("$name"); done
+        for name in $V_RH_OWN; do [ "$CL_PKG" = 'dnf' ] || [ "$name" != 'libglvnd-gles' ] || continue; cl_pkg_installed "$name" || own+=("$name"); done
         cl_pkg_installed icewm || extra+=('icewm')
     fi
-    if [ -z "$V_KIND" ]; then
+    if [ -z "$V_KIND" ] && ! cl_vnc_ten; then
+        cl_pkg_installed "$V_RH_SERVER" || own=("$V_RH_SERVER" ${own[@]+"${own[@]}"})
+    elif [ -z "$V_KIND" ]; then
         for row in "${V_RH_FILES[@]}"; do cl_pkg_installed "${row%% *}" || V_I_FILES+=("$row"); done
         # (the server needs it, and Red Hat does not have it)
         if [ "${#V_I_FILES[@]}" -gt 0 ] && ! cl_pkg_installed xorg-x11-xinit; then V_I_XINIT=1; extra+=('xorg-x11-xinit'); fi
+        if [ -z "$V_ARCH" ]; then cl_read uname -m; V_ARCH=${CL_OUT:-not known}; fi
+        if [ "${#V_I_FILES[@]}" -gt 0 ] && [ "$V_ARCH" != 'x86_64' ]; then
+            V_WHY="This version of $CL_SYSTEM_NAME has no VNC server of its own, and the TigerVNC project makes the one for it for 64-bit Intel and AMD processors only. This machine is of another kind ($V_ARCH)."
+            return 1
+        fi
         if [ "${#V_I_FILES[@]}" -gt 0 ] && ! cl_have curl; then V_WHY='The program that fetches files from the internet (curl) is missing. To install it: sudo dnf install curl'; return 1; fi
     fi
     if [ "${#V_I_FILES[@]}" -eq 0 ] && [ "${#own[@]}" -eq 0 ] && [ "${#extra[@]}" -eq 0 ]; then
         V_WHY='The package tool says that all of it is installed, but its files are not where they belong. Take the packages away, then press F again: sudo dnf remove tigervnc-server-minimal icewm'
+        if [ -n "$V_KIND" ]; then V_WHY='The package tool says that all of it is installed, but the small desktop (IceWM) has no file in the folder /usr/share/xsessions, and the VNC server starts it through that one.'
+        elif [ "$CL_PKG" != 'dnf' ]; then V_WHY='The package tool says that all of it is installed, but the files of the VNC server are not where they belong.'; fi
         return 1
     fi
     V_I_NAMES=(${own[@]+"${own[@]}"})
     [[ " ${extra[*]-} " != *' icewm '* ]] || V_I_NAMES+=('icewm')           # (xinit comes along with the server by itself)
     if [ $((${#own[@]} + ${#extra[@]})) -gt 0 ] && ! cl_pkg_plan --no-install-recommends ${own[@]+"${own[@]}"} ${extra[@]+"${extra[@]}"}; then
-        V_WHY=$CL_OUT
+        V_WHY=${CL_OUT:-The package tool did not say whether it has them.}
         [[ $CL_OUT == 'The package sources of this computer do not have: '* && ${#extra[@]} -gt 0 ]] || return 1
         # what is not there: something of EPEL? Then the question is whether Red Hat's own sources have the rest
+        cl_vnc_nine || cl_vnc_ten || return 1                       # (EPEL is made for these only)
         none=" ${CL_OUT#*' do not have: '} "; none=${none//./ }
         for word in "${extra[@]}"; do if [[ $none == *" $word "* ]]; then V_I_EPEL=1; fi; done
         if [ "${#own[@]}" -gt 0 ] && ! cl_pkg_plan --no-install-recommends "${own[@]}"; then V_WHY=$CL_OUT; return 1; fi
         [ "$V_I_EPEL" = 1 ] || return 1
+        if [[ $CL_DNF_SAID =~ $re ]]; then V_VER_NEXT=${BASH_REMATCH[3]}; fi
         if cl_pkg_installed epel-release; then
             V_WHY='The package source EPEL is set up on this computer, but it is switched off, or it did not answer. The toolbox does not switch on what somebody has switched off. To do that yourself: in the file /etc/yum.repos.d/epel.repo, below the line [epel], make enabled=1 out of enabled=0'
             return 1
         fi
         V_WHY=''
-    fi
+        # (Rocky Linux has the package that adds EPEL in its own sources, Red Hat has not)
+        if [ "$CL_ID" != 'rhel' ] && cl_pkg_plan epel-release; then V_I_EPEL_OWN=1; fi
+    elif [[ $CL_DNF_SAID =~ $re ]]; then V_VER_NEXT=${BASH_REMATCH[3]}; fi
     # how big it is: dnf can say it only when it knows all of it already
     if [ "${#V_I_FILES[@]}" -eq 0 ] && [ "$V_I_EPEL" = 0 ]; then V_I_SIZE=$CL_OUT
+    elif [ "$V_I_DESK" = 1 ] && ! cl_vnc_ten; then V_I_SIZE=$V_RH_SIZE_9
+    elif [ "$V_I_DESK" = 1 ] && [ "$CL_ID" = 'rocky' ]; then V_I_SIZE=$V_RH_SIZE_ROCKY
     elif [ "$V_I_DESK" = 1 ]; then V_I_SIZE=$V_RH_SIZE
-    else V_I_SIZE='1.6 MB for the VNC server, and the packages of Red Hat that it needs (how many that are shows only during the installation)'; fi
+    else V_I_SIZE="1.6 MB for the VNC server, and the packages of $CL_SYSTEM_NAME that it needs (how many that are shows only during the installation)"; fi
     return 0
 }
 
 cl_vnc_rh_text() {
     # -> CL_OUT: the installation on Red Hat, for the question: what comes from where, what stays, how big it is
-    local out='' text='Install' from=''
-    [ "${#V_I_FILES[@]}" -eq 0 ] || { text+=' a VNC server'; out='the VNC server from the TigerVNC project (tigervnc.org, 1.6 MB)'; }
+    local out='' text='Install' from='' support=''
+    [ "$CL_ID" != 'rhel' ] || support=', and Red Hat gives no support for'
+    if [ "${#V_I_FILES[@]}" -gt 0 ]; then text+=' a VNC server'; out='the VNC server from the TigerVNC project (tigervnc.org, 1.6 MB)'
+    elif [[ " ${V_I_NAMES[*]-} " == *" $V_RH_SERVER "* ]]; then text+=" a VNC server (TigerVNC, from $CL_SYSTEM_NAME itself)"; fi
     if [ "$V_I_DESK" = 1 ]; then
         [ "$text" = 'Install' ] || text+=' and'
         text+=' a small desktop (IceWM, with a terminal window, Firefox and a file manager)'
     fi
     if [[ " ${V_I_NAMES[*]-} " == *' icewm '* ]]; then from='the small desktop IceWM and its helper packages'
     elif [ "$V_I_XINIT" = 1 ]; then from='a small helper program for it (xinit)'; fi
+    cl_vnc_nine || cl_vnc_ten || from=''                            # (elsewhere the package sources of the system have them)
     [ -z "$from" ] || out+="${out:+, and }$from from EPEL, the extra packages that the Fedora project makes for Red Hat"
+    [ -z "$from" ] || [ "$CL_ID" = 'rhel' ] || out+=' and its relatives'
     text+='.'
-    if [ "${#V_I_FILES[@]}" -gt 0 ] && [ -n "$from" ]; then text+=" Two things come from outside Red Hat, and Red Hat gives no support for them: $out."
-    elif [ -n "$out" ]; then text+=" One thing comes from outside Red Hat, and Red Hat gives no support for it: $out."; fi
+    if [ "${#V_I_FILES[@]}" -gt 0 ] && [ -n "$from" ]; then text+=" Two things come from outside $CL_SYSTEM_NAME$support${support:+ them}: $out."
+    elif [ -n "$out" ]; then text+=" One thing comes from outside $CL_SYSTEM_NAME$support${support:+ it}: $out."; fi
     [ "$V_I_EPEL" = 0 ] || text+=' EPEL becomes a package source of this computer and stays one, also after U.'
     [ "${#V_I_FILES[@]}" -eq 0 ] || text+=' The VNC server gets no updates together with the system.'
     CL_OUT="$text Size: $V_I_SIZE. It comes without the recommended extras, and it can take some minutes. These programs stay on the computer when you put the rest back."
@@ -15622,9 +17222,9 @@ cl_vnc_rh_get() {
 cl_vnc_rh_fetch() {
     # Red Hat, after the yes: fetches the files that dnf does not get by itself into a new folder that only root can open, and checks them. Nothing is
     # installed here. -> V_I_DIR; 1 and V_WHY (the folder is gone then)
-    local row name place sum dir='NEW-FOLDER'
+    local row name place sum dir='NEW-FOLDER' epel=${V_RH_EPEL/VERSION/${CL_VER%%.*}}
     cl_vnc_rh_clean
-    [ "$V_I_EPEL" = 1 ] || [ "${#V_I_FILES[@]}" -gt 0 ] || return 0
+    [ "$V_I_EPEL$V_I_EPEL_OWN" = 10 ] || [ "${#V_I_FILES[@]}" -gt 0 ] || return 0
     if [ "$CL_DRYRUN" != 1 ]; then
         V_I_DIR=$(mktemp -d 2>/dev/null) || V_I_DIR=''
         if [ -z "$V_I_DIR" ]; then V_WHY='A folder for the download could not be made. Is the disk full? See Disk space.'; return 1; fi
@@ -15642,29 +17242,30 @@ cl_vnc_rh_fetch() {
             cl_vnc_rh_clean; return 1
         fi
     done
-    [ "$V_I_EPEL" = 1 ] || return 0
+    [ "$V_I_EPEL$V_I_EPEL_OWN" = 10 ] || return 0
     cl_busy 'Fetching the package that adds EPEL...'
-    cl_vnc_rh_get "$V_RH_EPEL" "$dir/${V_RH_EPEL##*/}" || { cl_vnc_rh_clean; return 1; }
+    cl_vnc_rh_get "$epel" "$dir/${epel##*/}" || { cl_vnc_rh_clean; return 1; }
     [ "$CL_DRYRUN" != 1 ] || return 0
     # (this file gets a new version now and then, so there is no sum: what it says about itself has to fit)
-    cl_read -t 30 rpm -qp --qf '%{NAME} %{VERSION}' -- "$dir/${V_RH_EPEL##*/}"
-    if [ "$CL_OUT" != 'epel-release 10' ]; then
-        V_WHY="The file ${V_RH_EPEL##*/} that came is not the package that adds EPEL for Red Hat 10. The toolbox does not install it."
+    cl_read -t 30 rpm -qp --qf '%{NAME} %{VERSION}' -- "$dir/${epel##*/}"
+    if [ "$CL_OUT" != "epel-release ${CL_VER%%.*}" ]; then
+        V_WHY="The file ${epel##*/} that came is not the package that adds EPEL for $CL_SYSTEM_NAME ${CL_VER%%.*}. The toolbox does not install it."
         cl_vnc_rh_clean; return 1
     fi
     return 0
 }
 
 cl_vnc_rh_install() {
-    # Red Hat, after the yes: fetch, then EPEL, then everything else in one go. -> 1 and V_WHY (whole sentences, with what has changed)
-    local row name place dir=NEW-FOLDER missing='' note='Nothing was changed.' some=''
+    # After the yes: fetch, then EPEL, then everything else in one go. -> 1 and V_WHY (whole sentences, with what has changed)
+    local row name place dir=NEW-FOLDER missing='' note='Nothing was changed.' some='' epel=${V_RH_EPEL/VERSION/${CL_VER%%.*}}
     local -a files=()
+    if [ "$CL_PKG" != 'dnf' ]; then cl_pkg_install 'Installing what VNC needs' --no-install-recommends "${V_I_NAMES[@]}" || { V_WHY=$CL_OUT; return 1; }; return 0; fi
     if ! cl_vnc_rh_fetch; then V_WHY+=" $note"; return 1; fi
     [ -z "$V_I_DIR" ] || dir=$V_I_DIR
     for row in ${V_I_FILES[@]+"${V_I_FILES[@]}"}; do read -r _ place _ <<<"$row"; files+=("$dir/${place##*/}"); done
     cl_show_begin 'Installing what VNC needs'
     if [ "$V_I_EPEL" = 1 ]; then
-        cl_dnf install "$dir/${V_RH_EPEL##*/}"
+        if [ "$V_I_EPEL_OWN" = 1 ]; then cl_dnf install epel-release; else cl_dnf install "$dir/${epel##*/}"; fi
         if [ "$CL_DRYRUN" != 1 ] && ! cl_pkg_installed epel-release; then missing='EPEL could not be added as a package source.'
         else note='EPEL is a package source of this computer now and stays one. To take it away: sudo dnf remove epel-release'; fi
     fi
@@ -15692,12 +17293,12 @@ cl_vnc_rh_install() {
 
 cl_vnc_force() {
     # "Force VNC on": everything on the list of fixes, after one question.
-    local fix kind disp port n=0 size='' wrapper tool text line do_start='' pw_ok=1 pw_why='there is no VNC password' start_ok=1 dir rc asks rh=0 noted=0 fw=0 enter=0 boot_why=''
+    local fix kind disp port n=0 size='' wrapper tool text line do_start='' pw_ok=1 pw_why='there is no VNC password' start_ok=1 dir rc asks rh=0 noted=0 fw=0 enter=0 side=0 boot_why='' back=''
     local -a plan=() pkgs=() did=() failed=() files=() own=()
-    cl_vnc_here || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if cl_vnc_rh; then rh=1; fi
     cl_busy 'Reading again what VNC needs on this computer...'
     cl_vnc_read
+    cl_vnc_side_next
     if [ "$V_ROOTSELF" = 1 ]; then cl_note INFO 'Not for root' 'You are working as root itself. The toolbox never starts a VNC server for root. Sign in with your own account and start the toolbox from there with sudo.' 'Nothing was changed.'; return 0; fi
     if [ -z "$V_HOME" ]; then cl_note FAIL 'Not changed' "The home folder of your account ($CL_PERSON) was not found, so the toolbox cannot set up a VNC server for you. Nothing was changed."; return 0; fi
     if [ "${#V_FIXES[@]}" -eq 0 ]; then
@@ -15711,12 +17312,15 @@ cl_vnc_force() {
     kind=$V_KIND
     [ -n "$V_MY_PORT" ] && [ "$V_MY_KIND" != 'other' ] && kind=$V_MY_KIND
     [ -n "$kind" ] || { kind='tiger'; [ "$rh" = 0 ] || kind='unit'; }
-    if cl_vnc_fix restart || { [ -n "$V_MY_PORT" ] && ! cl_vnc_fix start; }; then disp=$V_MY_DISP; else disp=$V_NEW_DISP; fi
+    if [ "$V_SIDE" = 1 ]; then kind='unit'; fi
+    if [ "$V_SEAT" = 1 ] && cl_vnc_fix restart; then disp=$V_NEW_DISP
+    elif cl_vnc_fix restart || { [ -n "$V_MY_PORT" ] && ! cl_vnc_fix start; }; then disp=$V_MY_DISP; else disp=$V_NEW_DISP; fi
     if [[ ! $disp =~ ^[0-9]{1,2}$ ]]; then cl_note FAIL 'Not changed' 'The displays :1 to :9 (ports 5901 to 5909) are all in use on this computer, so there is no room for another VNC server. Nothing was changed.'; return 0; fi
     port=$((5900 + disp))
-    [ "$rh" = 0 ] || port=$V_PORT                   # (a line in the settings can name another port than the usual one)
-    if cl_vnc_fix restart && cl_vnc_inside "$disp"; then
-        cl_note FAIL 'Not from inside this VNC desktop' "Your VNC server has to be stopped and started again, and you are working in a window of that very VNC desktop (display :$disp). Stopping it closes this window and the toolbox with it, before the server is started again." 'Start the toolbox from the console of the VM or over SSH and press F there. Nothing was changed.'
+    ! cl_vnc_by_unit || port=$V_PORT                # (a line in the settings can name another port than the usual one)
+    cl_vnc_spare "$disp"
+    if cl_vnc_fix restart && cl_vnc_inside "$V_MY_DISP"; then
+        cl_note FAIL 'Not from inside this VNC desktop' "Your VNC server has to be stopped and started again, and you are working in a window of that very VNC desktop (display :$V_MY_DISP). Stopping it closes this window and the toolbox with it, before the server is started again." 'Start the toolbox from the console of the VM or over SSH and press F there. Nothing was changed.'
         return 0
     fi
     cl_vnc_wrapper "$kind"; wrapper=$CL_OUT
@@ -15727,6 +17331,9 @@ cl_vnc_force() {
                 if [ "$rh" = 1 ]; then
                     cl_busy 'Asking the package tool what is missing and where it comes from...'
                     if ! cl_vnc_rh_need; then cl_note FAIL 'Not changed' 'VNC needs programs that are not on this computer, and they cannot be installed right now.' "$V_WHY" 'Nothing was changed.'; return 0; fi
+                    # (the TigerVNC that dnf has can be an older one with another folder for the password and the settings. Then all of it is read again for that one)
+                    cl_vnc_conf_file "$V_HOME"
+                    if [ "$CL_OUT" != "$V_CONF" ]; then cl_vnc_force; return; fi
                     cl_vnc_rh_text; plan+=("$n. $CL_OUT")
                     continue
                 fi
@@ -15735,7 +17342,7 @@ cl_vnc_force() {
                     for line in $V_PKG_SERVER; do pkgs+=("$line"); done
                     text='a VNC server (TigerVNC)'
                 fi
-                if [ -z "$V_DESK" ]; then
+                if ! cl_vnc_desk_ok; then
                     for line in $V_PKG_DESKTOP; do pkgs+=("$line"); done
                     text+="${text:+ and }a small desktop (Xfce)"
                 fi
@@ -15750,7 +17357,9 @@ cl_vnc_force() {
                     cl_note FAIL 'Not changed' "VNC needs programs that are not on this computer: $text ($size)." 'None of the package servers of this computer answers. In a closed lab network that is normal, and then nothing can be fetched from here.' 'Nothing was changed.'
                     return 0
                 fi
-                plan+=("$n. Install $text: $size. It comes without the recommended extras, and it can take some minutes. These programs stay on the computer when you put the rest back.")
+                line=''
+                [ "$V_SIDE" = 0 ] || line=${V_GDM:+ The screen of the VM keeps its sign-in screen and its desktop, GNOME.}
+                plan+=("$n. Install $text: $size. It comes without the recommended extras, and it can take some minutes. These programs stay on the computer when you put the rest back.$line")
                 ;;
             password)
                 plan+=("$n. Ask you for a VNC password and keep it, scrambled by the VNC program itself, in your own file $V_PWFILE (only you can read it). It is a password of its own, not the one of your account, and VNC only uses its first 8 characters.")
@@ -15761,8 +17370,10 @@ cl_vnc_force() {
             start)
                 cl_vnc_kind_name "$kind"
                 text="$n. Start a VNC server ($CL_OUT) for $CL_PERSON on display :$disp, which is port $port, $V_CF_SIZE large, so that other computers can connect to it with the VNC password."
+                cl_vnc_shows; text+=$CL_OUT
                 cl_vnc_new_why; text+=${CL_OUT:+ $CL_OUT}
                 if [ "$kind" = 'unit' ]; then cl_vnc_unit_words "$disp"; text+=$CL_OUT; fi
+                cl_vnc_home_text "$kind"; text+=$CL_OUT
                 if [ "$kind" = 'tight' ] && [ ! -e "$V_HOME/.vnc/xstartup" ]; then text+=" For that the toolbox writes the small start file of the VNC desktop ($V_HOME/.vnc/xstartup)."; fi
                 if [ "$V_SM_GNOME" = 1 ]; then text+=' The desktop it shows is GNOME, and that one did not come up in VNC when it was tried: the page names what helps.'; fi
                 plan+=("$text")
@@ -15775,9 +17386,21 @@ cl_vnc_force() {
                 ;;
             restart)
                 text="$n. Stop your VNC server on display :$disp and start it again so that other computers can connect (port $port) and it asks for the VNC password."
+                if [ "$V_OLD" != 0 ]; then
+                    line=' with the small desktop (Xfce)'; [ -z "$V_CF_FREE" ] || line=''
+                    text="$n. Stop your VNC server on display :$V_MY_DISP (port $V_MY_PORT) and start it again$line, by TigerVNC's own service: on display :$disp, which is port $port, so that other computers can connect to it with the VNC password.${V_GDM:+ The screen of the VM keeps GNOME.}"
+                    [ "$V_SIDE" = 1 ] || text="$n. Stop your VNC server on display :$V_MY_DISP (port $V_MY_PORT) and start it again on display :$disp, which is port $port, so that other computers can connect to it with the VNC password. After a restart of the computer the desktop at the screen of the VM can take display :$V_MY_DISP before your VNC server does."
+                    if [ "$V_MY_PORT" != "$port" ]; then text+=" So VNC programs have to connect to port $port from then on."; fi
+                fi
+                if [ "$V_SIDE" = 0 ]; then cl_vnc_shows; text+=$CL_OUT; fi
                 if [ "$kind" = 'unit' ]; then cl_vnc_unit_words "$disp"; text+=$CL_OUT; fi
+                cl_vnc_home_text "$kind"; text+=$CL_OUT
                 plan+=("$text The programs that are open in that VNC desktop are closed, and work in them that is not saved is lost. That cannot be put back.")
                 do_start='restart'
+                ;;
+            side)
+                cl_vnc_unit_words "$disp"
+                plan+=("$n. Put the set-up of your VNC desktop in order. Your VNC server on display :$disp is not stopped for that.$CL_OUT")
                 ;;
             ufw)
                 if [ "$V_FW_DENY" = 1 ]; then plan+=("$n. Open port $port in the firewall of this computer (ufw) although one of its rules refuses it: $V_FW_RULE. Somebody may have wanted that; U brings that rule back. The firewall stays on.")
@@ -15793,14 +17416,15 @@ cl_vnc_force() {
                 elif [ "$kind" = 'unit' ]; then
                     plan+=("$n. Make it start by itself when the computer starts: TigerVNC's own service $V_B_UNIT is switched on.")
                 elif [ "$kind" = 'tiger' ]; then
-                    plan+=("$n. Make it start by itself when the computer starts, the way TigerVNC offers: your name is entered for display :$disp in /etc/tigervnc/vncserver.users, \"listen for other computers\" goes into your settings file $V_HOME/.vnc/tigervnc.conf, and the service $V_B_UNIT is switched on.")
-                    if [[ $V_DM == gdm* ]]; then plan+=('   Good to know for the screen of the VM: after a restart GNOME does not let you sign in there while your VNC server runs ("Session Already Running"). Then S on this page stops the server, and after the sign-in S starts it again.'); fi
+                    plan+=("$n. Make it start by itself when the computer starts, the way TigerVNC offers: your name is entered for display :$disp in /etc/tigervnc/vncserver.users, \"listen for other computers\" goes into your settings file $V_CONF, and the service $V_B_UNIT is switched on.")
+                    if [[ $V_DM == gdm* ]] && ! cl_vnc_gate_there; then plan+=('   Good to know for the screen of the VM: after a restart GNOME does not let you sign in there while your VNC server runs ("Session Already Running"). Then S on this page stops the server, and after the sign-in S starts it again.'); fi
                 else
                     plan+=("$n. Make it start by itself when the computer starts: a small service of the toolbox's own (/etc/systemd/system/$V_TIGHT_UNIT) that starts TightVNC as $CL_PERSON.")
                 fi
                 ;;
         esac
     done
+    if [ -n "$do_start" ] || cl_vnc_fix boot; then cl_vnc_know; [ -z "$CL_OUT" ] || plan+=("   $CL_OUT"); fi
     cl_vnc_tunnel_line "$port"
     cl_confirm 'Set up VNC on this computer now?' 'This is what the toolbox will do:' "${plan[@]}" "Good to know: VNC itself is not encrypted. In a closed lab network, or through the lab platform's own connection, that is how it is used. Across an open network use an SSH tunnel instead. On your PC:
     $CL_OUT
@@ -15819,7 +17443,18 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
             return 0
         fi
         did+=('The programs were installed.')
+        cl_vnc_read_servers
+        if [ "$CL_DRYRUN" != 1 ] && [ -z "$V_KIND" ]; then
+            V_SECRET=''
+            cl_vnc_rh_unfit || CL_OUT='is installed, but its files are not where they belong.'
+            text='The programs stay on the computer.'
+            [ "$V_I_EPEL" = 0 ] || text+=' So does the package source EPEL. To take that one away: sudo dnf remove epel-release.'
+            cl_note FAIL 'Installed, but not set up' "The VNC server of $CL_SYSTEM_NAME $CL_OUT" "$text Nothing else was changed."
+            return 0
+        fi
+        cl_vnc_person_env "$V_AS"                   # (the version that is there now decides where the password and the settings go)
         cl_vnc_read_desktop
+        cl_vnc_read_users; cl_vnc_gnome_own
         cl_vnc_gate_read
     elif cl_vnc_fix install; then
         if ! cl_pkg_install 'Installing what VNC needs' --no-install-recommends "${pkgs[@]}"; then
@@ -15828,6 +17463,7 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
             return 0
         fi
         did+=('The programs were installed.')
+        if [ "$V_SIDE" = 1 ]; then cl_vnc_read_desktop; V_SM_GNOME=0; cl_vnc_gate_read; fi
     fi
 
     # ---- the record for "Put it back": every file the steps write, before the first of them ----
@@ -15844,12 +17480,16 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
         cl_undo_note stop "$kind $disp $CL_PERSON"
         noted=1
     fi
-    if [ "$kind" = 'unit' ] && { [ -n "$do_start" ] || cl_vnc_fix boot; }; then cl_vnc_unit_files "$disp" "$do_start"; fi
+    if [ "$kind" = 'unit' ] && { [ -n "$do_start" ] || cl_vnc_fix boot || cl_vnc_fix side; }; then
+        line=$do_start
+        if cl_vnc_fix side; then line='side'; noted=1; fi
+        cl_vnc_unit_files "$disp" "$line"; cl_vnc_side_note "$disp"
+    fi
     # the lines for GNOME's sign-in screen count for everybody's VNC server: each record that sets one up says so, and they leave with the last one
     if [ "$kind" = 'unit' ]; then
         case $V_GATE in
             missing | later) if cl_vnc_fix gate; then cl_undo_note gate 1; noted=1; fi ;;
-            ok) if [ -n "$do_start" ] || cl_vnc_fix boot; then cl_undo_note gate 1; fi ;;
+            ok) if [ -n "$do_start" ] || cl_vnc_fix boot || { [ "$V_SIDE" = 0 ] && cl_vnc_fix side; }; then cl_undo_note gate 1; fi ;;
         esac
     fi
     # the firewall: the record holds the port, and "Put it back" takes exactly that one rule out again. The rule
@@ -15886,6 +17526,7 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
         noted=1
     fi
     [ "$enter" = 0 ] || noted=1
+    if [ "$kind" = 'unit' ] && { [ -n "$do_start" ] || cl_vnc_fix boot || cl_vnc_fix side; }; then cl_vnc_side_share "$disp" "$port"; fi
     if { [ "$enter" = 1 ] && ! cl_undo_note list "$disp $V_AS"; } || { [ "${#files[@]}" -gt 0 ] && ! cl_undo_save "${files[@]}"; } || { [ "${#own[@]}" -gt 0 ] && ! cl_undo_save_own "$V_AS" "${own[@]}"; }; then
         cl_undo_drop
         V_SECRET=''
@@ -15921,6 +17562,8 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
         else
             rc=0
             if [ "$do_start" = 'restart' ]; then
+                # (Red Hat beside GNOME: it moves to another display. Until now it ran well on this one)
+                if [ "$V_SEAT$V_SIDE" = 10 ] && [ "$V_MY_DISP" != "$disp" ]; then back=$V_MY_DISP; fi
                 cl_busy 'Stopping your VNC server...'
                 cl_vnc_stop || { rc=1; failed+=("Your VNC server could not be stopped: $V_WHY."); }
             fi
@@ -15930,11 +17573,24 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
                     cl_write_own "$V_AS" "$V_HOME/.vnc/xstartup" 0755 "$CL_OUT" || failed+=("The start file $V_HOME/.vnc/xstartup could not be written.")
                 fi
                 cl_busy 'Starting your VNC server...'
-                if cl_vnc_start "$kind" "$disp"; then did+=("Your VNC server was started on display :$disp, port $port.")
-                else rc=1; failed+=("The VNC server was not started: $V_WHY."); fi
+                if cl_vnc_start "$kind" "$disp"; then
+                    did+=("Your VNC server was started on display :$disp, port $port.")
+                    cl_vnc_side_move "$disp" || failed+=("The set-up of this page on another display is not gone: $V_WHY.")
+                else
+                    rc=1; failed+=("The VNC server was not started: $V_WHY.")
+                    if [ -z "$back" ]; then :
+                    elif cl_busy 'Starting your VNC server from before again...' && ! cl_vnc_lost "$back" && cl_vnc_start "$kind" "$back"; then
+                        failed+=("So your VNC server from before was started again: display :$back, port $V_MY_PORT.${V_OLD_BOOT:+ Its start with the computer is as it was.}")
+                    else failed+=("Your VNC server on display :$back was stopped for this, and it does not run now."); back=''; fi
+                fi
             fi
             [ "$rc" = 0 ] || start_ok=0
         fi
+    fi
+    if cl_vnc_fix side; then
+        cl_busy 'Putting the set-up of your VNC desktop in order...'
+        if cl_vnc_side_put "$disp"; then did+=('The set-up of your VNC desktop is in order again. Your VNC server was not stopped for it.')
+        else failed+=("The set-up of your VNC desktop is not in order yet: $V_WHY."); fi
     fi
     if cl_vnc_fix ufw; then
         cl_busy 'Opening the port in the firewall...'
@@ -15950,6 +17606,7 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
     if cl_vnc_fix boot; then
         if [ -z "$V_B_UNIT" ]; then failed+=("Start with the computer was not set up: $boot_why.")
         elif [ "$pw_ok" = 0 ]; then failed+=("Start with the computer was not set up: $pw_why.")
+        elif [ "$start_ok" = 0 ] && [ -n "$back" ] && [ -n "$V_OLD_BOOT" ]; then :         # (the one from before still does)
         elif [ "$start_ok" = 0 ]; then
             # what could not be started now (or had to be stopped again) is not made to start by itself, unseen
             failed+=('Start with the computer was not set up: the VNC server could not be started just now, and the toolbox does not make something start by itself that it could not start and check here.')
@@ -15984,9 +17641,8 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
 
 cl_vnc_startstop() {
     # S: stop the person's VNC server when it runs, start it when it does not.
-    local kind disp port text gate=0 enter=0 stops=0
+    local kind disp port text line gate=0 enter=0 stops=0 side=0 boot=0
     local -a files=() own=()
-    cl_vnc_here || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ "$V_ROOTSELF" = 1 ]; then cl_note INFO 'Not for root' 'You are working as root itself. The toolbox never starts a VNC server for root. Sign in with your own account and start the toolbox from there with sudo.'; return 0; fi
     if [ -z "$V_HOME" ]; then cl_note FAIL 'Not changed' "The home folder of your account ($CL_PERSON) was not found."; return 0; fi
     if [ "$V_SS_OK" != 1 ]; then cl_note FAIL 'Not changed' 'The toolbox could not read which programs listen on this computer, so it does not know whether your VNC server runs. Nothing was changed.'; return 0; fi
@@ -16006,6 +17662,8 @@ cl_vnc_startstop() {
     fi
     kind=$V_KIND
     if [ -z "$kind" ]; then cl_note INFO 'No VNC server is installed' 'There is nothing to start yet. F installs a VNC server and sets everything up.'; return 0; fi
+    if [ "$V_SIDE" = 1 ] && ! cl_vnc_desk_ok; then cl_note INFO 'The small desktop is not installed' "${V_GDM:+$V_TRIED. }A VNC server has nothing to show here yet. F installs the small desktop (Xfce) for it and sets everything up."; return 0; fi
+    if [ -z "$V_DESK" ] && [ "$V_GNOME" = 1 ]; then cl_note INFO 'The small desktop is not installed' 'The toolbox shows IceWM in VNC, not GNOME. F installs it and sets everything up.'; return 0; fi
     if [ -z "$V_DESK" ]; then cl_note INFO 'No desktop is installed' 'A VNC server without a desktop has nothing to show. F installs a small one and sets everything up.'; return 0; fi
     if [ "$V_PW" != 'has' ]; then cl_note INFO 'No VNC password yet' 'The toolbox starts no VNC server without a password. Set one with P, then press S again (or let F do all of it).'; return 0; fi
     disp=$V_NEW_DISP
@@ -16018,9 +17676,17 @@ cl_vnc_startstop() {
     fi
     cl_vnc_kind_name "$kind"
     text="Your VNC server ($CL_OUT) is started on display :$disp, which is port $port, so that other computers can connect to it with the VNC password."
+    cl_vnc_shows; text+=$CL_OUT
     cl_vnc_new_why; text+=${CL_OUT:+ $CL_OUT}
+    V_N_ALL=0
+    cl_vnc_spare "$disp"
+    # (a set-up on another display gives way, and with it its start with the computer: that goes on here then)
+    for line in ${V_SPARE[@]+"${V_SPARE[@]}"}; do cl_vnc_service "$line"; if cl_unit_enabled "$CL_OUT" && [ "$V_BOOT" = 'no' ]; then boot=1; fi; done
+    if [ "$V_ONE_ON$V_BOOT" = 1no ]; then boot=1; fi
     if [ "$kind" = 'unit' ]; then
+        if [ "$boot" = 1 ]; then cl_vnc_boot_plan unit "$disp"; fi
         cl_vnc_unit_words "$disp"
+        [ "$boot" = 0 ] || CL_OUT+=" Your VNC server on display :$disp starts with the computer in its place."
         if [ "$V_GATE" = 'missing' ]; then
             gate=1
             CL_OUT+=" Two lines go into TigerVNC's sign-in file (/etc/pam.d/tigervnc) and two small files into /etc/tigervnc: without them GNOME does not let you sign in at the screen of the VM while the server runs."
@@ -16028,8 +17694,10 @@ cl_vnc_startstop() {
         text+="$CL_OUT${CL_OUT:+ U takes that back.}"
     fi
     if [ "$kind" = 'tight' ] && [ ! -e "$V_HOME/.vnc/xstartup" ]; then text+=" The toolbox writes the small start file of the VNC desktop first ($V_HOME/.vnc/xstartup); U takes it away again."; fi
+    cl_vnc_home_text "$kind"; text+=$CL_OUT
+    cl_vnc_know; line=$CL_OUT
     cl_vnc_tunnel_line "$port"
-    cl_confirm 'Start your VNC server?' "$text" "VNC itself is not encrypted. In a closed lab network, or through the lab platform's own connection, that is how it is used. Across an open network use an SSH tunnel instead. On your PC:
+    cl_confirm 'Start your VNC server?' "$text" ${line:+"$line"} "VNC itself is not encrypted. In a closed lab network, or through the lab platform's own connection, that is how it is used. Across an open network use an SSH tunnel instead. On your PC:
     $CL_OUT" 'If the firewall of this computer keeps the port shut, the page says so afterwards; F opens it.' || return 0
     if [ "$kind" = 'tight' ] && [ ! -e "$V_HOME/.vnc/xstartup" ]; then
         if ! { cl_undo_begin vnc "Remote desktop (VNC): start file of the VNC desktop written for $CL_PERSON" && cl_undo_save_own "$V_AS" "$V_HOME/.vnc/xstartup" && cl_undo_end; }; then
@@ -16044,11 +17712,15 @@ cl_vnc_startstop() {
         cl_vnc_unit_files "$disp" start
         # (F has set this person up on another display, and its record says "the server is stopped": so U has to know this one, too)
         if cl_vnc_noted '' stop " $V_AS" && ! cl_vnc_noted '' stop "unit $disp $V_AS"; then stops=1; fi
+        # (beside GNOME the record holds the start file of the desktop: when it goes, the server that shows this desktop has to go, too)
+        if [ "$side" = 1 ]; then stops=1; fi
+        if [ "$boot" = 1 ]; then files+=("${V_B_FILES[@]}"); fi
     fi
     if [ "${#files[@]}" -gt 0 ] || [ "${#own[@]}" -gt 0 ] || [ "$gate" = 1 ] || [ "$enter" = 1 ] || [ "$stops" = 1 ]; then
         if ! { cl_undo_begin vnc "Remote desktop (VNC): settings of the VNC server written for $CL_PERSON" &&
             { [ "$enter" != 1 ] || cl_undo_note list "$disp $V_AS"; } && { [ "$stops" != 1 ] || cl_undo_note stop "unit $disp $V_AS"; } &&
-            { [ "$V_GATE" != 'ok' ] && [ "$V_GATE" != 'missing' ] || cl_undo_note gate 1; } &&
+            { [ "$V_GATE" != 'ok' ] && [ "$V_GATE" != 'missing' ] || cl_undo_note gate 1; } && cl_vnc_side_note "$disp" &&
+            { [ "$boot" != 1 ] || cl_undo_note unit "$V_B_UNIT $V_AS"; } && cl_vnc_side_share "$disp" "$port" &&
             { [ "${#files[@]}" -eq 0 ] || cl_undo_save "${files[@]}"; } && { [ "${#own[@]}" -eq 0 ] || cl_undo_save_own "$V_AS" "${own[@]}"; } && cl_undo_end; }; then
             cl_undo_drop
             cl_note FAIL 'Not started' 'The record for "Put it back" could not be made, so nothing was changed.'
@@ -16059,6 +17731,8 @@ cl_vnc_startstop() {
     if [ "$gate" = 1 ] && ! cl_vnc_gate_on; then text="GNOME does not let you sign in at the screen of the VM while it runs: $V_WHY."; fi
     cl_busy 'Starting your VNC server...'
     if cl_vnc_start "$kind" "$disp"; then
+        cl_vnc_side_move "$disp" || text+="${text:+ }The set-up of this page on another display is not gone: $V_WHY."
+        [ "$boot" = 0 ] || cl_vnc_boot_on unit "$disp" || text+="${text:+ }It does not start with the computer: $V_WHY."
         if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
         if [ "$kind" = 'unit' ]; then
             port=$V_MY_PORT
@@ -16073,7 +17747,6 @@ cl_vnc_startstop() {
 cl_vnc_password() {
     # P: a new VNC password for the person.
     local tool kind=$V_KIND fresh=0 long=0 old='A VNC server that runs now may still ask for the old one until it is stopped and started'
-    cl_vnc_here || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ "$V_ROOTSELF" = 1 ]; then cl_note INFO 'Not for root' 'You are working as root itself. The toolbox sets up no VNC server and no VNC password for root. Sign in with your own account and start the toolbox from there with sudo.'; return 0; fi
     if [ -z "$V_HOME" ]; then cl_note FAIL 'Not changed' "The home folder of your account ($CL_PERSON) was not found."; return 0; fi
     [ -n "$V_MY_PORT" ] && [ "$V_MY_KIND" != 'other' ] && kind=$V_MY_KIND
@@ -16190,9 +17863,8 @@ cl_vnc_putback() {
     # U: puts back what this page changed for the person (the records of the tag "vnc"), newest first. The VNC of somebody else stays: ending
     # it would close the desktop of a colleague (Toolbox > Put it back takes back every change). Only root itself, who has no VNC of its own
     # here, puts back all of it, and what was set up for an account that is gone goes along with everybody's.
-    local i text='' warn='' ok=0 bad='' stops=0 inside=0 kind disp name stay list='' who theirs=''
+    local i text='' warn='' ok=0 bad='' stops=0 ends=0 inside=0 kind disp name stay list='' own='' its='the VNC server' who theirs=''
     local -a dirs=()
-    cl_vnc_here || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_undo_list
     for i in "${!CL_U_DIR[@]}"; do
         [ "${CL_U_TAG[i]}" = 'vnc' ] || continue
@@ -16210,18 +17882,24 @@ cl_vnc_putback() {
             stops=1
             read -r kind disp name <<<"$CL_OUT"
             if cl_vnc_inside "$disp"; then inside=1; fi
+            # (Red Hat beside GNOME: only a server that runs. Whether the one of an account that is gone does is not looked up)
+            if [ "$V_SEAT$V_SIDE" != 10 ] || [ "$name" != "$CL_PERSON" ] || cl_vnc_shown "$disp"; then ends=1; fi
         fi
         cl_vnc_list_in "${CL_U_DIR[i]}"; [ $? = 1 ] || list=" $V_LIST_BACK"
+        # (Red Hat beside GNOME: a service that somebody else has switched on, see cl_vnc_side_share)
+        if cl_vnc_moved "${CL_U_DIR[i]}" && [[ "$CL_OUT " == *' 1s '* ]] && [ "${V_USERS[1]-}" = "${CL_OUT%% *}" ]; then
+            cl_vnc_service 1; cl_unit_enabled "$CL_OUT" || { own=" The service $CL_OUT is switched on again, as it was before."; its='the VNC server that it set up'; }
+        fi
     done
     if [ "${#dirs[@]}" -eq 0 ]; then
         if [ -n "$theirs" ]; then cl_note INFO 'Nothing to put back' "This page has not changed anything for you (or it is back already). What it set up for $theirs stays. To put that back: Toolbox > Put it back."
         else cl_note INFO 'Nothing to put back' 'This page has not changed anything on this computer (or everything is back already).'; fi
         return 0
     fi
-    [ "$stops" = 1 ] && warn='The VNC server that the toolbox started is stopped: everybody who is connected is cut off, the programs open in that VNC desktop are closed, and work in them that is not saved is lost.'
+    [ "$ends" = 1 ] && warn='The VNC server that the toolbox started is stopped: everybody who is connected is cut off, the programs open in that VNC desktop are closed, and work in them that is not saved is lost.'
     [ "$inside" = 1 ] && warn='You are working in a window of the VNC desktop that the toolbox started. The toolbox does not stop that desktop from inside it (it would end the toolbox in the middle): everything else is put back, and the VNC server keeps running until you stop it with S, from the console of the VM or over SSH.'
     cl_vnc_stays; stay="What stays: programs that were installed, and a VNC password that took the place of an older one.${CL_OUT:+ $CL_OUT}"
-    cl_confirm 'Put back what this page changed?' "$text" 'The files the toolbox wrote are taken away or get their old content, the port it opened in the firewall is closed again (the other rules of the firewall stay), and the VNC server no longer starts with the computer. What somebody changed in those files since then is lost too.'"$list" "$warn" "$stay" ${theirs:+"What this page set up for $theirs stays, too. To put that back: Toolbox > Put it back."} || return 0
+    cl_confirm 'Put back what this page changed?' "$text" 'The files the toolbox wrote are taken away or get their old content, the port it opened in the firewall is closed again (the other rules of the firewall stay), and '"$its"' no longer starts with the computer. What somebody changed in those files since then is lost too.'"$list$own" "$warn" "$stay" ${theirs:+"What this page set up for $theirs stays, too. To put that back: Toolbox > Put it back."} || return 0
     cl_busy 'Putting it back...'
     V_GONE=''
     for i in "${!dirs[@]}"; do
@@ -16263,6 +17941,29 @@ cl_vnc_gate_back() {
     cl_vnc_gate_off
 }
 
+cl_vnc_port_kept() {
+    # cl_vnc_port_kept RECORD_DIR PORT - put back: 0 when this port in the firewall stays open, because another record needs it as well and one of the two set VNC up beside GNOME
+    cl_vnc_noted "$1" ufw "$2" || cl_vnc_noted "$1" fwd_port "$2" || return 1
+    [ "$V_SEAT" = 1 ] || cl_undo_get "$V_NOTED" desktop
+}
+
+cl_vnc_shown() {
+    # cl_vnc_shown DISPLAY - after cl_vnc_read_listen: 0 when a VNC server of the person (V_UID) listens on that display, or when that could not be read
+    local i
+    [ "$V_SS_OK" = 1 ] || return 0
+    for i in ${V_L_DISP[@]+"${!V_L_DISP[@]}"}; do if [ "${V_L_DISP[i]}" = "$1" ] && [ "${V_L_UID[i]}" = "$V_UID" ]; then return 0; fi; done
+    return 1
+}
+
+cl_vnc_runs_on() {
+    # cl_vnc_runs_on RECORD_DIR DISPLAY NAME - put back, beside GNOME: 0 when no VNC server of NAME ends with this record: another record counts on it, too, or it has another display by now
+    cl_vnc_noted "$1" desktop "$3" || return 1
+    cl_vnc_noted "$1" stop "unit $2 $3" && return 0
+    cl_vnc_person_env "$3" || return 1
+    cl_vnc_read_listen; cl_vnc_find_mine "$2"
+    [ -n "$V_MY_DISP" ] && [ "$V_MY_DISP" != "$2" ]
+}
+
 cl_undo_before_vnc() {
     # Before the files of a record go back: TigerVNC's list belongs to everybody who has a VNC server here, and a record of 1.3.0 or older brings an old
     # copy of all of it back. What stands there now is remembered for cl_undo_after_vnc
@@ -16277,14 +17978,19 @@ cl_undo_after_vnc() {
     # After the files of a record of this page are back: take the firewall rule out again, stop the service and
     # the server the toolbox started. It works from the record's notes only (it also runs from Toolbox > Put it
     # back, where this page was never read).
-    local dir=${1:-} unit='' stop='' kind='' disp='' name='' rc=0 why='' inside=0 i n other=0 list='' who='' them
-    if cl_undo_get "$dir" unit; then read -r unit who <<<"$CL_OUT"; fi          # (the name: only on Red Hat)
+    local dir=${1:-} unit='' stop='' kind='' disp='' name='' rc=0 why='' inside=0 i n other=0 list='' who='' them service kept='' V_SIDE=0 V_SEAT=0
+    if cl_undo_get "$dir" desktop; then V_SEAT=1; cl_vnc_rh || V_SIDE=1; fi      # (it was set up beside GNOME)
+    if cl_undo_get "$dir" unit; then read -r unit who <<<"$CL_OUT"; fi          # (the name: only with the kind "unit")
     if cl_undo_get "$dir" stop; then stop=$CL_OUT; fi
     if cl_undo_get "$dir" list; then list=$CL_OUT; fi
     if [ -n "$stop" ]; then read -r kind disp name <<<"$stop"; fi
     # the toolbox runs in a window of that very VNC desktop: stopping it would end the toolbox in the middle
     if cl_vnc_inside "$disp"; then inside=1; fi
-    if cl_fw_record "$dir"; then cl_fw_close "$dir" || { rc=1; why=$CL_OUT; }; fi
+    # kept: the name of the person, when another record has set VNC up beside GNOME for the same one. What both have noted stays then
+    if cl_vnc_record_for "$dir" && cl_vnc_noted "$dir" desktop "$CL_OUT"; then kept=$CL_OUT; fi
+    if ! cl_fw_record "$dir"; then :
+    elif n=${CL_OUT%% *}; cl_vnc_port_kept "$dir" "$n"; then cl_log INFO "port $n stays open in the firewall: another change of this page needs it"
+    else cl_fw_close "$dir" || { rc=1; why=$CL_OUT; }; fi
     cl_vnc_gate_back "$dir" || { rc=1; why="${why:+$why; }$V_WHY"; }
     # TigerVNC's list belongs to everybody who has a VNC server here: only the line of this record goes
     if [[ $list =~ ^([0-9]{1,2})\ (.+)$ ]]; then
@@ -16295,31 +18001,44 @@ cl_undo_after_vnc() {
     fi
     cl_vnc_list_old "$dir" "$unit" || { rc=1; why="${why:+$why; }$V_WHY"; }
     if [ -z "$who" ] && cl_vnc_record_who "$dir"; then who=$CL_OUT; fi
-    if [ "$kind" = 'unit' ] || [[ $unit == 'vncserver@'* ]]; then
-        # Red Hat: the service runs the server itself, so it is stopped only when the toolbox started it (the note "stop"): first the server and
+    if [ "$kind" = 'unit' ] || [[ $unit == 'vncserver@'* ]] || [ "$V_SEAT" = 1 ]; then
+        # The service runs the server itself, so it is stopped only when the toolbox started it (the note "stop"): first the server and
         # what its session leaves behind, then systemd reads its files again (the link of the service is gone with the files)
-        if [ -n "$stop" ] && [[ $disp =~ ^[0-9]{1,2}$ ]]; then
+        # (Red Hat: this record can be from a time without GNOME, and a later one of the same person counts on the same server)
+        if [ "$V_SEAT$kept" != 0 ] && [ -n "$stop" ] && cl_vnc_noted "$dir" stop "$stop"; then cl_log INFO "the VNC server of $name runs on: another change of this page needs it"
+        elif [ -n "$stop" ] && [[ $disp =~ ^[0-9]{1,2}$ ]]; then
+            cl_vnc_service "$disp"; service=$CL_OUT
             cl_vnc_person_env "$name"               # (also when the home folder or the account is gone: the service can still run)
             cl_vnc_read_listen; cl_vnc_find_mine "$disp"
             if [ "$inside" = 1 ]; then
-                if cl_unit_active "vncserver@:$disp.service"; then
+                if cl_vnc_unit_runs "$service"; then
                     rc=1
                     why="${why:+$why; }the VNC server of $name still runs: the toolbox is in a window of that VNC desktop and does not stop it from there (stop it with S on the page Remote desktop (VNC), started from the console of the VM or over SSH)"
                 fi
             elif [ "$V_MY_KIND" = 'unit' ] && [ "$V_MY_DISP" = "$disp" ]; then
                 cl_vnc_stop || { rc=1; why="${why:+$why; }the VNC server of $name could not be stopped: $V_WHY"; }
-            elif cl_unit_active "vncserver@:$disp.service"; then
+            elif cl_vnc_unit_runs "$service"; then
                 # it runs without a server of this person: a start that hangs is ended, and the server of an account that is deleted by now (it has only a number);
                 # the desktop of somebody else who has this display now is not
                 for i in "${!V_L_PORT[@]}"; do if [ "${V_L_DISP[i]}" = "$disp" ] && [[ ! ${V_L_USER[i]} =~ ^[0-9]+$ ]]; then other=1; fi; done
-                [ "$other" = 1 ] || cl_run systemctl stop "vncserver@:$disp.service" || { rc=1; why="${why:+$why; }the service vncserver@:$disp.service could not be stopped"; }
+                [ "$other" = 1 ] || cl_run systemctl stop "$service" || { rc=1; why="${why:+$why; }the service $service could not be stopped"; }
             fi
         fi
+        cl_vnc_side_back "$dir" || { rc=1; why="${why:+$why; }$V_WHY"; }
         # somebody else has that display by now: the start with the computer is theirs, so the link is made again
         if cl_vnc_unit_theirs "$unit" "$who"; then
             them=$CL_OUT
             cl_run systemctl enable "$unit" || { rc=1; why="${why:+$why; }the service $unit could not be switched on again for $them"; }
+        elif [ "$V_SEAT$kept" = 0 ] || [ -z "$unit" ]; then :
+        elif cl_vnc_noted "$dir" unit "$unit $who" || cl_vnc_noted "$dir" unit "$unit"; then
+            # (another record needs it, too: the link is gone with the files of this one)
+            cl_unit_enabled "$unit" || cl_run systemctl enable "$unit" || { rc=1; why="${why:+$why; }the service $unit could not be switched on again"; }
+        elif ! grep -Fq "/$unit"$'\t' "$dir/files.tsv" && cl_unit_enabled "$unit"; then
+            # (it was switched on for an older record, which is gone by now)
+            cl_run systemctl disable "$unit" || { rc=1; why="${why:+$why; }the service $unit could not be switched off"; }
         fi
+        cl_vnc_moved_back "$dir" || { rc=1; why="${why:+$why; }$V_WHY"; }
+        [ -z "$kept" ] || cl_vnc_side_keep "$kept" || { rc=1; why="${why:+$why; }$V_WHY"; }
         cl_run systemctl daemon-reload
         CL_OUT=$why
         return "$rc"
@@ -16330,13 +18049,17 @@ cl_undo_after_vnc() {
         if cl_vnc_unit_theirs "$unit" "$who"; then
             them=$CL_OUT
             cl_run systemctl enable "$unit" || { rc=1; why="${why:+$why; }the service $unit could not be switched on again for $them"; }
+        elif n=${unit#*@:}; [ -n "$kept" ] && cl_vnc_noted "$dir" again "${n%.service}"; then
+            # (a newer set-up of the same person uses that service: it runs on, and starts with the computer when that one says so)
+            ! cl_vnc_noted "$dir" unit "$unit $kept" || cl_unit_enabled "$unit" || cl_run systemctl enable "$unit" || { rc=1; why="${why:+$why; }the service $unit could not be switched on again"; }
         elif [ "$inside" = 0 ] && { [ "$CL_DRYRUN" = 1 ] || cl_unit_active "$unit"; }; then cl_run systemctl stop "$unit"; fi
         cl_run systemctl daemon-reload
     fi
     if [ -n "$stop" ] && [[ $disp =~ ^[0-9]{1,2}$ ]] && [ -n "$name" ] && [ "$name" != 'root' ] && cl_vnc_person_env "$name" && [ "$V_UID" != 0 ]; then
-        cl_vnc_read_listen; cl_vnc_find_mine
+        cl_vnc_read_listen; cl_vnc_find_mine "$disp"
         V_UNIT_ACTIVE=''
-        if [ "$V_MY_PORT" = "$((5900 + disp))" ] && [ "$V_MY_KIND" = "$kind" ]; then
+        if [ -n "$kept" ] && cl_vnc_noted "$dir" again "$disp"; then cl_log INFO "the VNC server of $name runs on: another change of this page needs it"
+        elif [ "$V_MY_DISP" = "$disp" ] && [ "$V_MY_KIND" = "$kind" ]; then
             if [ "$inside" = 1 ]; then
                 rc=1
                 why="${why:+$why; }the VNC server of $name still runs: the toolbox is in a window of that VNC desktop and does not stop it from there (stop it with S on the page Remote desktop (VNC), started from the console of the VM or over SSH)"
@@ -16346,77 +18069,64 @@ cl_undo_after_vnc() {
         elif [ "$CL_DRYRUN" = 1 ] && [ "$inside" = 0 ] && cl_vnc_wrapper "$kind"; then cl_vnc_as "$CL_OUT" -kill ":$disp"
         fi
     fi
+    # (TigerVNC 1.14 and newer have moved the settings at the first start: there the lines of cl_vnc_boot_on stand in a file that this record does not name)
+    if [[ $unit == 'tigervncserver@'* ]] && [ -n "$who" ] && ! cl_vnc_noted "$dir" unit "$unit" && cl_vnc_person_env "$who" && [[ $V_CONF == */.config/tigervnc/* ]]; then
+        cl_vnc_conf_clean "$dir" old || { rc=1; why="${why:+$why; }$V_WHY"; }
+    fi
+    [ -z "$kept" ] || cl_vnc_side_keep "$kept" || { rc=1; why="${why:+$why; }$V_WHY"; }
     CL_OUT=$why
     return "$rc"
 }
 
 cl_undo_warn_vnc() {
     # What the person should know before a record of this page is put back -> CL_OUT
-    local dir=${1:-} text='' kind disp name
+    local dir=${1:-} text='' kind disp name port kept='' older=0 runs=1 V_SIDE=0 V_SEAT=0
+    if cl_undo_get "$dir" desktop; then V_SEAT=1; cl_vnc_rh || V_SIDE=1; fi
+    # (beside GNOME: another record for the same person is still there)
+    if cl_vnc_record_for "$dir" && cl_vnc_noted "$dir" desktop "$CL_OUT"; then kept=$CL_OUT; fi
     if cl_undo_get "$dir" stop && [ -n "$CL_OUT" ]; then
         read -r kind disp name <<<"$CL_OUT"
-        if cl_vnc_inside "$disp"; then text='You are working in a window of the VNC desktop that the toolbox started, so it is not stopped from here: stop it afterwards from the console of the VM or over SSH. '
+        # (Red Hat beside GNOME: S has stopped it, or it did not come up when it had to move. Then none runs that could be stopped or run on)
+        if cl_vnc_rh && [ "$V_SEAT$kept" != 0 ] && cl_vnc_person_env "$name"; then cl_vnc_read_listen; cl_vnc_find_mine "$disp"; cl_vnc_shown "$disp" || runs=0; fi
+        if [ -n "$kept" ] && { [ "$runs" = 1 ] || [ "$V_MY_KIND" = 'unit' ]; } && cl_vnc_runs_on "$dir" "$disp" "$name"; then text='The VNC server that the toolbox started runs on: another change of this page needs it, and the lines in the settings file with it. '
+        elif [ "$runs" = 0 ]; then :
+        elif cl_vnc_inside "$disp"; then text='You are working in a window of the VNC desktop that the toolbox started, so it is not stopped from here: stop it afterwards from the console of the VM or over SSH. '
         else text='The VNC server that the toolbox started is stopped: everybody who is connected is cut off, the programs open in that VNC desktop are closed, and work in them that is not saved is lost. '; fi
     fi
-    if cl_fw_record "$dir"; then
-        text+="Port ${CL_OUT%% *} (VNC) is closed again in the firewall of this computer; its other rules stay. "
-        cl_fw_back_text "$dir"
-        text+=$CL_OUT
+    if [ -n "$kept" ] && grep -q $'/passwd\t0\t' "$dir/files.tsv" 2>/dev/null; then text+='The VNC password that this change had set goes: the VNC server needs a new one for its next start (P on the page Remote desktop (VNC)). '; fi
+    cl_vnc_moved_back "$dir" ask
+    if [ -n "$CL_OUT" ]; then
+        text+="What this page had set up on display $CL_OUT before comes back"
+        if [ "$V_MOVED_ON" = 1 ]; then older=1; text+=', and starts with the computer again'; fi
+        text+='. '
     fi
-    if cl_undo_get "$dir" unit && [ -n "$CL_OUT" ]; then text+='The VNC server no longer starts with the computer. '; fi
+    if [ -n "$V_MOVED_OWN" ]; then older=1; text+="The service $V_MOVED_OWN is switched on again, as it was before. "; fi
+    if cl_fw_record "$dir"; then
+        port=${CL_OUT%% *}
+        if cl_vnc_port_kept "$dir" "$port"; then text+="Port $port (VNC) stays open in the firewall of this computer: another change of this page needs it. "
+        else
+            text+="Port $port (VNC) is closed again in the firewall of this computer; its other rules stay. "
+            cl_fw_back_text "$dir"
+            text+=$CL_OUT
+        fi
+    fi
+    if [ "$older" = 0 ] && cl_undo_get "$dir" unit && [ -n "$CL_OUT" ] && { [ -z "$kept" ] || ! cl_vnc_noted "$dir" unit " $kept"; } && { [ "$V_SEAT$V_SIDE" != 10 ] || cl_unit_enabled "${CL_OUT%% *}"; }; then
+        text+='The VNC server no longer starts with the computer. '
+    fi
     if cl_undo_get "$dir" gate; then
         if cl_vnc_noted "$dir" gate; then text+="The two lines in TigerVNC's sign-in file (/etc/pam.d/tigervnc) stay, because another change of this page needs them. "
         else text+="The two lines are taken out of TigerVNC's sign-in file again (/etc/pam.d/tigervnc). "; fi
     fi
-    cl_vnc_list_in "$dir"; [ $? = 1 ] || text+="$V_LIST_BACK "
+    cl_vnc_list_in "$dir"
+    case $? in
+        0) if [ -z "$kept" ] || ! cl_vnc_noted "$dir" list "$CL_OUT"; then text+="$V_LIST_BACK "; fi ;;
+        2) text+="$V_LIST_BACK " ;;
+    esac
     cl_vnc_stays
     CL_OUT="${text}Programs that were installed stay on the computer.${CL_OUT:+ $CL_OUT}"
 }
 
-cl_vnc_none() {
-    # The systems made from Red Hat Enterprise Linux 10, and Red Hat on another kind of machine (see cl_vnc_rh): their package sources have no
-    # VNC server and no X server, the remote desktop of GNOME is built without VNC there, and the way of cl_vnc_rh was not tried on them. This
-    # page says so, and names what does work, instead of a list of things that "stand in the way" and that F cannot set up. It only reads.
-    local i text addr port rdp why="$CL_PRETTY has no VNC server in its package sources"
-    local -a list=()
-    while :; do
-        cl_busy 'Looking for a VNC server on this computer...'
-        cl_vnc_read_listen
-        rdp=''; list=()
-        for i in ${V_L_PORT[@]+"${!V_L_PORT[@]}"}; do
-            if [[ ${V_L_PROG[i]} == gnome-remote* ]]; then rdp=${V_L_PORT[i]}; continue; fi
-            text="Port ${V_L_PORT[i]}: ${V_L_PROG[i]:-a program that could not be read}${V_L_USER[i]:+, started by ${V_L_USER[i]}}"
-            if [ "${V_L_SCOPE[i]}" = 'local' ]; then text+=', only for this computer itself'; fi
-            list+=("$text.")
-        done
-        cl_vnc_addresses; addr=${CL_OUT%%$'\n'*}
-        cl_page_begin 'Remote desktop (VNC)'
-        cl_line INFO "VNC is not possible here with the programs of the system: $why. So the toolbox does not set one up."
-        cl_line '' "The remote desktop that the system has of its own speaks RDP, not VNC, and needs the desktop GNOME on this computer.${rdp:+ It is on here, port $rdp.} The toolbox does not set that up either."
-        cl_head 'Ways onto this computer'
-        cl_line '' 'With a text window: Remote access > Remote sign-in (SSH) says whether that works.'
-        if cl_unit_active cockpit.socket; then
-            # (the port is asked from the system: somebody can have given the web console another one)
-            port=''
-            if cl_read -t 5 systemctl show -p Listen --value cockpit.socket && [[ $CL_OUT =~ :([0-9]{1,5})\ \(Stream\) ]]; then port=${BASH_REMATCH[1]}; fi
-            cl_line '' "In a browser: the web console of this system (Cockpit) is on${port:+, at https://${addr:-ADDRESS}:$port}. Whether other computers reach it: Network and firewall > Who can reach this program?"
-        fi
-        cl_head 'VNC servers that run here'
-        if [ "$V_SS_OK" != 1 ]; then cl_line '??' 'Which programs listen on this computer could not be read (the command "ss" is missing or gave no answer).'
-        elif [ "${#list[@]}" -eq 0 ]; then cl_line '' 'None.'; fi
-        for text in ${list[@]+"${list[@]}"}; do cl_line INFO "$text"; done
-        cl_page_show 'R read again   Esc back' 'RFSPWU'
-        case $CL_KEY in
-            R) ;;
-            # the keys that this page has on other systems: closed here, with the reason
-            F | S | P | W | U) cl_note INFO 'Not on this system' "$why, so this key can do nothing here. Nothing was changed." ;;
-            *) return 0 ;;
-        esac
-    done
-}
-
 cl_job_vnc() {
-    if cl_need_family rhel && ! cl_vnc_rh; then cl_vnc_none; return 0; fi
     while :; do
         cl_busy 'Checking what VNC needs on this computer...'
         cl_vnc_read
@@ -16469,6 +18179,7 @@ SC_ASKED=0                  # 1: agetty said itself what it shows for the addres
 SC_SHOWN=''                 # what it shows ('' = nothing)
 SC_NONE='127.0.1.1'         # what stands in the place of an address that is not there, as far as that is known
 SC_ADDR=''                  # the same when an adapter of this computer has it, else ''
+SC_FILES=''                 # the files and folders it is put together from, where the service of the text screen names them
 SC_NOW_READ=0; SC_NOW=''    # what the text screen shows at the moment
 SC_SSH='unread'             # on | off | self | part | mute | unread
 SC_PORT=''                  # its port
@@ -16479,6 +18190,7 @@ SC_LINE=''; SC_LINE_SAFE='' # the own line; the same as it may be shown and logg
 SC_STALE=''                 # why the text is out of date ('' = it is not)
 SC_GRAPHIC=0                # 1: this computer has a graphical sign-in screen
 SC_WHERE='sign-in screen'   # what the texts call the screen: then "text sign-in screen"
+SC_KEYS=''                  # then: the keys that lead to a text screen and back
 SC_P_NAME=(); SC_P_ON=(); SC_P_TEXT=()     # the parts of the text after signing in
 SC_HELP=''; SC_NEWS=''; SC_PRO=''          # the three that T takes out: 1 on, 0 off, '' not here
 SC_STILL=()                 # those of them that are on, in words
@@ -16539,13 +18251,13 @@ cl_screen_parse() {
 # ---- reading ----------------------------------------------------------------------------------
 
 cl_screen_show() {
-    # cl_screen_show [FILE] - lets agetty print the text it shows before the sign-in: the one that counts now, or the
-    # one in FILE. -> 0 and CL_OUT (the text without colours, secrets hidden), or 1 when it could not
+    # cl_screen_show [FILES] - lets agetty print the text it shows before the sign-in: the one that counts now, or the one in FILES (a
+    # file, or a list with a : between). -> 0 and CL_OUT (the text without colours, secrets hidden), or 1 when it could not
     # agetty wants a terminal as its input. "script" (from the package bsdutils) gives it one. The command in it is
     # always the same, the name of the file goes there as a value. The # says that agetty came to its end.
     local text
     cl_have agetty && cl_have script || { CL_OUT=''; return 1; }
-    cl_read -t 5 env SHELL=/bin/sh "SC_F=${1:-}" script -qec \
+    cl_read -t 5 env SHELL=/bin/sh "SC_F=${1:-$SC_FILES}" script -qec \
         'if [ -n "$SC_F" ]; then agetty --show-issue --issue-file "$SC_F"; else agetty --show-issue; fi && printf "#"' /dev/null || { CL_OUT=''; return 1; }
     text=$(LC_ALL=C sed $'s/\x1b\\[[0-9;?]*[A-Za-z]//g; s/\\^D\x08\x08//g' <<<"$CL_OUT" | LC_ALL=C tr -d '\000-\011\013-\037\177')
     [[ $text == *'#' ]] || { CL_OUT=''; return 1; }
@@ -16553,11 +18265,21 @@ cl_screen_show() {
 }
 
 cl_screen_render() {
-    # cl_screen_render TEXT - the same for a TEXT that is not in place -> CL_OUT, or 1
-    local dir rc=1
+    # cl_screen_render TEXT [FILES] - the same for a TEXT that is not in place -> CL_OUT, or 1. With FILES (SC_FILES) the whole screen: a folder
+    # of our own stands in for the one of the toolbox's file, with the TEXT under that name and links to the other files. So agetty sorts them
+    # as it will after A
+    local dir rc=1 files file folder=$SC_ROOT${SC_FILE%/*} name=${SC_FILE##*/}
     dir=$(mktemp -d 2>/dev/null) && [ -n "$dir" ] || { CL_OUT=''; return 1; }
-    if { printf '%s\n' "$1" >"$dir/t.issue"; } 2>/dev/null; then
-        cl_screen_show "$dir/t.issue"
+    files=$dir/$name
+    # (the TEXT first: nothing is ever written through one of the links)
+    if { printf '%s\n' "$1" >"$dir/$name"; } 2>/dev/null; then
+        if [ -n "${2:-}" ]; then
+            files=":$2:"; files=${files/":$folder:"/":$dir:"}; files=${files#:}; files=${files%:}
+            for file in "$folder"/*.issue; do
+                if [ -f "$file" ] && [ "${file##*/}" != "$name" ]; then ln -s -- "$file" "$dir/"; fi
+            done 2>/dev/null
+        fi
+        cl_screen_show "$files"
         rc=$?
     fi
     rm -rf -- "${dir:?}"
@@ -16761,6 +18483,24 @@ cl_screen_read_parts() {
     return 0
 }
 
+cl_screen_read_list() {
+    # -> SC_FILES: the files and folders that the service of the text screen hands to agetty (Ubuntu 26.04 does that), or '': then agetty
+    # takes its usual ones. Asked by the toolbox, agetty does not know that list
+    local file line
+    SC_FILES=''
+    for file in "$SC_ROOT"/etc/systemd/system/getty@.service "$SC_ROOT"/usr/lib/systemd/system/getty@.service; do
+        if [ -f "$file" ] && cl_read cat -- "$file"; then
+            while IFS= read -r line; do
+                [[ $line =~ ^ExecStart=.*\ --issue-file[=\ ](/[^[:space:]]+) ]] || continue
+                # (the folder of the toolbox's file can have a stroke behind its name)
+                line=":${BASH_REMATCH[1]}:"; line=${line/":${SC_FILE%/*}/:"/":${SC_FILE%/*}:"}; line=${line%:}
+                SC_FILES=${line//:/":$SC_ROOT"}; SC_FILES=${SC_FILES#:}
+            done <<<"$CL_OUT"
+            return 0
+        fi
+    done
+}
+
 cl_screen_read() {
     # Reads everything the page shows. Changes nothing.
     SC_MOTD='/etc/motd.d/cyberlab-toolbox'; SC_NONE='127.0.1.1'
@@ -16771,10 +18511,15 @@ cl_screen_read() {
     cl_screen_read_ssh
     cl_screen_read_files
     cl_screen_read_parts
+    cl_screen_read_list
     SC_NOW_READ=0; SC_NOW=''
     if cl_screen_show; then SC_NOW_READ=1; SC_NOW=$CL_OUT; fi
     SC_GRAPHIC=0; SC_WHERE='sign-in screen'
-    if cl_unit_active display-manager.service; then SC_GRAPHIC=1; SC_WHERE='text sign-in screen'; fi
+    if cl_unit_active display-manager.service; then
+        SC_GRAPHIC=1; SC_WHERE='text sign-in screen'; SC_KEYS='Ctrl+Alt+F2 opens one, Ctrl+Alt+F1 or F7 leads back.'
+        # (GNOME has its sign-in screen on the first one, and the desktop of whoever signs in there on the second)
+        if cl_unit_active gdm.service; then SC_KEYS='Ctrl+Alt+F3 opens one, Ctrl+Alt+F2 leads back, or Ctrl+Alt+F1 when nobody is signed in.'; fi
+    fi
     return 0
 }
 
@@ -16833,10 +18578,16 @@ cl_screen_port() {
     elif [ "$SC_ISSUE" = 'ours' ] && [[ $SC_SSH == @(mute|unread) ]]; then CL_OUT=$SC_I_PORT; fi
 }
 
+cl_screen_listed() {
+    # 0 when the text screen reads the file of the toolbox: its service names no files itself, or the folder (or the file) is among them
+    [ -z "$SC_FILES" ] || [[ ":$SC_FILES:" == *":$SC_ROOT${SC_FILE%/*}:"* || ":$SC_FILES:" == *":$SC_ROOT$SC_FILE:"* ]]
+}
 cl_screen_missing_issue() {
-    # -> CL_OUT: a sentence when the main file of the sign-in screen is missing, else ''
+    # -> CL_OUT: a sentence when the main file of the sign-in screen is missing, or when the service of the text screen names other files, else ''
+    # (where it names the folders, every one of them counts for itself)
     CL_OUT=''
-    [ -e "$SC_ROOT/etc/issue" ] || CL_OUT='The file /etc/issue is missing, and many systems read the other texts only when it is there. An empty one is enough: sudo touch /etc/issue'
+    if ! cl_screen_listed; then CL_OUT="The service of the text screen (getty@.service) names the files that it shows, and the folder ${SC_FILE%/*} is not among them."; fi
+    [ -n "$SC_FILES" ] || [ -e "$SC_ROOT/etc/issue" ] || CL_OUT='The file /etc/issue is missing, and many systems read the other texts only when it is there. An empty one is enough: sudo touch /etc/issue'
 }
 
 cl_screen_verdict() {
@@ -16860,6 +18611,7 @@ cl_screen_verdict() {
             elif [ -z "$SC_ADDR" ]; then cl_line INFO "$have This computer has no address in use at the moment. A adds a line that shows it as soon as there is one."
             elif [ -n "$there" ]; then cl_line INFO "$where shows the address $there already, but with a text that is not from this toolbox. A adds the text of the toolbox below it."
             else cl_line INFO "$have A adds $adds."; fi
+            cl_screen_listed || { cl_screen_missing_issue; cl_line WARN "But the system will not show it. $CL_OUT"; }
             ;;
         off)
             if [ "$SC_NOW_READ" = 0 ] || [ "$SC_ASKED" = 0 ]; then
@@ -16926,7 +18678,7 @@ cl_screen_page() {
         if [ -n "$SC_ADDR" ]; then text+=". The system picks the one it shows: $SC_ADDR. If people need another one, write it into your own line."; fi
         cl_line INFO "This computer has ${#SC_A_IP[@]} addresses: $text"
     fi
-    if [ "$SC_GRAPHIC" = 1 ]; then cl_line INFO 'This computer has a graphical sign-in screen, and that one does not show this text. The text screens do: Ctrl+Alt+F2 opens one, Ctrl+Alt+F1 or F7 leads back.'; fi
+    if [ "$SC_GRAPHIC" = 1 ]; then cl_line INFO 'This computer has a graphical sign-in screen, and that one does not show this text. The text screens do: '"$SC_KEYS"; fi
     cl_line '' "When the address comes late or changes, the text appears once more below the old one. The lowest one is right. As long as there is no address, ${SC_NONE:-one that does not work} or nothing stands in its place."
     cl_line '' 'It is the address in this network. From outside, the lab platform may give this computer another one.'
     cl_line '' 'A copy of this VM shows its own name and address. Your own line is copied as it is.'
@@ -16948,14 +18700,18 @@ cl_screen_page() {
 
 cl_screen_preview() {
     # V: the text screen as it looks with the text of the toolbox on it
-    local new='' old='' text='' row port='' made=0 n=0
+    local new='' old='' text='' row port='' made=0 n=0 ours kind=INFO after='This is what it looks like after A.'
     cl_screen_port; port=$CL_OUT
-    cl_screen_text "$port" "$SC_LINE"
-    if [ "$SC_NOW_READ" = 1 ] && cl_screen_render "$CL_OUT"; then
+    cl_screen_text "$port" "$SC_LINE"; ours=$CL_OUT
+    if [ "$SC_NOW_READ" = 1 ] && cl_screen_render "$ours"; then
         new=$CL_OUT
-        if [ "$SC_ISSUE" != 'none' ] && cl_screen_show "$SC_ROOT$SC_FILE"; then old=$CL_OUT; fi
-        text=$SC_NOW
-        if [ -n "$old" ] && [[ $text == *"$old"* ]]; then text=${text/"$old"/"$new"}; else text+=$new; fi
+        # (in such a list more can come after it: other files of the folder, the line of systemd about SSH)
+        if [[ ":$SC_FILES:" == *":$SC_ROOT${SC_FILE%/*}:"* ]] && cl_screen_render "$ours" "$SC_FILES"; then text=$CL_OUT
+        else
+            if [ "$SC_ISSUE" != 'none' ] && cl_screen_show "$SC_ROOT$SC_FILE"; then old=$CL_OUT; fi
+            text=$SC_NOW
+            if [ -n "$old" ] && [[ $text == *"$old"* ]]; then text=${text/"$old"/"$new"}; else text+=$new; fi
+        fi
     else
         made=1
         cl_read cat -- "$SC_ROOT/etc/issue"
@@ -16965,20 +18721,21 @@ cl_screen_preview() {
         cl_screen_fill "$text"$'\n\n'"$CL_OUT"$'\n'
         text=$CL_OUT
     fi
+    cl_screen_listed || { kind=WARN; after='The system will not show it after A either. This is what it should look like.'; }
     cl_screen_mode
     cl_page_begin 'What the text screen looks like'
     case $CL_OUT in
-        on) cl_line INFO 'The address is not on the screen yet. This is what it looks like after A.' ;;
+        on) cl_line "$kind" "The address is not on the screen yet. $after" ;;
         off)
             if [ "$made" = 1 ]; then cl_line INFO 'The text is in place. This is what it should look like.'
             elif cl_screen_seen; then cl_line OK 'This is what the text screen shows before anybody signs in.'
             else cl_line WARN 'The text is in place, but the system does not show it. This is what it should look like.'; fi
             ;;
-        *) cl_line WARN 'The text on the screen is not up to date. This is what it looks like after A.' ;;
+        *) cl_line WARN "The text on the screen is not up to date. $after" ;;
     esac
     [ "$made" = 1 ] && cl_line '??' 'The system could not be asked for a preview, so the toolbox put this together itself. The real screen can differ a little.'
     cl_screen_missing_issue
-    if [ -n "$CL_OUT" ] && [ -z "$SC_NOW" ]; then cl_line WARN "$CL_OUT"; fi
+    if [ -n "$CL_OUT" ] && { [ -z "$SC_NOW" ] || ! cl_screen_listed; }; then cl_line WARN "$CL_OUT"; fi
     cl_head 'Before signing in'
     while IFS= read -r row; do
         n=$((n + 1))
@@ -17098,7 +18855,6 @@ cl_screen_done() {
 cl_screen_switch() {
     # A: the address on, off, or the text written again
     local mode port='' text shown hand why=''
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_screen_mode; mode=$CL_OUT
     if [ "$mode" = 'off' ]; then
         cl_confirm 'Take the address off the sign-in screen?' \
@@ -17136,7 +18892,6 @@ cl_screen_switch() {
 cl_screen_edit() {
     # E: the own line. It goes into both texts; into the one before signing in only while A is on
     local label='Your own line, for example: Log collector, lab 3 (at most 70 characters)' default='' line safe port text='' hand where note=''
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     # in the coloured screen the line stands in the field and can be changed (not when it holds a password); a numbered
     # list cannot do that
     if [ "$CL_MODE" = 'tui' ] && [ "$SC_LINE" = "$SC_LINE_SAFE" ]; then
@@ -17229,7 +18984,6 @@ cl_screen_tidy() {
     # T: the help links, the news and the lines about paid support out of the text after signing in
     local names mode='' news='' rc
     local -a bad=()
-    cl_need_family debian || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_screen_still
     if [ "${#SC_STILL[@]}" -eq 0 ]; then
         cl_note INFO 'Nothing to take out' 'The help links, the news and the lines about paid support are off already, or they are not on this computer. Nothing was changed.' 'If the toolbox switched them off, Toolbox > Put it back brings them back.'
@@ -17299,12 +19053,13 @@ cl_job_screen() {
 # in time - in this toolbox, or in a new one started after connecting to the new address.
 #
 # Changes are made the way the system does it, always in a file of the toolbox's own per adapter. The files of the system are left alone.
-# - Ubuntu Server: /etc/netplan/90-cyberlab-<adapter>.yaml
+# - netplan (Ubuntu): /etc/netplan/90-cyberlab-<adapter>.yaml. On Ubuntu Server netplan hands it to systemd-networkd, on Ubuntu with a desktop to
+#   NetworkManager, with the high priority of the next line
 # - NetworkManager without netplan (Red Hat, Kali): a profile of its own, /etc/NetworkManager/system-connections/cyberlab-<adapter>.nmconnection.
 #   It starts as a copy of the profile in use, so everything that is not asked for here stays (the zone of the firewall, routes, the size of
 #   the packets), and a high priority makes NetworkManager take it at every start. NetworkManager does not see changed files by itself, and
 #   when the profile in use is taken away it does not go back to the other one: both have to be said (cl_net_nm_back).
-# Where NetworkManager gets its settings from netplan (Ubuntu with a desktop) this page only shows them.
+# Where neither of them runs the network (ifupdown on Debian Server, for example) this page shows it and says why it cannot change it.
 # ======================================================================================
 
 N_IF=()
@@ -17320,17 +19075,47 @@ N_DOMAIN_WHOLE=''
 N_DOMAIN=()
 N_OURS=()
 N_NAME=''
-N_MANAGER='other'
+N_MANAGER='other'   # who runs the network: netplan (systemd-networkd with the files of netplan) | nm (NetworkManager) | other
+N_WAY=''            # how the toolbox writes settings: netplan (a file of its own) | nm (a profile of its own, with nmcli) | '' (it cannot)
 N_SSH_LOCAL=''
-N_CAN=0             # 1: this version can change the network settings here
+N_CAN=0             # 1: the toolbox can change the network settings here
 N_SET=()            # NetworkManager: the settings of the toolbox's own profile, as nmcli takes them
 N_OLD=''            # ... the profile that is in use now (its uuid)
 N_LATE=0            # ... 1: put to use, but there is no address yet
 
 cl_net_file() {
     # cl_net_file ADAPTER [MANAGER] -> CL_OUT, the toolbox's own settings file for that adapter
-    if [ "${2:-$N_MANAGER}" = 'nm' ]; then CL_OUT="/etc/NetworkManager/system-connections/cyberlab-$1.nmconnection"
+    if [ "${2:-$N_WAY}" = 'nm' ]; then CL_OUT="/etc/NetworkManager/system-connections/cyberlab-$1.nmconnection"
     else CL_OUT="/etc/netplan/90-cyberlab-$1.yaml"; fi
+}
+
+cl_net_who() {
+    # Who runs the network of this computer? -> N_MANAGER, N_WAY, N_CAN
+    N_MANAGER='other'; N_WAY=''; N_CAN=0
+    if cl_unit_active NetworkManager; then
+        N_MANAGER='nm'
+        if cl_have netplan; then
+            N_WAY='netplan'
+            # an Ubuntu Server that got a desktop later: NetworkManager runs, but the wired adapters are still with systemd-networkd
+            if cl_unit_active systemd-networkd && cl_read -t 5 nmcli -t -e no -f TYPE,STATE device && [[ $CL_OUT == *'ethernet:'* ]] &&
+                ! grep '^ethernet:' <<<"$CL_OUT" | grep -qv ':unmanaged$'; then N_MANAGER='netplan'; fi
+        elif cl_have nmcli; then N_WAY='nm'; fi
+    elif cl_have netplan && cl_unit_active systemd-networkd; then N_MANAGER='netplan'; N_WAY='netplan'; fi
+    [ -z "$N_WAY" ] || N_CAN=1
+}
+
+cl_net_why() {
+    # after cl_net_who, when N_CAN is 0 -> CL_OUT: why the toolbox cannot change the network here, and how a person does it
+    local only='The toolbox writes network settings for netplan and for NetworkManager only, so it shows them here and does not change them.'
+    if [ "$N_MANAGER" = 'nm' ]; then
+        CL_OUT="NetworkManager runs the network of this computer, but its command nmcli, which the toolbox needs for a change, is not here. Use the network settings of the desktop, or type \"sudo nmtui\"."
+    elif cl_unit_active networking || { [ -s /etc/network/interfaces ] && cl_have ifup; }; then
+        CL_OUT="The network of this computer is set up in the file /etc/network/interfaces (ifupdown). $only By hand: change that file (its rules: man interfaces), then type: sudo systemctl restart networking"
+    elif cl_unit_active wicked; then
+        CL_OUT="The network of this computer is run by wicked (SUSE). $only By hand: change the file of the adapter in /etc/sysconfig/network, then type: sudo wicked ifreload all"
+    elif cl_unit_active systemd-networkd; then
+        CL_OUT="The network of this computer is run by systemd-networkd, with settings files in /etc/systemd/network. $only By hand: change the file there, then type: sudo networkctl reload"
+    else CL_OUT="The toolbox found neither netplan nor NetworkManager at work on this computer. $only"; fi
 }
 
 cl_net_read() {
@@ -17338,12 +19123,7 @@ cl_net_read() {
     local dev line addr path
     N_IF=(); N_UP=(); N_MAC=(); N_ADDR=(); N_DYN=(); N_GW=(); N_DNS=(); N_DOMAIN=(); N_OURS=()
     N_NAME=$(hostname 2>/dev/null) || N_NAME='?'
-    N_MANAGER='other'
-    if cl_unit_active NetworkManager; then N_MANAGER='nm'
-    elif cl_have netplan && cl_unit_active systemd-networkd; then N_MANAGER='netplan'; fi
-    N_CAN=0
-    if [ "$N_MANAGER" = 'netplan' ]; then N_CAN=1; elif [ "$N_MANAGER" = 'nm' ] && cl_have nmcli && ! cl_have netplan; then N_CAN=1; fi
-    cl_need_family debian rhel || N_CAN=0
+    cl_net_who
     for path in /sys/class/net/*; do
         dev=${path##*/}
         [ -e "$path/device" ] || continue
@@ -17454,19 +19234,14 @@ cl_net_page() {
     cl_blank
     cl_line '' 'The address is written with the size of its network: /24 means 255.255.255.0, /16 means 255.255.0.0.'
     [ "$N_CAN" = 1 ] && return 0
-    case $N_MANAGER in
-        nm) cl_line INFO 'The network of this computer is run by NetworkManager. This version of the toolbox shows it, but does not change it on this system. To change it, use the tool of NetworkManager itself: type "sudo nmtui" (a menu), or the network symbol of the desktop.' ;;
-        *) cl_line INFO 'This version of the toolbox shows the network here, but does not change it on this system.' ;;
-    esac
+    cl_net_why; cl_line INFO "$CL_OUT"
     return 0
 }
 
 cl_net_can_change() {
-    # 0 when this version can change network settings here; otherwise 1 and CL_OUT says why in plain words
-    cl_need_family debian rhel || return 1
+    # 0 when the toolbox can change network settings here; otherwise 1 and CL_OUT says why in plain words
     if [ "$N_CAN" != 1 ]; then
-        CL_OUT='This version of the toolbox changes network settings only on systems set up like Ubuntu Server (netplan with systemd-networkd), and where NetworkManager alone runs the network, like on Red Hat systems and Kali. This computer is set up differently, so nothing was changed.'
-        if [ "$N_MANAGER" = 'nm' ]; then CL_OUT+=' Its network is run by NetworkManager: type "sudo nmtui" for its own menu, or use the network symbol of the desktop.'; fi
+        cl_net_why; CL_OUT+=" Nothing was changed."
         return 1
     fi
     if [ "$CL_DRYRUN" = 1 ]; then return 0; fi
@@ -17552,7 +19327,9 @@ cl_net_system_auto() {
     # cl_net_system_auto ADAPTER -> 0 when the system's own settings alone give this adapter an automatic address and the DNS servers
     # of the network. 1: they do not (a fixed address from the installation, for example, or DNS servers of their own), or there are none
     if [ "$N_MANAGER" = 'nm' ]; then
-        cl_net_nm_system "$1" || return 1
+        # (Ubuntu with a desktop: NetworkManager makes an automatic profile itself for an adapter that has none. Only the toolbox's own can be the
+        # reason why there is none: without that one, somebody has taken the profile away, and then it does not make another)
+        cl_net_nm_system "$1" || { [ "$N_WAY" = 'netplan' ] && cl_net_nm_own "$1"; return; }
         cl_read -t 10 nmcli -t -e no -f ipv4.method,ipv4.dns,ipv4.addresses,ipv4.ignore-auto-dns connection show uuid "$CL_OUT" || return 1
         [ "$(printf '%s\n' "$CL_OUT" | sort | tr '\n' ' ')" = 'ipv4.addresses: ipv4.dns: ipv4.ignore-auto-dns:no ipv4.method:auto ' ]
         return
@@ -17570,10 +19347,13 @@ cl_net_client_id() {
 }
 
 cl_net_yaml() {
-    # cl_net_yaml ADAPTER MODE ADDRESS GATEWAY DNS SEARCH MACID -> CL_OUT, the text of the toolbox's settings file.
+    # cl_net_yaml ADAPTER MODE ADDRESS GATEWAY DNS SEARCH MACID OTHER -> CL_OUT, the text of the toolbox's settings file.
     # MODE fixed | auto. The entry is named so that it comes before every entry of the system for the same adapter:
-    # the first entry that fits an adapter is the one that counts.
-    local dev=$1 mode=$2 addr=$3 gw=$4 dns=${5//,/ } search=$6 macid=${7:-0} word list=''
+    # the first entry that fits an adapter is the one that counts. NetworkManager goes by a priority instead, and needs three
+    # things said in its own words (IPv6 as before; which gateway comes first; which DNS servers count).
+    # OTHER not empty = another adapter has a gateway too
+    local dev=$1 mode=$2 addr=$3 gw=$4 dns=${5//,/ } search=$6 macid=${7:-0} word list='' nm=0 six='false'
+    if [ "$N_MANAGER" = 'nm' ]; then nm=1; six='true'; fi
     local text="# Written by the CyberLAB toolbox for the adapter $dev.
 # Change it in the toolbox (Network and firewall > Network), or take it away with Toolbox > Put it back.
 network:
@@ -17582,10 +19362,14 @@ network:
     0cl-$dev:
       match:
         name: \"$dev\""
+    if [ "$nm" = 1 ]; then text+="
+      renderer: NetworkManager"
+    elif cl_unit_active NetworkManager; then text+="
+      renderer: networkd"; fi       # (both are at work here, and this adapter is with systemd-networkd)
     if [ "$mode" = 'fixed' ]; then
         text+="
       dhcp4: false
-      dhcp6: false
+      dhcp6: $six
       addresses:
         - \"$addr\""
         if [ -n "$gw" ]; then
@@ -17593,13 +19377,17 @@ network:
       routes:
         - to: \"default\"
           via: \"$gw\""
+            if [ "$nm" = 1 ] && [ -n "${8:-}" ]; then text+="
+          metric: 50"; fi
         fi
     else
         text+="
       dhcp4: true"
+        [ "$nm" = 0 ] || text+="
+      dhcp6: true"
         [ "$macid" = 1 ] && text+="
       dhcp-identifier: \"mac\""
-        if [ -n "${dns// /}" ]; then
+        if [ -n "${dns// /}" ] && [ "$nm" = 0 ]; then
             text+="
       dhcp4-overrides:
         use-dns: false
@@ -17617,10 +19405,38 @@ network:
         [ -n "$search" ] && text+="
         search: [\"$search\"]"
     fi
+    if [ "$nm" = 1 ]; then
+        text+="
+      networkmanager:
+        passthrough:
+          connection.autoconnect-priority: \"900\""
+        if [ -n "${dns// /}" ]; then
+            text+="
+          ipv4.ignore-auto-dns: \"true\""
+            cl_net_split || text+="
+          ipv4.dns-priority: \"50\""
+        fi
+    fi
     CL_OUT=$text
 }
 
 # ---- NetworkManager -------------------------------------------------------------------
+
+cl_net_split() {
+    # 0 when the name service (systemd-resolved) is at work: it asks the DNS servers of every adapter that has a gateway, side by side, and those of an
+    # adapter without a gateway for names in its search domain only (NetworkManager has it that way). A priority would silence the servers of the
+    # other adapters altogether - and then NetworkManager cannot find out any more which adapter reaches the internet.
+    # 1: the programs ask the servers in the order of /etc/resolv.conf: there a priority puts the ones that were typed first
+    [ "$N_MANAGER" = 'nm' ] || return 0
+    cl_read -t 5 busctl get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager/DnsManager org.freedesktop.NetworkManager.DnsManager Mode && [ "$CL_OUT" = 's "systemd-resolved"' ]
+}
+
+cl_net_nm_checks() {
+    # 0 when NetworkManager looks by itself whether an adapter reaches the internet (Ubuntu with a desktop, Fedora). One that does not reach it
+    # comes second then, whatever its settings say
+    [ "$N_MANAGER" = 'nm' ] && cl_read -t 5 busctl get-property org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager ConnectivityCheckEnabled &&
+        [ "$CL_OUT" = 'b true' ]
+}
 
 cl_net_nm_look() {
     # cl_net_nm_look ADAPTER -> N_OLD, the profile in use on it ('' when none). 1: hands off, CL_OUT says why
@@ -17632,6 +19448,11 @@ cl_net_nm_look() {
         case $key in GENERAL.TYPE) type=$value ;; GENERAL.STATE) state=$value ;; GENERAL.CON-UUID) N_OLD=$value ;; esac
     done <<<"$CL_OUT"
     if [ "$type" != 'ethernet' ]; then CL_OUT="The toolbox sets up wired adapters only. For $dev type \"sudo nmtui\". Nothing was changed."; return 1; fi
+    if [[ $state == 10\ * && $N_WAY == 'netplan' ]]; then
+        # Ubuntu, and this adapter is with systemd-networkd while others are with NetworkManager. When systemd-networkd does not run, nobody has it yet: netplan hands it to NetworkManager
+        if cl_unit_active systemd-networkd; then N_MANAGER='netplan'; fi
+        return 0
+    fi
     if [[ $state == 10\ * || $state == *externally* ]]; then CL_OUT="NetworkManager does not look after the adapter $dev here: something else sets it up. Nothing was changed."; return 1; fi
     return 0
 }
@@ -17641,6 +19462,7 @@ cl_net_nm_own() {
     local file uuid path found=''
     cl_net_file "$1" nm
     file=$CL_OUT
+    [ "$N_WAY" != 'netplan' ] || file="/run/NetworkManager/system-connections/netplan-0cl-$1.nmconnection"       # (what netplan makes of the toolbox's file)
     cl_read -t 10 nmcli -t -e no -f UUID,FILENAME connection show || { CL_OUT=''; return 1; }
     while IFS=':' read -r uuid path; do [ "$path" = "$file" ] && found=$uuid; done <<<"$CL_OUT"
     CL_OUT=$found
@@ -17665,15 +19487,16 @@ cl_net_nm_system() {
 
 cl_net_nm_words() {
     # cl_net_nm_words ADAPTER MODE ADDRESS GATEWAY DNS SEARCH OTHER -> N_SET. MODE fixed | auto. OTHER not empty = another adapter has a gateway too
-    local dev=$1 mode=$2 addr=$3 gw=$4 dns search=$6 metric=-1
+    local dev=$1 mode=$2 addr=$3 gw=$4 dns search=$6 metric=-1 prio=0
     read -r dns <<<"${5//,/ }"
     [ -n "$gw" ] && [ -n "$7" ] && metric=50
     N_SET=(connection.interface-name "$dev" connection.autoconnect yes connection.autoconnect-priority 900)
     if [ "$mode" = 'fixed' ]; then N_SET+=(ipv4.method manual ipv4.addresses "$addr" ipv4.gateway "$gw")
     else N_SET+=(ipv4.method auto ipv4.gateway '' ipv4.addresses ''); fi
     N_SET+=(ipv4.route-metric "$metric" ipv4.dns "$dns" ipv4.dns-search "$search")
-    # servers that somebody typed are asked before those of the other adapters
-    if [ -n "$dns" ]; then N_SET+=(ipv4.ignore-auto-dns yes ipv4.dns-priority 50); else N_SET+=(ipv4.ignore-auto-dns no ipv4.dns-priority 0); fi
+    # servers that somebody typed are asked before those of the other adapters, where the programs go by the written order
+    cl_net_split || prio=50
+    if [ -n "$dns" ]; then N_SET+=(ipv4.ignore-auto-dns yes ipv4.dns-priority "$prio"); else N_SET+=(ipv4.ignore-auto-dns no ipv4.dns-priority 0); fi
 }
 
 cl_net_nm_set() {
@@ -17728,12 +19551,32 @@ cl_net_nm_back() {
     return 1
 }
 
+cl_net_load() {
+    # Puts the files of netplan to use. 1: netplan cannot read them, and nothing was changed; 2: they could not be put to use. CL_OUT: what it said.
+    # With NetworkManager at work netplan must see for itself which of its profiles are gone, because only then it lets go of their adapters:
+    # "netplan generate" before it would have cleared them away. "netplan apply" reads the files first, too, and stops when they are wrong.
+    local rc
+    if cl_unit_active NetworkManager; then
+        cl_run -t 90 netplan apply; rc=$?
+        # (78 is its code for files that it cannot read)
+        [ "$rc" != 78 ] || rc=1
+        return "$rc"
+    fi
+    cl_run -t 60 netplan generate || return 1
+    cl_run -t 90 netplan apply || return 2
+    return 0
+}
+
 cl_undo_after_net() {
     # After the toolbox's network file is back (or gone again): load the settings.
     if cl_undo_get "$1" manager && [ "$CL_OUT" = 'nm' ]; then cl_net_nm_back "$1"; return; fi
-    cl_run -t 60 netplan generate || { CL_OUT='the network settings that were put back could not be read by the system'; return 1; }
-    cl_run -t 90 netplan apply || { CL_OUT='the network settings that were put back could not be loaded'; return 1; }
-    return 0
+    cl_net_load
+    case $? in
+        0) return 0 ;;
+        1) CL_OUT='the network settings that were put back could not be read by the system' ;;
+        *) CL_OUT='the network settings that were put back could not be loaded' ;;
+    esac
+    return 1
 }
 
 cl_undo_warn_net() {
@@ -17743,7 +19586,7 @@ cl_undo_warn_net() {
 cl_net_apply() {
     # cl_net_apply ADAPTER WHAT_TEXT NEW_FILE_TEXT SECONDS REMOTE NEWADDR - the guarded change. NEW_FILE_TEXT empty
     # = take the toolbox's file away. REMOTE 1 = the person is connected through this adapter.
-    # (With NetworkManager the settings are in N_SET instead of NEW_FILE_TEXT.)
+    # (Where N_WAY is nm the settings are in N_SET instead of NEW_FILE_TEXT.)
     local dev=$1 what=$2 text=$3 seconds=$4 remote=$5 newaddr=$6 file dir rc start
     local -a more=()
     cl_net_file "$dev"
@@ -17752,7 +19595,7 @@ cl_net_apply() {
     dir=$CL_UNDO_DIR
     cl_undo_save "$file" || { cl_undo_drop; cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'; return 1; }
     cl_undo_note adapter "$dev"
-    if [ "$N_MANAGER" = 'nm' ]; then cl_undo_note manager nm; cl_undo_note old "$N_OLD"; fi
+    if [ "$N_WAY" = 'nm' ]; then cl_undo_note manager nm; cl_undo_note old "$N_OLD"; fi
     cl_undo_end
     start=$SECONDS
     if ! cl_guard_start "$dir" "$seconds"; then
@@ -17760,7 +19603,7 @@ cl_net_apply() {
         return 1
     fi
     cl_busy 'Changing the network settings...'
-    if [ "$N_MANAGER" = 'nm' ]; then
+    if [ "$N_WAY" = 'nm' ]; then
         if ! cl_net_nm_set "$dev"; then
             rc=$CL_OUT
             cl_guard_stop "$dir"
@@ -17778,18 +19621,18 @@ cl_net_apply() {
     else
         cl_run rm -f -- "$file"
     fi
-    if [ "$N_MANAGER" != 'nm' ]; then
-        if ! cl_run -t 60 netplan generate; then
+    if [ "$N_WAY" != 'nm' ]; then
+        cl_net_load
+        if [ $? -eq 1 ]; then
             rc=$CL_OUT
             cl_guard_stop "$dir"
             cl_put_back "$dir"
             cl_note FAIL 'Not changed' 'The system did not accept the new settings, so the toolbox took them away again. What it said:' "$rc"
             return 1
         fi
-        cl_run -t 90 netplan apply
     fi
     if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
-    [ "$N_MANAGER" = 'nm' ] || sleep 3
+    [ "$N_WAY" = 'nm' ] || sleep 3
     # the timer runs since before the change
     seconds=$((seconds - (SECONDS - start)))
     if [ "$remote" = 1 ] && [ -n "$newaddr" ]; then
@@ -17823,7 +19666,7 @@ cl_net_apply() {
 
 cl_net_adapter() {
     # "Set up an adapter": asks everything, shows the plan, then makes the guarded change.
-    local i dev mode addr='' gw='' dns='' search='' other='' text what seconds remote=0 word macid=0 newaddr='' own
+    local i dev mode addr='' gw='' dns='' search='' other='' text what seconds remote=0 word macid=0 newaddr='' own only=0
     N_SET=()
     local -a items=() plan=()
     cl_net_can_change || { cl_note INFO 'Not changed' "$CL_OUT"; return 0; }
@@ -17883,7 +19726,12 @@ cl_net_adapter() {
         [ "$search" = 'localdomain' ] && search=''
         search=${search%% *}
         text='Search domain (the domain that is added to short names, like lab.example.com).'
-        [ "$N_MANAGER" = 'nm' ] || text+=' A domain that ends in .local, like lab.local, has to be typed here: without it Ubuntu does not ask the DNS servers for names in it.'
+        # (an adapter without a gateway, while another one has it)
+        word=$gw; [ "$mode" = 'fixed' ] || word=${N_GW[i]}
+        if cl_net_split; then
+            if [ "$N_MANAGER" = 'nm' ] && [ -n "$other" ] && [ -z "$word" ]; then only=1; text+=' While this adapter has no gateway, its DNS servers are asked for names in this domain only.'
+            else text+=' A domain that ends in .local, like lab.local, has to be typed here: without it this computer does not ask the DNS servers for names in it.'; fi
+        fi
         cl_ask "$text Type none for no search domain" "$search" cl_net_is_domain 'Type a domain name like lab.example.com, or the word none.' || return 0
         cl_net_none
         search=$CL_ANSWER
@@ -17904,9 +19752,13 @@ cl_net_adapter() {
             what="Network: $dev set to the fixed address $addr"
             plan+=("- $dev gets the fixed address $addr")
             if [ -n "$gw" ]; then plan+=("- gateway: $gw"); else plan+=('- no gateway on this adapter'); fi
-            if [ -n "$gw" ] && [ -n "$other" ]; then plan+=("  (the adapter $other has a gateway too; this computer then has two ways out and uses the fixed one first)"); fi
+            if [ -n "$gw" ] && [ -n "$other" ]; then
+                word="  (the adapter $other has a gateway too; this computer then has two ways out and uses the fixed one first"
+                if cl_net_nm_checks; then word+=', as long as it leads to the internet'; fi
+                plan+=("$word)")
+            fi
             if [ -n "${dns// /}" ]; then plan+=("- DNS servers: $dns${search:+, search domain $search}"); else plan+=('- no DNS servers on this adapter'); fi
-            cl_net_yaml "$dev" fixed "$addr" "$gw" "$dns" "$search" 0
+            cl_net_yaml "$dev" fixed "$addr" "$gw" "$dns" "$search" 0 "$other"
             text=$CL_OUT
             cl_net_nm_words "$dev" fixed "$addr" "$gw" "$dns" "$search" "$other"
             ;;
@@ -17942,6 +19794,7 @@ cl_net_adapter() {
             text=''
             ;;
     esac
+    if [ "$only" = 1 ] && [ -z "$search" ]; then plan+=("  (without a gateway and without a search domain they are asked for nothing: all names go to the DNS servers of the adapter ${other%% *})"); fi
     seconds=${CL_GUARD_SECONDS:-60}
     if [ "$remote" = 1 ]; then
         [ -z "${CL_GUARD_SECONDS:-}" ] && seconds=120
@@ -17968,7 +19821,7 @@ cl_undo_after_hostname() {
     local old
     old=$(head -n 1 /etc/hostname 2>/dev/null)
     # (a Red Hat system that got no name at its installation has no such file, or an empty one: an empty name brings that state back)
-    if [ -z "$old" ] && [ "$CL_FAMILY" != 'rhel' ]; then CL_OUT='the old name could not be read'; return 1; fi
+    if [ -z "$old" ] && [ "$CL_FAMILY" = 'debian' ]; then CL_OUT='the old name could not be read'; return 1; fi
     cl_run hostnamectl set-hostname "$old" || { CL_OUT="the name could not be set back${old:+ to $old}"; return 1; }
     cl_net_screen_name
     return 0
@@ -18026,7 +19879,6 @@ cl_net_rename() {
     # cl_net_rename [WHY] - "Rename the computer". WHY: in the middle of a join to a Windows domain, which takes 15 characters at most; the join goes on after it,
     # so there is no message when it worked. 0: renamed
     local why=${1:-} old=$N_NAME new text joined=0 cloud=0
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 1; }
     cl_have hostnamectl || { cl_note INFO 'Not changed' 'This computer has no hostnamectl, the tool this version uses to rename a computer. Nothing was changed.'; return 1; }
     if [ -n "$why" ]; then
         cl_ask "$why Type a new name for this computer: letters, digits and hyphens, at most 15" '' cl_net_is_domainname 'A name has 1 to 15 letters, digits or hyphens, and does not start or end with a hyphen. No dots, no spaces.' || return 1
@@ -18052,7 +19904,7 @@ cl_net_rename() {
     cl_undo_end
     cl_busy 'Renaming...'
     if ! cl_run hostnamectl set-hostname "$new"; then cl_note FAIL 'Not renamed' "$CL_OUT"; return 1; fi
-    if [ "$CL_FAMILY" = 'rhel' ]; then
+    if [ "$CL_FAMILY" != 'debian' ]; then
         if [ -r /etc/hosts ] && cl_net_hosts_named "$old" "$new"; then cl_write_file /etc/hosts 0644 "$CL_OUT"; fi
     elif [ -r /etc/hosts ]; then
         cl_net_hosts_text "$old" "$new"
@@ -18094,7 +19946,8 @@ cl_job_network() {
 # Done the way Ubuntu documents it: realmd joins, sssd does the sign-ins. The password of the
 # domain account that joins is typed unseen and handed over on standard input only.
 # On Red Hat a join also changes the sign-in settings of the whole computer (authselect). Leaving
-# does not bring the old ones back by itself: the toolbox remembers them and does that.
+# does not bring the old ones back by itself: the toolbox remembers them and does that. (Version 9 often has no profile
+# of authselect after the installation: then the toolbox keeps a copy of the files.)
 #
 # A computer that does not find the domain is no reason to stop a join: J asks for the address of the
 # domain controller, makes that one the DNS server for the domain, after a question, and goes on. The same
@@ -18107,6 +19960,7 @@ J_PERMITTED=''
 J_GUESS=''
 J_RESOLV='/etc/resolv.conf'
 J_ROOT=''
+J_PLAIN='minimal'
 J_REALMD_MARK='# only during a join by the CyberLAB toolbox: these two files stand for their packages'
 J_DC=''
 J_OFFSET=''
@@ -18158,6 +20012,14 @@ cl_domain_is_account() {
     [[ ${1:-} =~ ^[A-Za-z0-9._$-][A-Za-z0-9._\ $-]{0,63}$ ]]
 }
 
+cl_domain_authselect() {
+    # 0 when the program authselect looks after the sign-in settings of this computer, and the join tool uses it: on Red Hat and its relatives
+    # (from version 8 on. Version 7 has yum and no such program)
+    cl_pkg_tool
+    case $CL_FAMILY$CL_PKG_OWN in rhelyum) ;; rhel*) return 0 ;; debian*) return 1 ;; esac
+    cl_have authselect
+}
+
 cl_domain_read() {
     # Reads whether this computer is a member, and what a join would need. Changes nothing.
     local line key value pkg
@@ -18172,10 +20034,17 @@ cl_domain_read() {
             esac
         done <<<"$CL_OUT"
     fi
-    [ "$CL_FAMILY" != 'rhel' ] || J_PKGS=("${J_PKGS_RHEL[@]}")
-    for pkg in "${J_PKGS[@]}"; do
-        if cl_need_family debian rhel; then cl_pkg_installed "$pkg" || J_MISSING+=("$pkg"); fi
-    done
+    cl_pkg_tool
+    if [ -n "$CL_PKG" ]; then
+        [ "$CL_PKG" != 'dnf' ] || J_PKGS=("${J_PKGS_RHEL[@]}")
+        for pkg in "${J_PKGS[@]}"; do cl_pkg_installed "$pkg" || J_MISSING+=("$pkg"); done
+    else
+        # (a system with another package program: its packages can have other names, so the programs themselves count)
+        cl_have realm || J_MISSING+=(realmd)
+        cl_have adcli || J_MISSING+=(adcli)
+        cl_have sssd || J_MISSING+=(sssd-ad)
+        cl_have sss_cache || J_MISSING+=(sssd-tools)
+    fi
     # the domain this network points at: the search domain of the DNS settings
     if cl_read -t 5 resolvectl domain; then
         while IFS= read -r line; do
@@ -18384,6 +20253,8 @@ cl_domain_dns_nm() {
     # NetworkManager: which adapter leads to the server J_DNS, and can its settings be changed? -> J_DEV, N_OLD. 1: CL_OUT says why not
     cl_net_read
     cl_net_can_change || return 1
+    # (what J sets is a profile of NetworkManager, and there the settings are files of netplan: L and "Put it back" would not find it)
+    if [ "$N_WAY" = 'netplan' ]; then CL_OUT='The network settings of this computer are files of netplan, and J does not change those. Network and firewall > Network > A does: there the DNS server and the search domain can be set. Nothing was changed.'; return 1; fi
     J_DEV=$(LC_ALL=C ip -4 route get "$J_DNS" 2>/dev/null | sed -n '1s/.* dev \([^ ]*\).*/\1/p')
     if [ -z "$J_DEV" ]; then CL_OUT="This computer has no way to $J_DNS. Nothing was changed."; return 1; fi
     cl_net_nm_look "$J_DEV"
@@ -18630,7 +20501,7 @@ cl_domain_programs() {
     local text=''
     [ "${#J_MISSING[@]}" -gt 0 ] || return 0
     # dnf asks the package servers now: up to 90 seconds when they do not answer
-    [ "$CL_FAMILY" != 'rhel' ] || cl_busy 'Looking at what has to be installed...'
+    cl_pkg_tool; [ "$CL_PKG" = 'apt' ] || cl_busy 'Looking at what has to be installed...'
     if cl_pkg_plan "${J_MISSING[@]}"; then text="That is $CL_OUT."; else text=$CL_OUT; fi
     cl_confirm 'Install the programs a join needs?' "They are: ${J_MISSING[*]}" "$text" || { cl_domain_stopped; return 1; }
     cl_pkg_install 'Installing the programs for a domain join' "${J_MISSING[@]}" || { cl_note FAIL 'Not installed' "$CL_OUT" 'The computer was not joined.' ${J_STAYS:+"$J_STAYS"}; return 1; }
@@ -18641,7 +20512,7 @@ cl_domain_programs() {
 cl_domain_clock() {
     # cl_domain_clock ADDRESS - with more than five minutes between this clock and the one of the domain controller a join fails: offers to take the time from there.
     # 0: they fit, or the domain controller does not say what time it is. 1: they do not, and the person knows it
-    local addr=$1 apart apart2 way='Press J again and say yes to the time server, or set the time yourself (Time and time zone).'
+    local addr=$1 apart apart2 after='' way='Press J again and say yes to the time server, or name another one with N on the page Time and time zone.'
     cl_sntp_offset "$addr" || return 0
     [ "${CL_OUT#-}" -gt 300 ] || return 0
     apart2=$CL_OUT
@@ -18663,8 +20534,9 @@ cl_domain_clock() {
     else
         # (a time service that this version cannot set, or none at all)
         way="${Z_SVC_TEXT:+This version of the toolbox cannot set the time service of this computer ($Z_SVC_TEXT). }This command puts the clock right, then press J again: sudo date -s '$apart2 seconds'"
+        [ "$Z_ACTIVE" != 1 ] || after="This time service goes on running: after a while it can set the clock by its own time servers again, and then sign-in to the domain fails. Naming $addr as the only time server in its settings prevents that."
     fi
-    cl_note FAIL 'The clocks differ too much' "$apart The computer was not joined." "$way" ${J_STAYS:+"$J_STAYS"}
+    cl_note FAIL 'The clocks differ too much' "$apart The computer was not joined." "$way" "$after" ${J_STAYS:+"$J_STAYS"}
     return 1
 }
 
@@ -18689,7 +20561,6 @@ cl_domain_pin() {
     # The domain controller has an address in DNS that this computer cannot reach: make this computer always use the
     # one that answers (a line in /etc/hosts). Asks first.
     local addr=${J_DCGOOD%% *} short=${J_DCNAME%%.*}
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ -z "$J_DCNAME" ] || [ -z "$J_DCBAD" ] || [ -z "$addr" ] || [ "$J_PINNED" = 1 ]; then
         cl_note INFO 'Nothing to fix' 'Every address of the domain controller that DNS gives can be reached from this computer (or its address is fixed here already).'
         return 0
@@ -18741,8 +20612,9 @@ cl_domain_page() {
         # Ubuntu and Debian: pam_mkhomedir. Red Hat: a feature of authselect, and a service (oddjobd) that does it
         if grep -qs 'pam_mkhomedir' "$J_ROOT/etc/pam.d/common-session" ||
             { grep -Eqs '^[^#]*pam_(oddjob_)?mkhomedir' "$J_ROOT/etc/pam.d/system-auth" && cl_unit_active oddjobd; }; then cl_line OK 'A home folder is made for a domain account at its first sign-in.'
-        elif [ "$CL_FAMILY" = 'rhel' ]; then cl_line WARN 'No home folder is made for a domain account at its first sign-in. To switch that on: sudo authselect enable-feature with-mkhomedir - and then: sudo systemctl enable --now oddjobd'
-        else cl_line WARN 'No home folder is made for a domain account at its first sign-in. Leaving and joining again with the toolbox sets that up.'; fi
+        elif cl_domain_authselect; then cl_line WARN 'No home folder is made for a domain account at its first sign-in. To switch that on: sudo authselect enable-feature with-mkhomedir - and then: sudo systemctl enable --now oddjobd'
+        elif [ "$CL_FAMILY" = 'debian' ] || cl_have pam-auth-update; then cl_line WARN 'No home folder is made for a domain account at its first sign-in. Leaving and joining again with the toolbox sets that up.'
+        else cl_line WARN 'No home folder is made for a domain account at its first sign-in: the sign-in settings (PAM) of this computer have no part for that (pam_mkhomedir).'; fi
         if [ -f "$J_SUDO_FILE" ]; then cl_line INFO "A group of the domain has administrator rights here (sudo): $(sed -n 's/^%\(.*\) ALL=(.*/\1/p' "$J_SUDO_FILE" | head -n 1 | tr -d '\\')"; fi
         # over SSH a domain account signs in with its password: say whether that is switched on
         name=''
@@ -18782,12 +20654,11 @@ cl_domain_page() {
     fi
     if [ -z "$J_DOMAIN" ]; then
         if [ "$len" -gt 15 ]; then cl_line FAIL "The name of this computer ($name) has $len characters. A member of a Windows domain can have 15 at most. J asks for a new one."
-        elif [ "$CL_FAMILY" = 'rhel' ] && [ "$name" = 'localhost' ]; then cl_line FAIL 'This computer has no name of its own yet (it is called localhost), and the join tool refuses that. J asks for one.'
+        elif [ "$name" = 'localhost' ]; then cl_line FAIL 'This computer has no name of its own yet (it is called localhost), and the join tool refuses that. J asks for one.'
         else cl_line OK "The name of this computer ($name) fits a Windows domain (15 characters at most)."; fi
-        if cl_need_family debian rhel; then
-            if [ "${#J_MISSING[@]}" -eq 0 ]; then cl_line OK 'The programs for a join are installed.'
-            else cl_line INFO "The programs for a join are not installed yet (${J_MISSING[*]}). J installs them after asking; that needs a way to the package servers."; fi
-        fi
+        if [ "${#J_MISSING[@]}" -eq 0 ]; then cl_line OK 'The programs for a join are installed.'
+        elif cl_pkg_can "${J_MISSING[@]}"; then cl_line INFO "The programs for a join are not installed yet (${J_MISSING[*]}). J installs them after asking; that needs a way to the package servers."
+        else cl_line INFO "The programs for a join are not installed yet (${J_MISSING[*]}). $CL_OUT"; fi
     fi
 }
 
@@ -18851,9 +20722,9 @@ cl_domain_realmd() {
     # missing (Kali, a small Ubuntu) it calls every one of them missing and stops. The toolbox has just looked itself, so for the
     # time of the join a file tells the tool which files to look for instead. off takes it away again, also one that an
     # interrupted join left behind; settings of the owner in the same file are kept
-    # On Red Hat it looks for its programs itself and asks PackageKit only when one is missing: the toolbox has installed them all
+    # On other systems than Debian's it looks for its programs itself and asks PackageKit only when one is missing: they are all there now
     local conf="$J_ROOT/etc/realmd.conf" keep="$J_ROOT/etc/realmd.conf.cyberlab-before" nss pam old=''
-    [ "$CL_FAMILY" != 'rhel' ] || return 0
+    [ "$CL_FAMILY" = 'debian' ] || return 0
     if [ "$1" = 'off' ]; then
         if [ -f "$keep" ]; then cl_run mv -f -- "$keep" "$conf"
         elif grep -qsxF -- "$J_REALMD_MARK" "$conf"; then cl_run rm -f -- "$conf"; fi
@@ -18930,15 +20801,69 @@ cl_domain_restore_sockets() {
 
 cl_domain_rules() {
     # Standard input: a file with sign-in rules, or what "authselect test" prints for one -> its rules, without comments and empty lines
-    sed -e '/^File .*:$/d' -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e 's/[[:space:]]\{1,\}/ /g' -e 's/^ //; s/ $//'
+    sed -e '/^File .*:$/d' -e '/^File [^ ]*: Empty$/d' -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e 's/[[:space:]]\{1,\}/ /g' -e 's/^ //; s/ $//'
+}
+
+cl_domain_signin_plain() {
+    # The profile for a computer without a domain -> J_PLAIN: its name, CL_OUT: what it brings. Version 10 has it from the installation on (local), version 9
+    # knows no such name and calls the plainest one minimal
+    J_PLAIN='minimal'; CL_OUT='the ones for local accounts only'
+    if [ -d "$J_ROOT/usr/share/authselect/default/local" ]; then J_PLAIN='local'; CL_OUT='the ones of a freshly installed system'; fi
+}
+
+cl_domain_signin_packaged() {
+    # For a computer without a profile: version 9 after a small or an unattended installation. 0 when its sign-in files are still the ones that came with the
+    # system, so that nobody's work is in them. 1: CL_OUT says what is different. 2: that cannot be found out, CL_OUT says why
+    local file marks line
+    local -a files=(/etc/pam.d/{system-auth,password-auth,postlogin,fingerprint-auth,smartcard-auth})
+    # (version 9: these files belong to the package pam. Version 10: to authselect, so there a computer without a profile is somebody's own choice)
+    cl_read -t 30 rpm -qf --qf '%{NAME}\n' /etc/pam.d/system-auth
+    case $CL_RC in 124 | 127) CL_OUT='the package tool (rpm) gave no answer'; return 2 ;; esac
+    if [ "$(sort -u <<<"$CL_OUT")" != 'pam' ]; then CL_OUT='authselect, the tool of the system for them, does not know them'; return 1; fi
+    for file in "${files[@]}" /etc/pam.d/switchable-auth /etc/nsswitch.conf; do
+        if [ -L "$J_ROOT$file" ]; then CL_OUT="the file $file is a link to $(readlink -- "$J_ROOT$file")"; return 1; fi
+        if [ "$file" = '/etc/pam.d/switchable-auth' ]; then
+            if [ -e "$J_ROOT$file" ]; then CL_OUT="the file $file did not come with the system"; return 1; fi
+        elif [ ! -f "$J_ROOT$file" ]; then CL_OUT="the file $file is missing"; return 1; fi
+    done
+    # (0: every file is as it came. 1: the lines say what is different, also when only the time of a file is another one: that is so after every L)
+    cl_read -t 30 rpm -V pam
+    if [ "$CL_RC" -gt 1 ] || { [ "$CL_RC" -eq 1 ] && [ -z "$CL_OUT" ]; }; then CL_OUT='the package tool (rpm) could not compare them with the ones that came with the system'; return 2; fi
+    while read -r marks line; do
+        [[ $line =~ (^|[[:space:]])(/etc/pam\.d/[a-z-]+)([[:space:]]|$) ]] || continue
+        file=${BASH_REMATCH[2]}
+        [[ " ${files[*]} " == *" $file "* ]] || continue
+        case $marks in
+            *[S5DL]*) CL_OUT="the file $file was changed after the installation"; return 1 ;;
+            *\?*) CL_OUT="the package tool (rpm) could not read the file $file"; return 2 ;;
+        esac
+    done <<<"$CL_OUT"
+    # (rpm does not look at the content of this one. authselect took a copy of it when it was installed; a later update can have brought a newer one)
+    file='/etc/authselect/user-nsswitch.conf'
+    if [ ! -r "$J_ROOT$file" ]; then CL_OUT="the file $file is missing"; return 2; fi
+    [ "$(cl_domain_rules <"$J_ROOT/etc/nsswitch.conf")" != "$(cl_domain_rules <"$J_ROOT$file")" ] || return 0
+    cl_read -t 30 rpm -qf --qf '[%{FILENAMES} %{FILEDIGESTS}\n]' /etc/nsswitch.conf
+    line=$(awk '$1 == "/etc/nsswitch.conf" { print $2; exit }' <<<"$CL_OUT")
+    cl_read sha256sum -- "$J_ROOT/etc/nsswitch.conf"
+    if [[ $line =~ ^[0-9a-f]{64}$ ]] && [ "${CL_OUT%%[[:space:]]*}" = "$line" ]; then return 0; fi
+    CL_OUT='the file /etc/nsswitch.conf was changed after the installation'
+    return 1
 }
 
 cl_domain_signin() {
-    # -> CL_OUT: the profile that counts now, like 'local with-faillock'. 1 when it is not one of the system's own profiles as
-    # they come, so that a join would overwrite somebody's work: CL_OUT says what was found
+    # -> CL_OUT: the profile that counts now, like 'local with-faillock', or 'no profile' where authselect has never set one and the files are still the ones
+    # that came with the system. 1 when a join would overwrite somebody's work: CL_OUT says what was found. 2 when that cannot be found out: CL_OUT says why
     local now file
     local -a words=()
-    if ! cl_read authselect current --raw || [ -z "$CL_OUT" ]; then CL_OUT='authselect, the tool of the system for them, does not know them'; return 1; fi
+    cl_read authselect current --raw
+    if [ "$CL_RC" -eq 2 ]; then
+        # (its own word for "no profile". Not "authselect check": that one is not content after a join and L of an older toolbox, because authselect leaves files behind)
+        cl_domain_signin_packaged || return
+        CL_OUT='no profile'
+        return 0
+    fi
+    if [ "$CL_RC" -eq 127 ]; then CL_OUT='authselect, the tool of the system for them, is not installed'; return 2; fi
+    if [ "$CL_RC" -ne 0 ] || [ -z "$CL_OUT" ]; then CL_OUT='authselect, the tool of the system for them, gave no answer'; return 2; fi
     now=$CL_OUT
     case $now in custom/*) CL_OUT="the profile $now"; return 1 ;; esac
     if ! cl_read authselect check; then CL_OUT="the files of the profile $now are not as authselect wrote them"; return 1; fi
@@ -18951,37 +20876,156 @@ cl_domain_signin() {
     CL_OUT=$now
 }
 
+J_SIGNIN_FILES=(system-auth password-auth postlogin fingerprint-auth smartcard-auth switchable-auth nsswitch.conf dconf-db dconf-locks)
+
+cl_domain_signin_live() {
+    # cl_domain_signin_live FILE - one of the files that authselect writes -> CL_OUT: where the system reads it
+    case $1 in
+        nsswitch.conf) CL_OUT="$J_ROOT/etc/nsswitch.conf" ;;
+        dconf-db) CL_OUT="$J_ROOT/etc/dconf/db/distro.d/20-authselect" ;;
+        dconf-locks) CL_OUT="$J_ROOT/etc/dconf/db/distro.d/locks/20-authselect" ;;
+        *) CL_OUT="$J_ROOT/etc/pam.d/$1" ;;
+    esac
+}
+
+cl_domain_signin_tidy() {
+    # After the files from before the join are back: authselect leaves the files of the profile sssd in its folder, and complains about them whenever
+    # somebody asks it something. They go, but only while no file that the system reads leads to one of them
+    local file live
+    local -a left=()
+    for file in "${J_SIGNIN_FILES[@]}"; do
+        cl_domain_signin_live "$file"
+        # (the rules of another program can be a link to one of them, too: somebody has copied such a link)
+        for live in "$CL_OUT" "$J_ROOT"/etc/pam.d/*; do if [ "$live" -ef "$J_ROOT/etc/authselect/$file" ]; then return 0; fi; done
+        if [ -f "$J_ROOT/etc/authselect/$file" ] && [ ! -L "$J_ROOT/etc/authselect/$file" ]; then left+=("$J_ROOT/etc/authselect/$file"); fi
+    done
+    [ "${#left[@]}" -eq 0 ] || cl_run rm -f -- "${left[@]}"
+    return 0
+}
+
+cl_domain_signin_same() {
+    # cl_domain_signin_same FOLDER - 0 when the sign-in files that count now are the ones of this copy: none is another one, none is missing, none is new
+    local file live
+    for file in "${J_SIGNIN_FILES[@]}"; do
+        cl_domain_signin_live "$file"; live=$CL_OUT
+        [ ! -L "$live" ] || return 1
+        [ -e "$live" ] || [ -e "$1/$file" ] || continue
+        [ -r "$live" ] && [ -r "$1/$file" ] && [ "$(cat -- "$live" 2>/dev/null; echo .)" = "$(cat -- "$1/$file" 2>/dev/null; echo .)" ] || return 1
+    done
+    return 0
+}
+
+cl_domain_signin_keep() {
+    # J on a computer without a profile: keeps a copy of the sign-in files for L -> CL_OUT: its name. 1 when the copy is not complete (then it is gone again)
+    # authselect makes the copy itself, because only authselect brings such files back as files: a join puts links in their place, and "cp" would write
+    # through them. This call copies first and then finds no profile that it could apply: nothing else happens, and exit code 2 is its normal answer.
+    local name dir said
+    printf -v name 'cyberlab-toolbox-%(%Y%m%d-%H%M%S)T' -1
+    dir="$J_ROOT/var/lib/authselect/backups/$name"
+    if [ -e "$dir" ]; then CL_OUT="$dir exists already"; return 1; fi
+    cl_run authselect apply-changes "--backup=$name"
+    said=$CL_OUT
+    if [ "$CL_DRYRUN" != 1 ]; then
+        # (with that file in it the copy would come back as a profile)
+        if [ -e "$dir/authselect.conf" ] || ! [ -s "$dir/system-auth" ] || ! cl_domain_signin_same "$dir"; then
+            if [ -d "$dir" ]; then cl_run authselect backup-remove "$name"; said='the copy is not complete'; fi
+            cl_clean "${said%.}"
+            return 1
+        fi
+        cl_log INFO "the sign-in files are kept in $dir (exit code 2 is normal here: there was no profile to apply)"
+    fi
+    CL_OUT=$name
+}
+
+cl_domain_signin_files() {
+    # cl_domain_signin_files NAME - puts the sign-in files of that copy back and throws the copy away. 1 when that did not work: CL_OUT says what to do
+    local name=$1 dir said
+    dir="$J_ROOT/var/lib/authselect/backups/$name"
+    if ! [[ $name =~ ^cyberlab-toolbox-[0-9]{8}-[0-9]{6}$ ]] || ! [ -s "$dir/system-auth" ]; then
+        cl_domain_signin_plain
+        CL_OUT="The sign-in settings of this computer are still the profile sssd (authselect), because the copy of the files from before the join is gone. ${CL_OUT^} come with: sudo authselect select $J_PLAIN"
+        return 1
+    fi
+    # (a join can also fail before it comes to the sign-in settings: then there is nothing to put back)
+    cl_read authselect current --raw
+    if [ "$CL_RC" -ne 2 ] || ! cl_domain_signin_same "$dir"; then
+        cl_run authselect backup-restore "$name"
+        said=$CL_OUT
+        # (the sign-in screen of a desktop reads its settings from a list that this makes again. authselect does that for its profiles, not for such a copy)
+        if cl_have dconf; then cl_run dconf update; fi
+        if [ "$CL_DRYRUN" != 1 ]; then
+            cl_read authselect current --raw
+            if [ "$CL_RC" -ne 2 ] || ! cl_domain_signin_same "$dir"; then
+                cl_clean "$said"
+                CL_OUT="The sign-in settings of this computer could not be put back${CL_OUT:+: $CL_OUT}. This does it: sudo authselect backup-restore $name"
+                return 1
+            fi
+        fi
+        cl_domain_signin_tidy
+    fi
+    cl_run authselect backup-remove "$name"
+    return 0
+}
+
 cl_domain_signin_back() {
     # After leaving, or after a join that did not work: the settings that J noted count again, and the service that makes home
     # folders is off again when it was off. -> CL_OUT: what to say about it. 1 when they could not be put back
-    local file="$CL_STATE_DIR/domain-signin" old='' odd=''
+    local file="$CL_STATE_DIR/domain-signin" old='' odd='' copy='' svc='' what
     local -a words=()
-    if ! [ -s "$file" ]; then CL_OUT='The sign-in settings of this computer are still the profile sssd (authselect). The ones of a freshly installed system come back with: sudo authselect select local'; return 0; fi
-    { IFS= read -r old; IFS= read -r odd; } <"$file"
-    read -ra words <<<"$old"
-    cl_read authselect current --raw
-    if [ "$CL_OUT" != "$old" ] && ! cl_run authselect select "${words[@]}" --quiet; then
-        cl_clean "$CL_OUT"
-        CL_OUT="The sign-in settings of this computer could not be put back${CL_OUT:+: $CL_OUT}. This does it: sudo authselect select $old --force"
-        return 1
+    if ! [ -s "$file" ]; then
+        cl_domain_signin_plain
+        CL_OUT="The sign-in settings of this computer are still the profile sssd (authselect). ${CL_OUT^} come back with: sudo authselect select $J_PLAIN"
+        return 0
+    fi
+    { IFS= read -r old; IFS= read -r odd; IFS= read -r copy; IFS= read -r svc; } <"$file"
+    if [ "$old" = 'no profile' ]; then
+        cl_domain_signin_files "$copy" || return 1
+        what='the files that came with the system'
+    else
+        read -ra words <<<"$old"
+        cl_read authselect current --raw
+        if [ "$CL_OUT" != "$old" ] && ! cl_run authselect select "${words[@]}" --quiet; then
+            cl_clean "$CL_OUT"
+            CL_OUT="The sign-in settings of this computer could not be put back${CL_OUT:+: $CL_OUT}. This does it: sudo authselect select $old --force"
+            return 1
+        fi
+        what="authselect: $old"
     fi
     if [ "$odd" = 'oddjobd off' ] && cl_unit_enabled oddjobd.service; then cl_run systemctl disable --now oddjobd.service; fi
+    # (without a settings file the system passes this service over when it starts. The join tool leaves one behind that names no domain any more, and
+    # with that one the service would be started and have nothing to work with: then it stays off)
+    if [ "$svc" = 'sssd on' ] && { [ ! -e "$J_ROOT/etc/sssd/sssd.conf" ] || grep -Eqs '^[[:space:]]*domains[[:space:]]*=[[:space:]]*[^[:space:]]' "$J_ROOT/etc/sssd/sssd.conf"; } &&
+        cl_unit_exists sssd.service && ! cl_unit_enabled sssd.service; then cl_run systemctl enable sssd.service; fi
     cl_run rm -f -- "$file"
-    CL_OUT="The sign-in settings of this computer are the ones from before the join again (authselect: $old)."
+    CL_OUT="The sign-in settings of this computer are the ones from before the join again ($what)."
     return 0
 }
 
 cl_domain_join() {
-    local domain account password addr name text why signin='' off='' title='Not joined'
+    local domain account password addr name text why signin='' copy='' off='' title='Not joined'
     J_STAYS=''; J_DNS=''
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ -n "$J_DOMAIN" ]; then cl_note INFO 'Already a member' "This computer is a member of $J_DOMAIN. To join another domain, leave this one first (L)."; return 0; fi
-    if [ "$CL_FAMILY" = 'rhel' ]; then
-        if ! cl_domain_signin; then
-            cl_note FAIL 'This computer has sign-in settings of its own' "A join sets the sign-in settings of the whole computer to the profile sssd of authselect and overwrites the ones that are there. The ones of this computer are its own: $CL_OUT. The toolbox does not overwrite that. Nothing was changed." 'When they are not needed any more, this sets the ones of a freshly installed system and keeps a copy of the old files: sudo authselect select local --force. After that J joins.'
+    if [ "${#J_MISSING[@]}" -gt 0 ] && ! cl_pkg_can "${J_MISSING[@]}"; then
+        cl_note INFO 'Programs are missing' "A join needs programs that are not installed on this computer: ${J_MISSING[*]}." "$CL_OUT" 'After that J joins. Nothing was changed.'
+        return 0
+    fi
+    if cl_domain_authselect; then
+        cl_domain_signin; why=$?
+        signin=$CL_OUT
+        text='A join sets the sign-in settings of the whole computer to the profile sssd of authselect and overwrites the ones that are there.'
+        cl_domain_signin_plain
+        if [ "$why" -eq 1 ]; then
+            cl_note FAIL 'This computer has sign-in settings of its own' "$text The ones of this computer are its own: $signin. The toolbox does not overwrite that. Nothing was changed." "When they are not needed any more, this sets $CL_OUT and keeps a copy of the old files: sudo authselect select $J_PLAIN --force. After that J joins."
+            return 0
+        elif [ "$why" -ne 0 ]; then
+            case $signin in
+                *user-nsswitch.conf*) name='When nobody has changed /etc/nsswitch.conf, this makes the missing file again: sudo cp /etc/nsswitch.conf /etc/authselect/user-nsswitch.conf. After that J joins.' ;;
+                *'not installed') name='This installs it: sudo dnf install authselect. After that J joins.' ;;
+                *) name='Try it again. When it stays like that, the toolbox cannot join this computer.' ;;
+            esac
+            cl_note FAIL 'The sign-in settings could not be checked' "$text Whether somebody has changed them on this computer could not be found out: $signin. Nothing was changed." "$name"
             return 0
         fi
-        signin=$CL_OUT
     fi
     cl_ask 'Name of the domain, like lab.example.com' "$J_GUESS" cl_domain_is_name 'Type the full name of the domain, with its dots, like lab.example.com (not the short name like LAB).' || return 0
     domain=${CL_ANSWER,,}
@@ -19011,7 +21055,7 @@ cl_domain_join() {
     name=${N_NAME%%.*}
     text=''
     if [ "${#name}" -gt 15 ]; then text="The name of this computer, $name, has ${#name} characters. A member of a Windows domain can have 15 at most."
-    elif [ "$CL_FAMILY" = 'rhel' ] && [ "$name" = 'localhost' ]; then text='This computer has no name of its own yet: it is called localhost, and the join tool refuses that.'; fi
+    elif [ "$name" = 'localhost' ]; then text='This computer has no name of its own yet: it is called localhost, and the join tool refuses that.'; fi
     if [ -n "$text" ]; then
         cl_net_rename "$text" || { cl_domain_stopped; return 0; }
         name=$(hostname 2>/dev/null)
@@ -19024,22 +21068,37 @@ cl_domain_join() {
     password=$CL_SECRET
     CL_SECRET=''
     text=''
-    if [ -n "$signin" ] && [ "$signin" != 'sssd with-mkhomedir' ]; then
+    if [ "$signin" = 'no profile' ]; then
+        text=$'\n''- the sign-in settings of this computer change to the profile sssd with-mkhomedir (authselect); L brings the old files back'
+    elif [ -n "$signin" ] && [ "$signin" != 'sssd with-mkhomedir' ]; then
         text=$'\n'"- the sign-in settings of this computer (authselect) change from the profile $signin to sssd with-mkhomedir"
         [[ $signin != *' '* ]] || off=" ${signin#* } "
         cl_trim "${off/ with-mkhomedir / }"; off=$CL_OUT
         [ -z "$off" ] || text+=$'\n'"- off while it is a member: $off"
     fi
+    # (16 lines fit into the window of an 80 x 24 screen, also with the lines about the sign-in settings of a Red Hat)
     if ! cl_confirm "Join the domain $domain now?" "- this computer gets an account of its own in the domain, named ${name^^}
-- people of the domain can then sign in here as name@$domain; every account of the domain may (P changes that afterwards)
-- a home folder is made for each of them at their first sign-in
-- the local accounts of this computer keep working as before$text" 'This cannot be undone with "Put it back". L (leave the domain) is the way back.'; then password=''; cl_domain_stopped; return 0; fi
+- every account of the domain can then sign in here, as name@$domain (P changes that afterwards)
+- each of them gets a home folder at the first sign-in
+- the local accounts of this computer keep working as before$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then password=''; cl_domain_stopped; return 0; fi
     if [ -n "$signin" ]; then
-        # what L brings back: the profile, and whether the service that makes home folders was on
+        # what L brings back: the profile or the copy of the files, and whether the service that makes home folders was on
+        if [ "$signin" = 'no profile' ]; then
+            if ! cl_domain_signin_keep; then
+                password=''
+                cl_note FAIL 'Not joined' "The sign-in files of this computer could not be copied${CL_OUT:+: $CL_OUT}." 'L needs that copy to bring them back, so nothing was changed.'
+                return 0
+            fi
+            copy=$CL_OUT
+        fi
         why='off'; cl_unit_enabled oddjobd.service && why='on'
+        why="oddjobd $why"; [ -z "$copy" ] || why+=$'\n'$copy
+        # (where the system came with the sign-in service switched on: leaving switches it off, and L switches it on again)
+        if cl_unit_enabled sssd.service; then [ -n "$copy" ] || why+=$'\n'; why+=$'\nsssd on'; fi
         [ "$CL_DRYRUN" = 1 ] || mkdir -p -m 0700 -- "$CL_STATE_DIR" 2>/dev/null
-        if ! cl_write_file "$CL_STATE_DIR/domain-signin" 0600 "$signin"$'\n'"oddjobd $why"; then
+        if ! cl_write_file "$CL_STATE_DIR/domain-signin" 0600 "$signin"$'\n'"$why"; then
             password=''
+            [ -z "$copy" ] || cl_run authselect backup-remove "$copy"
             cl_note FAIL 'Not joined' "What the sign-in settings are now could not be noted in $CL_STATE_DIR, and L needs that to bring them back. The computer was not joined." ${J_STAYS:+"$J_STAYS"}
             return 0
         fi
@@ -19065,8 +21124,8 @@ cl_domain_join() {
         cl_note FAIL "$title" "$CL_OUT" ${why:+"$why"} ${J_STAYS:+"$J_STAYS"} 'The details are in the log (Toolbox > What the toolbox did).'
         return 0
     fi
-    # on Red Hat the join tool has done that itself
-    [ -n "$signin" ] || cl_run env DEBIAN_FRONTEND=noninteractive pam-auth-update --enable mkhomedir
+    # (on other systems than Debian's the join tool has done that itself)
+    if [ -z "$signin" ] && cl_have pam-auth-update; then cl_run env DEBIAN_FRONTEND=noninteractive pam-auth-update --enable mkhomedir; fi
     [ -z "$off" ] || off="Off while this computer is a member: $off. To switch one of them on again now: sudo authselect enable-feature NAME"
     cl_domain_quiet_sockets
     if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
@@ -19094,14 +21153,35 @@ cl_domain_join() {
     return 0
 }
 
+cl_domain_krb_back() {
+    # cl_domain_krb_back DOMAIN - at a join realmd writes two lines into /etc/krb5.conf (this domain is the usual one for Kerberos), and it leaves them
+    # there when the computer leaves. Takes out exactly these two, and the file too when realmd had made it and nothing else is in it
+    local file="$J_ROOT/etc/krb5.conf" text had mode
+    [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 0
+    text=$'\n'$(<"$file")$'\n'
+    had=$'\nudp_preference_limit = 0\ndefault_realm = '"${1^^}"$'\n'
+    [[ $text == *"$had"* ]] || return 0
+    text=${text/"$had"/$'\n'}
+    text=${text#$'\n'}
+    text=${text%$'\n'}
+    if [ -z "$(grep -vE '^[[:space:]]*$|^\[libdefaults\][[:space:]]*$' <<<"$text")" ]; then
+        cl_run rm -f -- "$file"
+    else
+        mode=$(stat -c %a -- "$file" 2>/dev/null)
+        cl_write_file "$file" "${mode:-644}" "$text"
+    fi
+    return 0
+}
+
 cl_domain_leave() {
-    local account password out rc name kept=0 why kind='OK' signin='' dns=''
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    local account password out rc name kept=0 why kind='OK' signin='' dns='' clock=''
     if [ -z "$J_DOMAIN" ]; then cl_note INFO 'Not a member' 'This computer is not a member of a domain.'; return 0; fi
-    if [ "$CL_FAMILY" = 'rhel' ]; then
+    if cl_domain_authselect; then
         if [ -s "$CL_STATE_DIR/domain-signin" ]; then
+            IFS= read -r signin <"$CL_STATE_DIR/domain-signin"
             cl_read authselect current --raw
-            signin="The sign-in settings of this computer (authselect) go back to what they were before the join: $(head -n 1 "$CL_STATE_DIR/domain-signin"). Now: ${CL_OUT:-not readable}."
+            if [ "$signin" = 'no profile' ]; then signin="The sign-in settings of this computer go back to the files from before the join (the toolbox has a copy of them). Now: ${CL_OUT:-not readable} (authselect)."
+            else signin="The sign-in settings of this computer (authselect) go back to what they were before the join: $signin. Now: ${CL_OUT:-not readable}."; fi
         else signin='The sign-in settings of this computer stay at the profile sssd (authselect): the toolbox does not know what they were before the join.'; fi
     fi
     cl_domain_dns_mine; case $? in
@@ -19165,17 +21245,20 @@ cl_domain_leave() {
     fi
     if [ -f "$J_SUDO_FILE" ]; then cl_run rm -f -- "$J_SUDO_FILE"; fi
     cl_domain_restore_sockets
-    if [ "$CL_FAMILY" = 'rhel' ]; then cl_domain_signin_back || kind='WARN'; signin=$CL_OUT; fi
+    if cl_domain_authselect; then cl_domain_signin_back || kind='WARN'; signin=$CL_OUT; fi
+    cl_domain_krb_back "$J_DOMAIN"
     # the saved sign-in settings of that membership must not come back later
     cl_undo_forget domain
     [ -z "$dns" ] || { cl_domain_dns_back || kind='WARN'; dns=$CL_OUT; }
     [ "$CL_DRYRUN" = 1 ] && { cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; }
+    cl_time_own
+    [ -z "$CL_OUT" ] || clock="It still takes its time from $CL_OUT, as set in the toolbox. If that computer will not be there any more: Toolbox > Put it back brings back the time servers from before."
     if [ "$kept" = 1 ]; then
         name=$(hostname 2>/dev/null)
         name=${name%%.*}
-        cl_note WARN 'Left, but the computer account is still in the domain' "This computer is no longer a member of $J_DOMAIN. Its account in the domain (${name^^}) could not be deleted: $why." 'An administrator of the domain can delete it there (Active Directory Users and Computers > Computers). If it stays, a later join of this computer uses it again.' ${signin:+"$signin"} ${dns:+"$dns"}
+        cl_note WARN 'Left, but the computer account is still in the domain' "This computer is no longer a member of $J_DOMAIN. Its account in the domain (${name^^}) could not be deleted: $why." 'An administrator of the domain can delete it there (Active Directory Users and Computers > Computers). If it stays, a later join of this computer uses it again.' ${signin:+"$signin"} ${dns:+"$dns"} ${clock:+"$clock"}
     else
-        cl_note "$kind" 'Left the domain' "This computer is no longer a member of $J_DOMAIN." ${signin:+"$signin"} ${dns:+"$dns"}
+        cl_note "$kind" 'Left the domain' "This computer is no longer a member of $J_DOMAIN." ${signin:+"$signin"} ${dns:+"$dns"} ${clock:+"$clock"}
     fi
     return 0
 }
@@ -19183,7 +21266,6 @@ cl_domain_leave() {
 cl_domain_permit() {
     # Who of the domain may sign in here.
     local group
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ -z "$J_DOMAIN" ]; then cl_note INFO 'Not a member' 'This computer is not a member of a domain. Join one first (J).'; return 0; fi
     cl_pick 'Who of the domain may sign in on this computer?' 'Every account of the domain' 'Only the members of one group of the domain' 'Nobody of the domain (local accounts only)' || return 0
     case $CL_PICK in
@@ -19230,7 +21312,6 @@ cl_domain_save() {
 cl_domain_admins() {
     # Administrator rights (sudo, with their own password) for one group of the domain.
     local group shown escaped text tmp
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ -z "$J_DOMAIN" ]; then cl_note INFO 'Not a member' 'This computer is not a member of a domain. Join one first (J).'; return 0; fi
     if [ -f "$J_SUDO_FILE" ]; then
         if cl_confirm 'Take the administrator rights of the domain group away again?' "The toolbox gave them with the file $J_SUDO_FILE. Yes removes that file."; then
@@ -19252,6 +21333,9 @@ cl_domain_admins() {
     escaped=${group// /\\ }
     text="# Written by the CyberLAB toolbox: the members of this group of the domain may use sudo (with their own password).
 %$escaped@$J_DOMAIN ALL=(ALL:ALL) ALL"
+    # (openSUSE: sudo asks for the password of root there. The line in front makes it ask these people for their own one)
+    cl_users_groups
+    if [ "$U_TARGETPW" = 1 ]; then text=${text/"%$escaped@$J_DOMAIN ALL="/"Defaults:%$escaped@$J_DOMAIN !targetpw"$'\n'"%$escaped@$J_DOMAIN ALL="}; fi
     if [ "$CL_DRYRUN" = 1 ]; then cl_log DRY "write $J_SUDO_FILE"; cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
     # the rule is checked by the system's own checker before it is put in place: a bad file there can break sudo
     tmp=$(mktemp /tmp/cyberlab-sudo.XXXXXX) || { cl_note FAIL 'Not changed' 'A work file could not be made.'; return 0; }
@@ -19335,13 +21419,25 @@ U_MIN=1000
 U_OK=1
 U_WHO=1
 U_MAINGRP=''
-# the group that S and A switch: sudo, on Red Hat systems wheel (cl_users_read)
+# the group that S and A switch, by the rules of sudo on this computer (cl_users_groups): sudo on Ubuntu, Debian and Kali, wheel on most others
 U_GROUP='sudo'
+U_ASK=(sudo admin wheel)
+# 1: the settings of sudo were read, and give no group administrator rights. U_RULE_OFF: the group whose line stands there with a # in front
+U_NORULE=0
+U_RULE_OFF=''
+# U_TARGETPW 1: sudo asks for the password of root here, not for the one of the person (openSUSE). U_ROOTPW 1: the group of the
+# administrators has no line of its own that says otherwise. 2: there is no such group, and everybody may use sudo that way
+U_TARGETPW=0
+U_ROOTPW=0
 U_GRPS=()
 U_HOMEBASE='/home'
 U_LOGIN_DEFS='/etc/login.defs'
 U_SUDOERS='/etc/sudoers'
 U_SUDOERS_DIR='/etc/sudoers.d'
+# (openSUSE keeps its own there; a file /etc/sudoers counts instead of the first one)
+U_SUDOERS_VENDOR='/usr/etc/sudoers'
+U_SUDOERS_DIR_VENDOR='/usr/etc/sudoers.d'
+U_SUDO_FILES=()
 U_ADDUSER_CONF='/etc/adduser.conf'
 U_DELUSER_CONF='/etc/deluser.conf'
 U_MOUNTS='/proc/mounts'
@@ -19376,6 +21472,7 @@ U_DEL_HOME=0
 U_DEL_ALL=0
 U_DEL_HOME_IN=''
 U_DEL_ALL_IN=''
+U_HAND=''
 
 cl_users_trial() {
     # 0 in a trial run (CL_DRYRUN=1): nothing was changed, so there is nothing to check afterwards
@@ -19474,11 +21571,15 @@ cl_users_in_sudo() {
 }
 
 cl_users_last() {
-    # cl_users_last NAME -> CL_OUT: the last sign-in as '2026-12-27 15:40', 'never', or '?' when the system cannot
-    # say. "lastlog -u" prints a heading and one line that ends like: Sun Dec 27 15:40:01 +0000 2026
+    # cl_users_last NAME -> CL_OUT: the last sign-in as '2026-12-27 15:40', 'never', 'none' (the log holds none:
+    # cl_users_last_log), or '?' when the system cannot say. "lastlog -u" prints a heading and one line that ends
+    # like: Sun Dec 27 15:40:01 +0000 2026
     local line month
     local re='([A-Z][a-z][a-z]) +([0-9]{1,2}) +([0-9]{2}):([0-9]{2}):[0-9]{2} +([-+][0-9]{4} +)?([0-9]{4})[[:space:]]*$'
-    if ! cl_read lastlog -u "$1"; then CL_OUT='?'; return 0; fi
+    if ! cl_read lastlog -u "$1"; then
+        if [ "$CL_RC" -eq 127 ]; then cl_users_last_log "$1"; else CL_OUT='?'; fi
+        return 0
+    fi
     line=${CL_OUT#*$'\n'}
     line=${line%%$'\n'*}
     if [[ $line == *'Never logged in'* ]]; then CL_OUT='never'; return 0; fi
@@ -19491,6 +21592,55 @@ cl_users_last() {
     esac
     printf -v CL_OUT '%s-%s-%02d %s:%s' "${BASH_REMATCH[6]}" "$month" "$((10#${BASH_REMATCH[2]}))" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
     return 0
+}
+
+cl_users_last_not_vnc() {
+    # CL_OUT: the line of the newest sign-in of NAME. TigerVNC's service opens such a session for its desktop, too, each
+    # time it starts, for example with the computer, and nobody signed in then. Its kind is x11 or unspecified, and at that
+    # moment TigerVNC's own program, which runs as root, writes a line about NAME.
+    # -> CL_OUT: the newest line that is none of these, empty when all are, '?' when that cannot be told
+    local first=$CL_OUT kinds=" and type '(x11|unspecified)'" line at i n=0
+    local -a starts=()
+    [[ $first =~ $kinds ]] || return 0
+    cl_read journalctl -q -r -n 2000 -o short-unix --no-pager _UID=0 _COMM=tigervncsession _COMM=vncsession || { CL_OUT='?'; return 0; }
+    while IFS= read -r line; do
+        if [[ $line =~ ^([0-9]{1,11})\. ]] && [[ $line == *"session opened for user $1("* ]]; then starts+=("${line%%.*}"); fi
+    done <<<"$CL_OUT"
+    CL_OUT=$first
+    [ ${#starts[@]} -gt 0 ] || return 0
+    cl_read journalctl -q -r -n 200 -o short-unix --no-pager "USER_ID=$1" "${CL_SIGNINS[@]}" || { CL_OUT='?'; return 0; }
+    while IFS= read -r line; do
+        [[ $line =~ ^([0-9]{1,11})\. ]] || continue
+        at=${BASH_REMATCH[1]}; n=$((n + 1))
+        # (each start stands for one line only: somebody can sign in at the screen in the same moment)
+        if [[ $line =~ $kinds ]]; then
+            for i in "${!starts[@]}"; do
+                if [ "$((at - starts[i]))" -ge -2 ] && [ "$((at - starts[i]))" -le 2 ]; then unset "starts[i]"; continue 2; fi
+            done
+        fi
+        CL_OUT=$line
+        return 0
+    done <<<"$CL_OUT"
+    CL_OUT=''
+    [ "$n" -lt 200 ] || CL_OUT='?'
+}
+
+cl_users_last_log() {
+    # The same for a system without lastlog (Ubuntu 26.04, Kali), out of the journal (CL_SIGNINS) -> CL_OUT: the time of
+    # the newest sign-in, 'none' when the journal holds none of this account (there was none, or it is older than the
+    # journal), or '?' when that cannot be read
+    local -a ask=(journalctl -q -r -n 1 -o short-unix --no-pager)
+    if cl_events_all && cl_read "${ask[@]}" "USER_ID=$1" "${CL_SIGNINS[@]}"; then
+        cl_users_last_not_vnc "$1"
+        if [[ $CL_OUT =~ ^([0-9]{1,11})\.[0-9]+[[:space:]] ]]; then printf -v CL_OUT '%(%Y-%m-%d %H:%M)T' "${BASH_REMATCH[1]}"; return 0; fi
+        # (the same without the kinds: an older systemd does not write of which kind a line is, and then there is one without that word)
+        if [ -z "$CL_OUT" ] && cl_read "${ask[@]}" "USER_ID=$1" "${CL_SIGNINS[@]:0:2}"; then
+            if [[ $CL_OUT == *' with class '* ]]; then CL_OUT='none'; return 0; fi
+            # (no line at all: when there is none of anybody either, this computer does not keep them, and that says nothing about this account)
+            if [ -z "$CL_OUT" ] && cl_read "${ask[@]}" "${CL_SIGNINS[@]:0:2}" && [ -n "$CL_OUT" ]; then CL_OUT='none'; return 0; fi
+        fi
+    fi
+    CL_OUT='?'
 }
 
 cl_users_state() {
@@ -19531,6 +21681,89 @@ cl_users_state() {
     return 0
 }
 
+cl_users_sudo_files() {
+    # -> U_SUDO_FILES: the settings files of sudo on this computer that can be read. Without administrator rights there are none
+    local file main=$U_SUDOERS
+    U_SUDO_FILES=()
+    [ -e "$main" ] || main=$U_SUDOERS_VENDOR
+    for file in "$main" "$U_SUDOERS_DIR_VENDOR"/* "$U_SUDOERS_DIR"/*; do
+        [ -f "$file" ] && [ -r "$file" ] || continue
+        # sudo itself skips files in these folders whose name ends in ~ or has a dot
+        if [ "$file" != "$main" ]; then case ${file##*/} in *~ | *.*) continue ;; esac; fi
+        U_SUDO_FILES+=("$file")
+    done
+    return 0
+}
+
+cl_users_groups() {
+    # Which group makes an administrator on this computer? The settings of sudo say it: a line that begins with %sudo or %wheel. A group of
+    # such a name without a line has no rights. -> U_GROUP, the one that S and A switch; U_ASK, every one that counts; U_NORULE, U_RULE_OFF,
+    # U_ROOTPW. When the settings cannot be read (without administrator rights), the usual group of the system stands, or the one that is there
+    local file line group rules=' ' read=0 all=0 own=' '
+    local -a order=(sudo wheel admin)
+    [ "$CL_FAMILY" != 'rhel' ] || order=(wheel sudo admin)
+    U_NORULE=0; U_RULE_OFF=''; U_TARGETPW=0; U_ROOTPW=0
+    cl_users_sudo_files
+    for file in ${U_SUDO_FILES[@]+"${U_SUDO_FILES[@]}"}; do
+        while read -r line || [ -n "$line" ]; do
+            read=1
+            for group in "${order[@]}"; do
+                if [[ $line == *"%$group"* ]] && [[ "$line " =~ (^|[^A-Za-z0-9_.-])%$group([^A-Za-z0-9_.-]) ]]; then
+                    case $line in
+                        Defaults*'!targetpw'*) own+="$group " ;;
+                        Defaults*) ;;
+                        '#'*) [ -n "$U_RULE_OFF" ] || U_RULE_OFF=$group ;;
+                        *) rules+="$group " ;;
+                    esac
+                fi
+            done
+            if [[ $line =~ ^Defaults[[:space:]]+([^#]*,[[:space:]]*)?targetpw([[:space:],#]|$) ]]; then U_TARGETPW=1; fi
+            if [[ $line =~ ^ALL[[:space:]]+ALL[[:space:]]*= ]]; then all=1; fi
+        done <"$file"
+    done 2>/dev/null
+    U_GROUP=${order[0]}
+    if [ "$read" = 1 ]; then
+        [ "$rules" != ' ' ] || U_NORULE=1
+        for group in "${order[@]}"; do
+            if [[ $rules == *" $group "* ]]; then U_GROUP=$group; break; fi
+        done
+        U_ROOTPW=$U_TARGETPW
+        if [ "$U_NORULE" = 0 ] && [[ $own == *" $U_GROUP "* ]]; then U_ROOTPW=0; fi
+        if [ "$U_ROOTPW$U_NORULE$all" = '111' ]; then U_ROOTPW=2; fi
+    elif [ "$CL_FAMILY" != 'debian' ] && ! cl_read getent group "$U_GROUP"; then
+        for group in "${order[@]}"; do
+            if cl_read getent group "$group"; then U_GROUP=$group; break; fi
+        done
+    fi
+    # the groups that count in the table. Ubuntu, Debian and Kali: a member of one of the other two is named there as well
+    U_ASK=("$U_GROUP")
+    if [ "$CL_FAMILY" = 'debian' ]; then U_ASK=(sudo admin wheel)
+    else
+        for group in "${order[@]}"; do
+            if [ "$group" != "$U_GROUP" ] && [[ $rules == *" $group "* ]]; then U_ASK+=("$group"); fi
+        done
+    fi
+    return 0
+}
+
+cl_users_own() {
+    # -> CL_OUT: whose password sudo asks for here, in the words of the texts
+    CL_OUT='their own password'
+    [ "$U_ROOTPW" = 0 ] || CL_OUT='the password of root'
+}
+
+cl_users_no_group() {
+    # -> CL_OUT: why the toolbox cannot switch administrator rights on this computer, and U_HAND: how that is done by hand ('' = not known)
+    U_HAND=''
+    if [ "$U_NORULE" = 1 ]; then
+        CL_OUT='the settings of sudo give administrator rights to no group'
+        cl_pkg_tool
+        if [ "$CL_PKG_OWN" = 'zypper' ]; then U_HAND="On $CL_SYSTEM_NAME a small package gives them to the group wheel: sudo zypper install sudo-policy-wheel-auth-self"
+        elif [ -n "$U_RULE_OFF" ]; then U_HAND="To give them to the group $U_RULE_OFF by hand: type sudo visudo, and take the # away in front of the line that begins with %$U_RULE_OFF."
+        else U_HAND='To give them to the group wheel by hand: type sudo visudo, and add the line   %wheel ALL=(ALL:ALL) ALL'; fi
+    else CL_OUT="this computer has no group $U_GROUP"; fi
+}
+
 cl_users_sudoers() {
     # Which people do the sudo settings files name directly (a line like "anna ALL=(ALL) ALL")? -> U_FILE, U_NOPASS.
     # Only read: the toolbox never changes these files. Without root rights they cannot be read; then nothing is found.
@@ -19539,12 +21772,8 @@ cl_users_sudoers() {
     # make somebody an administrator who gets by without a password.
     local file first rest i shown compact
     local all_re='=(\((ALL|root)(:[^)]*)?\))?([A-Z_]+:)*NOPASSWD:ALL($|[^A-Za-z0-9_])'
-    for file in "$U_SUDOERS" "$U_SUDOERS_DIR"/*; do
-        [ -f "$file" ] && [ -r "$file" ] || continue
-        if [ "$file" != "$U_SUDOERS" ]; then
-            # sudo itself skips files in that folder whose name ends in ~ or has a dot
-            case ${file##*/} in *~ | *.*) continue ;; esac
-        fi
+    cl_users_sudo_files
+    for file in ${U_SUDO_FILES[@]+"${U_SUDO_FILES[@]}"}; do
         cl_clean "$file"
         shown=$CL_OUT
         while read -r first rest || [ -n "$first" ]; do
@@ -19566,7 +21795,6 @@ cl_users_read() {
     # Reads everything the page shows. Changes nothing.
     local out name pass uid gid gecos home shell key value rest group round admin other
     local seen=$'\n'
-    local -a ask=(sudo admin wheel)
     local -A members=() gids=() sessions=()
     cl_person
     U_NAME=(); U_UID=(); U_GID=(); U_FULL=(); U_HOME=(); U_SHELL=(); U_ADMIN=(); U_OTHER=(); U_PW=(); U_KIND=()
@@ -19589,25 +21817,24 @@ cl_users_read() {
     fi
 
     # the groups that make an administrator (getent ends with code 2 when one of them does not exist; what it found
-    # is printed all the same). On Red Hat it is wheel; a group called sudo or admin has no rights there
-    U_GROUP='sudo'
-    if [ "$CL_FAMILY" = 'rhel' ]; then U_GROUP='wheel'; ask=(wheel); fi
-    cl_read getent group "${ask[@]}"
+    # is printed all the same)
+    cl_users_groups
+    cl_read getent group "${U_ASK[@]}"
     out=$CL_OUT
     if [ "$CL_RC" -eq 127 ] && [ -r /etc/group ]; then out=$(cat /etc/group 2>/dev/null); fi
     while IFS=: read -r name pass gid rest; do
-        [[ " ${ask[*]} " == *" $name "* ]] || continue
+        [[ " ${U_ASK[*]} " == *" $name "* ]] || continue
         [ -z "${members[$name]:-}" ] || continue
         U_GRPS+=("$name")
         gids[$name]=$gid
         members[$name]=",$rest,"
     done <<<"$out"
-    for group in sudo wheel admin; do
-        if [ -n "${members[$group]:-}" ]; then U_MAINGRP=$group; break; fi
+    for group in "$U_GROUP" sudo wheel admin; do
+        if [ "$U_NORULE" = 0 ] && [ -n "${members[$group]:-}" ]; then U_MAINGRP=$group; break; fi
     done
 
     # who is signed in at this moment
-    if cl_read who; then
+    if cl_who; then
         while read -r name rest; do
             cl_users_sane "$name" || continue
             sessions[$name]=$((${sessions[$name]:-0} + 1))
@@ -19629,7 +21856,7 @@ cl_users_read() {
             if [ "$round" = 'root' ]; then
                 [ "$uid" -eq 0 ] || continue
             else
-                { [ "$uid" -ge "$U_MIN" ] && [ "$uid" -lt 65534 ]; } || continue
+                { [ "$uid" -ge "$U_MIN" ] && [ "$uid" -lt "$CL_UID_END" ]; } || continue
             fi
             [[ $seen != *$'\n'"$name"$'\n'* ]] || continue
             seen+="$name"$'\n'
@@ -19674,7 +21901,7 @@ cl_users_pw_word() {
 
 cl_users_page() {
     # Builds the page from what cl_users_read found.
-    local i n=0 admins=0 row mark name full adm pw now text empties='' root_empty='' words=' '
+    local i n=0 admins=0 row mark name full adm pw last now text empties='' root_empty='' words=' '
     cl_page_begin 'Users and passwords'
     for i in "${!U_NAME[@]}"; do
         if [ "${U_UID[i]}" -eq 0 ]; then
@@ -19703,7 +21930,8 @@ cl_users_page() {
     elif [ -z "$U_MAINGRP" ]; then
         text="$n people have an account on this computer."
         [ "$n" -eq 1 ] && text='1 person has an account on this computer.'
-        cl_line INFO "$text Who is an administrator cannot be said here: this computer has no group $U_GROUP."
+        cl_users_no_group
+        cl_line INFO "$text Who is an administrator cannot be said here: $CL_OUT."
     else
         if [ "$n" -eq 1 ]; then
             text='1 person has an account on this computer and is not an administrator.'
@@ -19744,24 +21972,34 @@ cl_users_page() {
         cl_users_cell 8 "$CL_OUT"
         pw=$CL_OUT
         case ${U_NOW[i]} in 0) now='no' ;; '?') now='?' ;; *) now='yes' ;; esac
-        if [ "${U_LAST[i]}" = '?' ] || [ "$now" = '?' ]; then words+='? '; fi
-        if [ "${U_UID[i]}" -ne 0 ] && [ "${U_LAST[i]}" = 'never' ]; then words+='never '; fi
-        cl_users_cell 16 "${U_LAST[i]}"
+        last=${U_LAST[i]}
+        if [ "$last" = '?' ] || [ "$now" = '?' ]; then words+='? '; fi
+        if [ "$last" = 'none' ]; then last='?'; words+='none '; fi
+        if [ "${U_UID[i]}" -ne 0 ] && [ "$last" = 'never' ]; then words+='never '; fi
+        cl_users_cell 16 "$last"
         cl_row "$name  $full  $adm  $pw  $CL_OUT  $now"
     done
     cl_blank
 
     # what the columns mean
-    text='Admin = administrator: may run commands as root with sudo, after typing their own password.'
+    cl_users_own
+    text="Admin = administrator: may run commands as root with sudo, after typing $CL_OUT."
     case $U_MAINGRP in
-        '') text+=" This computer has no group for administrators ($U_GROUP), so the table cannot say who is one." ;;
+        '') if [ "$U_NORULE" = 1 ]; then text+=' Here the settings of sudo name no group for that, so the table cannot say who is one.'
+            else text+=" This computer has no group for administrators ($U_GROUP), so the table cannot say who is one."; fi ;;
         *) text+=" Here that is every member of the group $U_MAINGRP." ;;
     esac
     cl_line '' "$text"
+    if [ "$U_ROOTPW" = 2 ]; then cl_line '' 'Everybody on this computer may use sudo, but it asks for the password of root (the setting targetpw).'; fi
     if [[ $words == *' not set '* ]]; then cl_line '' 'Password "not set": the account never got a password, so nobody can sign in to it with one. P sets one.'; fi
     if [[ $words == *' locked '* ]]; then cl_line '' 'Password "locked": the account is locked, nobody can sign in to it. L unlocks it.'; fi
     if [[ $words == *' never '* ]]; then cl_line '' 'Last sign-in "never": no sign-in at the screen or in a terminal window over SSH. Programs that connect without one are not counted.'; fi
-    if [[ $words == *' ? '* ]]; then cl_line '' 'A "?" means: the toolbox could not read that on this computer.'; fi
+    text='A "?"'
+    if [[ $words == *' none '* ]]; then
+        cl_line '' 'Last sign-in "?": the log of this computer holds no sign-in of that account. There was none, or it is older than the log.'
+        text='Any other "?"'
+    fi
+    if [[ $words == *' ? '* ]]; then cl_line '' "$text means: the toolbox could not read that on this computer."; fi
     for i in "${!U_NAME[@]}"; do
         [ "${U_UID[i]}" -eq 0 ] || continue
         cl_users_pw_word "$i"
@@ -19845,12 +22083,13 @@ cl_users_other_admins() {
 cl_users_allowed() {
     # cl_users_allowed WHAT INDEX - the rules that hold for every change. WHAT: password | promote | demote | lock |
     # unlock | remove. -> 0 the change may go on. 1 it may not: a note has said why, and nothing was changed.
-    local what=$1 i=$2 name uid skip now=''
+    local what=$1 i=$2 name uid skip now='' why=''
     name=${U_NAME[i]}
     uid=${U_UID[i]}
     if [ "$uid" -eq 0 ] || [ "$name" = 'root' ]; then cl_users_root_note; return 1; fi
-    if [ "$uid" -lt "$U_MIN" ] || [ "$uid" -ge 65534 ]; then
-        cl_note INFO 'Not changed' "$name is an account of the system itself (number $uid, below $U_MIN). The toolbox never changes those. Nothing was changed."
+    if [ "$uid" -lt "$U_MIN" ] || [ "$uid" -ge "$CL_UID_END" ]; then
+        if [ "$uid" -lt "$U_MIN" ]; then why=", below $U_MIN"; fi
+        cl_note INFO 'Not changed' "$name is an account of the system itself (number $uid$why). The toolbox never changes those. Nothing was changed."
         return 1
     fi
     if ! cl_users_sane "$name"; then
@@ -19888,10 +22127,11 @@ cl_users_allowed() {
 cl_users_busy() {
     # cl_users_busy INDEX - is that person signed in, or are programs of theirs still running?
     # -> 0 yes, or the toolbox cannot tell (U_WHY says which, in words). 1 no.
-    local name=${U_NAME[$1]} uid=${U_UID[$1]} first rest sessions=0 programs=''
+    local name=${U_NAME[$1]} uid=${U_UID[$1]} first rest sessions=0 programs='' known=0
     local -a pids=()
     U_WHY=''
-    if cl_read who; then
+    if cl_who; then
+        known=1
         while read -r first rest; do
             [ "$first" != "$name" ] || sessions=$((sessions + 1))
         done <<<"$CL_OUT"
@@ -19920,6 +22160,7 @@ cl_users_busy() {
     [ "$programs" -eq 1 ] && rest='1 program of this account is'
     if [ "$sessions" -gt 0 ] && [ "$programs" -gt 0 ]; then U_WHY="$name is signed in right now, and $rest running."
     elif [ "$sessions" -gt 0 ]; then U_WHY="$name is signed in right now."
+    elif [ "$programs" -gt 0 ] && [ "$known" = 0 ]; then U_WHY="$rest running."
     elif [ "$programs" -gt 0 ]; then U_WHY="$name does not show as signed in, but $rest still running."
     else return 1; fi
     return 0
@@ -19933,7 +22174,7 @@ cl_users_name_free() {
     home="$U_HOMEBASE/$name"
     if cl_users_exists "$name"; then
         IFS=: read -r skip skip uid skip <<<"$CL_OUT"
-        if [[ $uid =~ ^[0-9]{1,10}$ ]] && [ "$uid" -ge "$U_MIN" ] && [ "$uid" -lt 65534 ]; then
+        if [[ $uid =~ ^[0-9]{1,10}$ ]] && [ "$uid" -ge "$U_MIN" ] && [ "$uid" -lt "$CL_UID_END" ]; then
             cl_note INFO 'That name is taken' "There is already an account called $name: it is in the table. Choose another name. Nothing was added."
         else
             cl_note INFO 'That name is taken' "The name $name belongs to an account of the system itself. Choose another name. Nothing was added."
@@ -19946,7 +22187,7 @@ cl_users_name_free() {
     fi
     if [ -e "$home" ] || [ -L "$home" ]; then
         if [ -d "$home" ] && [ ! -L "$home" ] && cl_read stat -c %u -- "$home"; then owner=$CL_OUT; fi
-        if [[ $owner =~ ^[0-9]{1,10}$ ]] && [ "$owner" -ge "$U_MIN" ] && [ "$owner" -lt 65534 ] && ! cl_users_exists "$owner"; then
+        if [[ $owner =~ ^[0-9]{1,10}$ ]] && [ "$owner" -ge "$U_MIN" ] && [ "$owner" -lt "$CL_UID_END" ] && ! cl_users_exists "$owner"; then
             U_TAKE=$owner
             return 0
         fi
@@ -19965,7 +22206,6 @@ cl_users_add() {
     # A: a new person - name, full name, summary, the account, a password, administrator yes or no.
     local name full home text why='' pw_set=0 admin='no'
     local -a args=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_have useradd || { cl_users_no_tool useradd; return 0; }
     while :; do
         cl_ask 'Sign-in name of the new person - small letters and digits without spaces, for example anna or lab-user2 (empty = give up)' '' cl_users_is_new_name \
@@ -20017,9 +22257,10 @@ cl_users_add() {
         cl_note WARN 'No password yet' "The account $name is there, but it has no password: nobody can sign in to it with a password yet. P sets one." "${why:+The system did not take the password: $why}"
     fi
 
+    cl_users_own; local own=$CL_OUT
     if [ "$U_MAINGRP" = "$U_GROUP" ] && cl_have gpasswd; then
         if cl_confirm "Give $name administrator rights?" \
-            "Yes: this person may run commands as root with sudo, after typing their own password - and so can change everything on this computer, other people's accounts included." \
+            "Yes: this person may run commands as root with sudo, after typing $own - and so can change everything on this computer, other people's accounts included." \
             'No: this person can sign in and work, but cannot change the system. That is right for most people.' \
             'Either answer can be changed later with S.'; then
             cl_run gpasswd -a "$name" "$U_GROUP"
@@ -20043,7 +22284,9 @@ cl_users_add() {
                 "The administrator rights could not be given. S tries it again. $U_SAID"
             return 0
             ;;
-        none) text+=" Administrator: no. The toolbox cannot change that on this computer (it has no group $U_GROUP, or the command gpasswd is missing)." ;;
+        none)
+            if [ "$U_MAINGRP" = "$U_GROUP" ]; then CL_OUT='the command gpasswd is missing'; else cl_users_no_group; fi
+            text+=" Administrator: no. The toolbox cannot change that on this computer: $CL_OUT." ;;
         *) text+=' Administrator: no (S changes that).' ;;
     esac
     cl_note OK 'Added' "The account $name was added. Home folder: $home." "$text"
@@ -20053,7 +22296,6 @@ cl_users_add() {
 cl_users_password() {
     # P: a new password for one person. Never for root.
     local i name word detail extra='' own='' undo
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_have chpasswd || { cl_users_no_tool chpasswd; return 0; }
     cl_users_pick 'Set a password - for whom?' || return 0
     i=$U_PICKED
@@ -20108,11 +22350,13 @@ cl_users_password() {
 
 cl_users_admin() {
     # S: administrator rights on or off = member of the administrators' group or not.
-    local i name extra='' file='' other=''
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    local i name extra='' file='' other='' own
     cl_have gpasswd || { cl_users_no_tool gpasswd; return 0; }
     if [ "$U_MAINGRP" != "$U_GROUP" ]; then
-        cl_note INFO 'Not possible on this computer' "This computer has no group called $U_GROUP, and that group is how the toolbox gives administrator rights. Nothing was changed."
+        if [ "$U_NORULE" = 1 ]; then
+            cl_users_no_group
+            cl_note INFO 'Not possible on this computer' "${CL_OUT^}, and a group is how the toolbox gives them. Nothing was changed." "$U_HAND"
+        else cl_note INFO 'Not possible on this computer' "This computer has no group called $U_GROUP, and that group is how the toolbox gives administrator rights. Nothing was changed."; fi
         return 0
     fi
     cl_users_pick 'Administrator rights on or off - for whom?' || return 0
@@ -20160,8 +22404,9 @@ cl_users_admin() {
     [ -n "${U_FILE[i]}" ] && file="A settings file of sudo (${U_FILE[i]}) names this account directly already. What it gives stays as it is: the toolbox never changes such files."
     cl_users_join "$extra" "$file"
     extra=$CL_OUT
+    cl_users_own; own=$CL_OUT
     cl_confirm "$name is not an administrator now. Give this person administrator rights?" \
-        "Then $name may run commands as root with sudo, after typing their own password - and so can change everything on this computer, other people's accounts included. It takes effect at the next sign-in." \
+        "Then $name may run commands as root with sudo, after typing $own - and so can change everything on this computer, other people's accounts included. It takes effect at the next sign-in." \
         "$extra" \
         'This is not listed under "Put it back". To undo: S again.' || return 0
     cl_run gpasswd -a "$name" "$U_GROUP"
@@ -20178,7 +22423,6 @@ cl_users_admin() {
 cl_users_lock() {
     # L: lock an account (no sign-in at all, nothing is deleted) or unlock it again.
     local i name extra='' kind nopw=0 pw_set=0
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_have usermod || { cl_users_no_tool usermod; return 0; }
     cl_users_pick 'Lock or unlock - whom?' || return 0
     i=$U_PICKED
@@ -20346,9 +22590,10 @@ cl_users_mounted_in() {
 cl_users_mailbox() {
     # cl_users_mailbox NAME -> CL_OUT: the file with the mail of this account on this computer, '' when there is none. The command that
     # deletes the home folder deletes it as well. (Red Hat makes an empty one for every new account, Ubuntu and Kali make none.)
+    # deluser takes the one in /var/mail, userdel goes by the setting MAIL_DIR
     local dir='/var/mail' key value rest
-    if [ "$CL_FAMILY" = 'rhel' ]; then
-        dir='/var/spool/mail'
+    if ! cl_have deluser; then
+        [ ! -d "$U_ROOT/var/spool/mail" ] || dir='/var/spool/mail'
         while read -r key value rest || [ -n "$key" ]; do
             if [ "$key" = 'MAIL_DIR' ] && [[ $value == /?* ]]; then dir=$value; fi
         done 2>/dev/null <"$U_LOGIN_DEFS"
@@ -20360,8 +22605,8 @@ cl_users_mailbox() {
 cl_users_remove() {
     # D: remove an account. Two separate questions: the account, then the home folder (with it goes the mailbox).
     local i name uid full home text undo folder='none' delete=0 value other skip file='' why mail yes no tool='deluser' whole='--remove-home'
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
-    if [ "$CL_FAMILY" = 'rhel' ]; then tool='userdel'; whole='-r'; fi
+    # (deluser comes with Ubuntu, Debian and Kali; every other system has userdel)
+    if ! cl_have deluser; then tool='userdel'; whole='-r'; fi
     cl_have "$tool" || { cl_users_no_tool "$tool"; return 0; }
     cl_users_pick 'Remove a person - whom?' || return 0
     i=$U_PICKED
@@ -20495,9 +22740,12 @@ cl_users_remove() {
         file=$CL_OUT
     fi
     # deluser ends the timed jobs of the account by itself, userdel leaves them
-    if [ "$CL_FAMILY" = 'rhel' ] && [ -s "$U_ROOT/var/spool/cron/$name" ]; then
-        cl_users_join "$file" "The timed jobs of the account are still there: an account of the same name that is added later can get them. To delete them: sudo rm /var/spool/cron/$name"
-        file=$CL_OUT
+    if [ "$tool" = 'userdel' ]; then
+        for value in "/var/spool/cron/$name" "/var/spool/cron/tabs/$name" "/var/spool/cron/crontabs/$name"; do
+            [ -f "$U_ROOT$value" ] && [ -s "$U_ROOT$value" ] || continue
+            cl_users_join "$file" "The timed jobs of the account are still there: an account of the same name that is added later can get them. To delete them: sudo rm $value"
+            file=$CL_OUT
+        done
     fi
     case $folder in
         usual)
@@ -20595,11 +22843,42 @@ SV_FRESH_RHEL_GUI='accounts-daemon alsa-card-wait@ alsa-restore alsa-state avahi
     fwupd-refresh gdm geoclue gnome-headless-session@ gnome-remote-desktop gnome-remote-desktop-configuration gnome-remote-desktop-pcscd hypervfcopyd
     hypervkvpd hypervvssd iio-sensor-proxy ipp-usb low-memory-monitor ModemManager qemu-guest-agent rasdaemon ras-mc-ctl rtkit-daemon speech-dispatcherd
     spice-vdagentd switcheroo-control tuned-ppd upower wpa_supplicant wsdd'
+# version 9 has these as well (docs/facts-rhel/services-of-version-9.txt, 29 Dec 2026)
+SV_FRESH_RHEL_9='cni-dhcp cpupower iprdump iprinit iprupdate mlocate-updatedb rdisc rhcd teamd@ usb_modeswitch@'
+SV_FRESH_RHEL_9_GUI='ostree-boot-complete ostree-finalize-staged ostree-finalize-staged-hold ostree-prepare-root ostree-readonly-sysroot-migration
+    ostree-remount ostree-state-overlay@ wacom-inputattach@'
+# what a fresh Ubuntu Desktop 24.04 has on top of Ubuntu Server (measured on 29 Dec 2026, see docs/facts-1.2)
+SV_FRESH_UBUNTU_GUI='accounts-daemon alsa-restore alsa-state alsa-utils anacron avahi-daemon bluetooth brltty brltty-udev colord configure-printer@
+    cups cups-browsed display-manager fprintd gdm gdm3 geoclue gnome-remote-desktop iio-sensor-proxy ipp-usb kerneloops NetworkManager
+    NetworkManager-dispatcher NetworkManager-wait-online nm-priv-helper openvpn openvpn-client@ openvpn-server@ openvpn@ power-profiles-daemon
+    rtkit-daemon saned saned@ speech-dispatcher speech-dispatcherd spice-vdagent spice-vdagentd ssl-cert sssd sssd-autofs sssd-nss sssd-pac
+    sssd-pam sssd-ssh sssd-sudo switcheroo-control ubuntu-advantage-desktop-daemon wacom-inputattach@ whoopsie wpa_supplicant
+    wpa_supplicant-nl80211@ wpa_supplicant-wired@ wpa_supplicant@'
+# Ubuntu 26.04 and newer: these two in the place of SV_FRESH_UBUNTU and SV_FRESH_UBUNTU_GUI (docs/facts-ubuntu-26.04/server-services.txt and
+# desktop-services.txt, 29 Dec 2026, without cyberlab-identity, which belongs to the image of our lab. The Server of that image has no
+# unattended-upgrades; the Desktop has it, and it stays in the list)
+SV_FRESH_UBUNTU_26='apport apport-autoreport apport-coredump-hook@ apport-forward@ apt-news blk-availability bolt capsule@ chrony chrony-dnssrv@ chrony-wait chronyd
+    dm-event dmesg dracut-cmdline dracut-initqueue dracut-mount dracut-pre-mount dracut-pre-pivot dracut-pre-trigger dracut-pre-udev dracut-shutdown
+    dracut-shutdown-onfailure esm-cache finalrd friendly-recovery fwupd fwupd-refresh gpu-manager grub-initrd-fallback grub2-common iscsi iscsid
+    kdump-tools kdump-tools-dump lvm2-lvmpolld lvm2-monitor lxd-agent lxd-installer@ mdadm-grow-continue@ mdadm-last-resort@ mdcheck_continue
+    mdcheck_start mdmon@ mdmonitor mdmonitor-oneshot motd-news multipathd multipathd-queueing networkd-dispatcher open-iscsi packagekit
+    packagekit-offline-update polkit-agent-helper@ procps rc-local rsyslog secureboot-db setvtrgb snapd snapd.apparmor snapd.autoimport
+    snapd.core-fixup snapd.failure snapd.recovery-chooser-trigger snapd.seeded snapd.snap-repair snapd.system-shutdown sshd sshd-keygen
+    sshd-unix-local@ sshd-vsock@ sshd@ syslog sysstat-rotate thermald ua-reboot-cmds ua-timer ubuntu-advantage ufw unattended-upgrades
+    update-notifier-download update-notifier-motd uuidd xfs_scrub@ xfs_scrub_all xfs_scrub_all_fail xfs_scrub_fail@ xfs_scrub_media@
+    xfs_scrub_media_fail@'
+SV_FRESH_UBUNTU_26_GUI='accounts-daemon alsa-card-wait@ alsa-restore alsa-state alsa-utils anacron avahi-daemon bluetooth brltty brltty-udev colord configure-printer@
+    cups cups-browsed display-manager fprintd gdm gdm3 geoclue gnome-headless-session@ gnome-remote-desktop gnome-remote-desktop-configuration
+    iio-sensor-proxy ipp-usb NetworkManager NetworkManager-dispatcher NetworkManager-wait-online nm-priv-helper openvpn openvpn-client@
+    openvpn-server@ openvpn@ power-profiles-daemon ppp@ rtkit-daemon saned saned@ speech-dispatcher speech-dispatcherd spice-vdagent spice-vdagentd
+    ssl-cert sssd sssd-autofs sssd-nss sssd-pac sssd-pam sssd-ssh sssd-sudo switcheroo-control sysprof3 ubuntu-advantage-desktop-daemon whoopsie
+    wpa_supplicant wpa_supplicant-nl80211@ wpa_supplicant-wired@ wpa_supplicant@'
 # start scripts in /etc/init.d that a fresh Kali has although no service of that name exists
 SV_FRESH_INITD='procps'
 
 SV_ROOT=''                                          # empty in real use. The tests set it to a folder with made-up files
 SV_WATCH=15                                         # seconds that F and R watch a service
+SV_FRESH_FOR=''; SV_FRESH_NOW=''                    # the system that the names were put together for, and the names (cl_services_fresh_names)
 SV_BAD_UNIT=(); SV_BAD_NAME=(); SV_BAD_KIND=(); SV_BAD_WHY=(); SV_BAD_SINCE=()
 SV_BAD_CASE=(); SV_BAD_HELP=()                      # for this page only: the case in more detail, what a person does first
 SV_UNITS=(); SV_COUNT=0; SV_COUNT_ON=0; SV_ENDED=()
@@ -20623,37 +22902,73 @@ cl_services_name() {
 }
 
 cl_services_valid() {
-    # 0 when UNIT can go on a command line as the name of a service
-    [[ ${1:-} =~ ^[A-Za-z0-9_][A-Za-z0-9:_.@\\-]{0,240}\.service$ ]]
+    # 0 when UNIT can go on a command line as the name of a service. (No regular expression with a length in it: bash prepares that anew for each
+    # of the hundreds of names, and that took longer than everything else the page does with them)
+    local u=${1:-}
+    [[ ${#u} -le 249 && $u == [A-Za-z0-9_]*.service && $u != *[!A-Za-z0-9:_.@\\-]* ]]
 }
 
 cl_services_gui() {
-    # 0 when this Red Hat system was installed with its desktop
+    # 0 when this system has the desktop that its own installation brings (GNOME: Red Hat and its relatives, Ubuntu Desktop)
     [ -e "$SV_ROOT/usr/lib/systemd/system/gdm.service" ]
 }
 
-cl_services_fresh() {
-    # cl_services_fresh UNIT - 0 when a fresh installation of this system has that service too
-    local name=${1%.service} list
-    case $name in
-        cyberlab-* | snap.* | user@* | user-runtime-dir@* | getty@* | serial-getty@* | console-getty | container-getty@* | getty-static | autovt@*) return 0 ;;
-        systemd-* | initrd-* | plymouth* | dbus-org.* | cloud-init* | cloud-config | cloud-final | netplan-* | breakpoint-* | quotaon*) return 0 ;;
-    esac
-    [[ $name == *@* ]] && name=${name%%@*}@
+cl_ubuntu_26() {
+    # 0 on Ubuntu 26.04 and newer: a fresh one has other services and timed jobs than 24.04
+    [ "${CL_ID:-}" = 'ubuntu' ] && [[ ${CL_VER:-} =~ ^(2[6-9]|[3-9][0-9])[.] ]]
+}
+
+cl_services_waits() {
+    # 0 for the two services that wait at start-up until the network is ready. One that failed is no harm: every page only warns
+    [[ $1 == @(systemd-networkd|NetworkManager)-wait-online.service ]]
+}
+
+cl_services_fresh_names() {
+    # -> SV_FRESH_NOW: the names of a fresh installation of this system, with a blank on both sides. They are put together once and not for each
+    # of the hundreds of services
+    local list gui=0
+    if cl_services_gui; then gui=1; fi
+    [ "$SV_FRESH_FOR" != "$CL_FAMILY ${CL_ID:-} ${CL_VER:-} $gui" ] || return 0
     case ${CL_ID:-} in
-        ubuntu) list="$SV_FRESH_BOTH $SV_FRESH_UBUNTU" ;;
+        ubuntu)
+            if cl_ubuntu_26; then list="$SV_FRESH_BOTH $SV_FRESH_UBUNTU_26"; else list="$SV_FRESH_BOTH $SV_FRESH_UBUNTU"; fi
+            if [ "$gui" = 1 ]; then if cl_ubuntu_26; then list+=" $SV_FRESH_UBUNTU_26_GUI"; else list+=" $SV_FRESH_UBUNTU_GUI"; fi; fi ;;
         kali) list="$SV_FRESH_BOTH $SV_FRESH_KALI" ;;
         *) list="$SV_FRESH_BOTH $SV_FRESH_UBUNTU $SV_FRESH_KALI" ;;
     esac
     if [ "$CL_FAMILY" = 'rhel' ]; then
         list=$SV_FRESH_RHEL
-        if cl_services_gui; then list+=" $SV_FRESH_RHEL_GUI"; fi
+        [ "$gui" = 0 ] || list+=" $SV_FRESH_RHEL_GUI"
+        if [[ $CL_VER =~ ^9([.]|$) ]]; then
+            list+=" $SV_FRESH_RHEL_9"
+            [ "$gui" = 0 ] || list+=" $SV_FRESH_RHEL_9_GUI"
+        fi
+    fi
+    SV_FRESH_FOR="$CL_FAMILY ${CL_ID:-} ${CL_VER:-} $gui"; SV_FRESH_NOW=" ${list//[[:space:]]/ } "
+}
+
+cl_services_fresh() {
+    # cl_services_fresh UNIT - 0 when a fresh installation of this system has that service too
+    local name=${1%.service}
+    case $name in
+        # (a shared folder that comes back after a restart: somebody has set it up, see 72-share.sh)
+        cyberlab-share-*) return 1 ;;
+        cyberlab-* | snap.* | user@* | user-runtime-dir@* | getty@* | serial-getty@* | console-getty | container-getty@* | getty-static | autovt@*) return 0 ;;
+        systemd-* | initrd-* | plymouth* | dbus-org.* | dbus-fi.w1.* | cloud-init* | cloud-config | cloud-final | netplan-* | breakpoint-* | quotaon*) return 0 ;;
+    esac
+    if [[ $name == *@* ]]; then
+        # (these do nothing until somebody makes one with a name of its own: that one was added, and only the form came with the system)
+        case $name in openvpn@?* | openvpn-client@?* | openvpn-server@?* | teamd@?*) return 1 ;; esac
+        name=${name%%@*}@
+    fi
+    if [ "$CL_FAMILY" = 'rhel' ]; then
         case $name in
             cockpit* | com.redhat.* | dracut-* | insights-client* | iscsi* | mdadm-* | mdcheck_* | mdmon* | netavark-* | NetworkManager* | nvme* | nvmf-* | rhc-* | rhsm* | \
                 rpmdb-* | selinux-* | sshd* | sssd* | yggdrasil*) return 0 ;;
         esac
     fi
-    [[ " ${list//[[:space:]]/ } " == *" $name "* ]]
+    cl_services_fresh_names
+    [[ $SV_FRESH_NOW == *" $name "* ]]
 }
 
 cl_services_unasked() {
@@ -20691,9 +23006,12 @@ cl_services_hands() {
             lvm-* | nvme* | nvmf-* | ledmon | libstoragemgmt | raid-check) CL_OUT='the disks'; SV_PAGE='Disk space'; return 0 ;;
         esac
     fi
+    # (a fresh Ubuntu 26.04 has these two parts of Red Hat as well; on 24.04 only somebody who wants them installs them)
+    if cl_ubuntu_26; then case $name in dracut-* | kdump-tools*) CL_OUT='the innermost parts of Linux itself'; return 0 ;; esac; fi
     case $name in
         ssh | sshd | ssh@* | sshd@* | ssh-* | sshd-* | regenerate-ssh-host-keys) CL_OUT='remote sign-in (SSH)'; SV_PAGE='Remote access > Remote sign-in (SSH)' ;;
         *vnc* | *VNC*) CL_OUT='the remote desktop (VNC)'; SV_PAGE='Remote access > Remote desktop (VNC)' ;;
+        cyberlab-share-*) CL_OUT='a Windows shared folder that comes back after a restart'; SV_PAGE='Windows domain, shared folder > Windows shared folder' ;;
         cyberlab-*) CL_OUT='the toolbox itself' ;;
         NetworkManager* | nm-* | networking | systemd-network* | networkd-dispatcher | netplan-* | wpa_supplicant* | dhcpcd* | dhclient* | ifup* | connman* | ModemManager)
             CL_OUT='the network of this computer'; SV_PAGE='Network and firewall > Network' ;;
@@ -20750,7 +23068,7 @@ cl_services_read() {
     SV_WANT=(); SV_START=(); SV_EXIT=(); SV_END=(); SV_JOB=(); SV_UNITS=()
     cl_read systemctl show --all --type=service --type=socket --type=path --type=timer --type=target \
         -p Id,LoadState,ActiveState,SubState,UnitFileState,Type,Result,ConditionResult,ConditionTimestampMonotonic,ExecMainCode,ExecMainStatus \
-        -p NRestarts,TriggeredBy,WantedBy,RequiredBy,ExecMainStartTimestamp,InactiveExitTimestamp,InactiveEnterTimestamp,StateChangeTimestamp,Job || return 1
+        -p NRestarts,TriggeredBy,WantedBy,RequiredBy,ExecMainStartTimestamp,InactiveExitTimestamp,InactiveEnterTimestamp,StateChangeTimestamp,Job '*' || return 1
     while IFS= read -r line; do
         case $line in
             Id=*) id=${line#*=} ;;
@@ -20825,7 +23143,7 @@ cl_services_hear() {
     # cl_services_hear UNIT START TEXT - what the log says about the last run (pure) -> SV_L_*. START like 2026-12-28T03:30:55: older
     # lines of the program are from an earlier run; '' = all runs count (a service that starts again and again).
     # SV_L_OWNPORT: "tcp 8080" (see cl_services_port), with " last" behind it when it stood in the very last line. SV_L_STOP: 2 = it was told to stop.
-    # "systemd[1]" is the system, "(name)[123]" the system on its way to start the program; everything else is the program itself.
+    # "systemd[1]" is the system, "(name)[123]" - before version 254 "systemd[123]" - the system on its way to start the program; everything else is the program itself.
     local unit=$1 start=$2 line at rest who msg old cur='' weak='' prev='' pcur='' pprev='' after=0 inlist=0
     local re='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8})[^ ]* [^ ]* (.*)$'
     SV_L_ANY=0; SV_L_CHILD=''; SV_L_SYS=''; SV_L_MISTAKE=''; SV_L_COND=''; SV_L_CTRL=''; SV_L_STOP=0; SV_L_DEP=0; SV_L_MANY=0; SV_L_LATE=0; SV_L_AGAIN=()
@@ -20843,7 +23161,7 @@ cl_services_hear() {
         old=0
         if [ -n "$start" ] && [[ $at < $start ]]; then old=1; fi
         case $who in
-            systemd | 'systemd['*)
+            systemd | 'systemd[1]')
                 case $msg in
                     'Stopping '*) SV_L_STOP=2 ;;
                     'Stopped '*) [ "$SV_L_STOP" = 2 ] || SV_L_STOP=1 ;;
@@ -20864,14 +23182,15 @@ cl_services_hear() {
                         case $msg in
                             *'Control process exited, code=exited, status='*) SV_L_CTRL=${msg##*status=}; SV_L_CTRL=${SV_L_CTRL%%/*} ;;
                             *'start operation timed out'* | *'start-pre operation timed out'*) SV_L_LATE=1 ;;
-                            *"Failed to spawn "* | *'Failed with result'*) ;;
+                            *"Failed to spawn "* | *'Failed to run '*' task: '* | *'Failed with result'*) ;;      # (the second: version 9 calls it so)
                             "$unit: Failed to "*) SV_L_SYS=${msg#"$unit: "} ;;
                         esac
                         ;;
                 esac
                 ;;
-            '('*)
-                if [ "$old" = 0 ]; then SV_L_CHILD=${msg#"$unit: "}; fi
+            '('* | 'systemd['*)
+                # (the second name: an older systemd, as on Red Hat 9. It says why first, and closes with a line that only names the step)
+                if [ "$old" = 0 ] && ! [[ $who == systemd* && -n $SV_L_CHILD && $msg == *': Failed at step '* ]]; then SV_L_CHILD=${msg#"$unit: "}; fi
                 ;;
             *)
                 [ "$old" = 0 ] && [[ $msg == *[![:space:]]* ]] || continue
@@ -20995,8 +23314,8 @@ cl_services_faults() {
                     # at the start of the computer and runs since then, and not for a crash of last week
                     n=${#SV_L_AGAIN[@]}
                     state='runs'; most=7200
-                    # the prompt at the screen starts afresh each time somebody signs out
-                    [[ $u != *getty* ]] || most=10
+                    # the prompt at the screen starts afresh each time somebody signs out. And so does the VNC desktop that the toolbox has set up beside GNOME (its small file says so)
+                    if [[ $u == *getty* ]] || { [[ $u == 'tigervncserver@:'* ]] && [ -e "$SV_ROOT/etc/systemd/system/$u.d/cyberlab.conf" ]; }; then most=10; fi
                     if [ "$u" = "$SV_ASK" ]; then state='loop'
                     elif [ "$n" -ge 3 ]; then
                         gap=$((SV_L_AGAIN[n - 1] - SV_L_AGAIN[n - 2]))
@@ -21097,7 +23416,7 @@ cl_services_why() {
     # cl_services_why UNIT STATE -> CL_OUT: why, in plain words; SV_HELP: what a person has to do before F can help, or ''
     local u=$1 state=$2 code text='' n
     SV_HELP=''
-    if [ "$u $state" = 'systemd-networkd-wait-online.service failed' ]; then
+    if [ "$state" = 'failed' ] && cl_services_waits "$u"; then
         # (the same sentence as in 40-overview.sh)
         CL_OUT='This one waits at start-up until the network is ready; it fails when an adapter gets no address.'
         return 0
@@ -21130,8 +23449,8 @@ cl_services_why() {
             return 0 ;;
         needs) cl_services_why_needs "$u"; return 0 ;;
         quit)
-            if [[ $u == 'vncserver@'* ]] && cl_vnc_rh; then
-                # (Red Hat: the service of TigerVNC is over together with the desktop that it shows)
+            if [[ $u == 'tigervncserver@'* ]] || { [[ $u == 'vncserver@'* ]] && cl_vnc_rh; }; then
+                # (Ubuntu and Red Hat: the service of TigerVNC is over together with the desktop that it shows)
                 CL_OUT='It ended without an error. A VNC server does that when somebody logs out inside the VNC desktop, and also when it refuses to start. On the page Remote desktop (VNC), S starts your own VNC server again.'
                 return 0
             fi
@@ -21541,7 +23860,8 @@ cl_services_read_files() {
     # -> more entries in SV_UNITS, SV_OLD. Without this list both stay out, and the page says so
     local unit file rest name path known=' '
     SV_FILES_READ=0; SV_OLD=()
-    cl_read systemctl list-unit-files --type=service --no-legend --plain || return 1
+    # (the pattern is for the speed: without it systemd looks at the files of every type first, and only then sorts the other types out)
+    cl_read systemctl list-unit-files --type=service --no-legend --plain '*.service' || return 1
     while read -r unit file rest; do
         cl_services_valid "$unit" || continue
         cl_services_name "$unit"; known+="$CL_OUT "
@@ -21625,7 +23945,7 @@ cl_services_line() {
         *) text+=' is switched on but does not run.' ;;
     esac
     text+=" ${SV_BAD_WHY[$1]}"
-    [ "$u" != 'systemd-networkd-wait-online.service' ] || SV_TAG='WARN'
+    ! cl_services_waits "$u" || SV_TAG='WARN'
     if cl_services_hands "$u"; then
         text+=" F and R leave it alone, because it belongs to $CL_OUT.${SV_PAGE:+ See $SV_PAGE.}"
         # the pages for these two show what they do, not that the service itself failed (a start does not help when its file is missing or wrong)
@@ -21640,7 +23960,7 @@ cl_services_line() {
 }
 
 cl_services_page() {
-    local i u n=${#SV_BAD_UNIT[@]} down=0 failed=0 loop=0 text='' tag='WARN' any=0 what='Ubuntu Server 24.04'
+    local i u n=${#SV_BAD_UNIT[@]} down=0 failed=0 loop=0 text='' tag='WARN' any=0 what='Ubuntu Server 24.04' kind x='' same='' known=1
     cl_page_begin 'Services'
     for i in "${!SV_BAD_UNIT[@]}"; do
         cl_services_line "$i"
@@ -21671,21 +23991,42 @@ cl_services_page() {
     done
     if [ "$SV_FILES_READ" = 0 ]; then cl_line '??' 'The list of the services that are switched off could not be read, so they are missing below.'; fi
 
-    case ${CL_ID:-} in ubuntu) ;; kali) what='Kali' ;; *) what='Ubuntu Server 24.04 or Kali' ;; esac
-    text='F and R leave some services alone: SSH, VNC, network, DNS, sign-in, clock, firewall, AppArmor, the system log, disks, the parts of Linux itself and the timers of this toolbox.'
+    case ${CL_ID:-} in
+        ubuntu)
+            if cl_services_gui; then what='Ubuntu Desktop 24.04'; fi
+            if cl_ubuntu_26; then what="${what% *} 26.04"; fi ;;
+        kali) what='Kali' ;;
+        *) what='Ubuntu Server 24.04 or Kali'; known=0 ;;
+    esac
+    text='F and R leave some services alone: SSH, VNC, network, DNS, sign-in, clock, firewall, AppArmor, the system log, disks, the parts of Linux itself and the timers and services of this toolbox.'
     if [ "$CL_FAMILY" = 'rhel' ]; then
-        what='Red Hat Enterprise Linux 10 (installation "Server")'
-        if cl_services_gui; then what='Red Hat Enterprise Linux 10 (installation "Server with GUI")'; fi
-        text='F and R leave some services alone: SSH, VNC, the web console, network, DNS, sign-in, clock, firewall, SELinux, the registration with Red Hat, the system log, disks, the parts of Linux itself and the timers of this toolbox.'
+        # (the system whose list cl_services_fresh takes. Red Hat and Rocky Linux were looked at, the others of the family were not)
+        what='Red Hat Enterprise Linux 10'; kind='Server'
+        if [[ $CL_VER =~ ^9([.]|$) ]]; then what='Rocky Linux 9'; fi
+        if [ "${CL_ID:-}" = 'rhel' ]; then x=' the registration with Red Hat,'; fi
+        if [[ $CL_VER =~ ^(9|10)([.]|$) ]]; then
+            case ${CL_ID:-} in
+                rhel) what="Red Hat Enterprise Linux ${CL_VER%%.*}"; known=1 ;;
+                rocky) what="Rocky Linux ${CL_VER%%.*}"; known=1 ;;
+                *) [ "$CL_FEDORA" = 1 ] || { same=', which is made from the same sources'; known=1; } ;;
+            esac
+        fi
+        if cl_services_gui; then kind='Server with GUI'; fi
+        what+=" (installation \"$kind\")"
+        text="F and R leave some services alone: SSH, VNC, the web console, network, DNS, sign-in, clock, firewall, SELinux,$x the system log, disks, the parts of Linux itself and the timers and services of this toolbox."
     fi
     cl_head 'Added to this computer'
     for u in "${SV_UNITS[@]}"; do
         if [ "${SV_LOAD[$u]}" = 'not-found' ] || cl_services_fresh "$u"; then continue; fi
-        if [ "$any" = 0 ]; then cl_line '' "A fresh $what does not have these services:"; cl_services_head; any=1; fi
+        if [ "$any" = 0 ]; then
+            if [ "$known" = 1 ]; then cl_line '' "A fresh $what$same${same:+,} does not have these services:"
+            else cl_line '' "The toolbox has no list of what a fresh $CL_PRETTY brings along. A fresh $what does not have these services, but some of them can belong to this system itself:"; fi
+            cl_services_head; any=1
+        fi
         cl_services_row "$u"
     done
     if [ "$any" = 0 ] && [ "$SV_FILES_READ" = 0 ]; then cl_line '' 'None among the services that could be read.'
-    elif [ "$any" = 0 ]; then cl_line '' "None that the toolbox can see: this computer has only the services of a fresh $what."; fi
+    elif [ "$any" = 0 ]; then cl_line '' "None that the toolbox can see: this computer has only the services of a fresh $what$same."; fi
     cl_blank
     cl_line '' "A shows all $SV_COUNT services. A service that runs may still not do its work: this page only sees whether its program runs."
     cl_line '' "$text"
@@ -21762,7 +24103,6 @@ cl_services_choices() {
 
 cl_services_pick() {
     # cl_services_pick F|R TITLE -> CL_OUT: the service that was chosen. 1: none
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 1; }
     cl_services_choices "$1"
     if [ "${#SV_C_UNIT[@]}" -eq 0 ]; then cl_note INFO 'Nothing to choose' 'There is no service here that this key is meant for. The services that F and R leave alone are named at the end of the page.'; return 1; fi
     cl_pick "$2" "${SV_C_TEXT[@]}" || return 1
@@ -22058,7 +24398,6 @@ cl_undo_after_svc() {
 cl_services_putback() {
     # U: brings back what the last F or R of this page changed
     local i dir='' text=''
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_undo_list
     for i in "${!CL_U_DIR[@]}"; do if [ "${CL_U_TAG[i]}" = 'svc' ]; then dir=${CL_U_DIR[i]}; text="${CL_U_TEXT[i]}  (${CL_U_WHEN[i]})"; break; fi; done
     if [ -z "$dir" ]; then cl_note INFO 'Nothing to put back' 'F and R have not changed anything here that can be put back, or all of it is back already. The restart of a service that was running cannot be taken back.'; return 0; fi
@@ -22109,7 +24448,8 @@ cl_job_services() {
 # memory and starts of the computer, out of the system log (the journal), newest first, in plain words.
 #
 # The page only reads. How it works:
-#   cl_events_log     the one call of journalctl: only the programs that write such lines, only the chosen time
+#   cl_events_log     the call of journalctl: only the programs that write such lines, only the chosen time. An older system
+#                     needs a second one, for the names of the services
 #   CL_EV_AWK         one awk program (mawk and gawk) that turns the lines into events and hands back checked parts only
 #   cl_events_read    both together -> EV_* below
 # What must never be shown: of a command line only the name of
@@ -22129,6 +24469,7 @@ EV_MORE=0                      # events that are not listed
 EV_FULL=0                      # 1 = EV_CAP was reached
 EV_FIRST=''                    # the time of the first line that was read
 EV_LOCKS=()                    # local accounts whose password was refused
+EV_UNNAMED=0                   # 1 = an older log, and the names of its services could not be read (or not all of them)
 EV_R_TIME=(); EV_R_DAY=(); EV_R_KIND=(); EV_R_TEXT=()
 EV_BOOTS=''                    # first=last,first=last ... of every start of the computer that is in the log
 EV_BEGIN=''; EV_END=''         # the first and the newest line of the whole log
@@ -22155,13 +24496,21 @@ function quoted(s, i,   Q) { split(s, Q, "\047"); return Q[2 * i] }
 
 function kill(i) { if (i) DEAD[i] = 1 }
 function topslot() { while (last > 0 && (last in DEAD)) last--; return last }
+# an event that turns out to be none goes again. The one it was counted with (WAS) is back on its line, with its own time; a later one that
+# counts it as well (INTO) counts one less
+function undo(i,   k) {
+    k = WAS[i]
+    if (!(i in INTO)) { kill(i); if (k) { delete DEAD[k]; delete INTO[k] } return }
+    WAS[INTO[i]] = k; if (k) INTO[k] = INTO[i]
+    while (i in INTO) { i = INTO[i]; EN[i]-- }
+}
 # one event. The same thing again at once (or, with win, within that many seconds, whatever came in between) is
 # counted on the line that is there: it moves to its new place
 function add(kind, bucket, key, names, text, win,   i, cnt, since) {
     i = win ? KEYAT[key] : topslot()
     cnt = 1; since = now
-    if (i && !(i in DEAD) && EKEY[i] == key && T - ET[i] <= (win ? win : 600) && (EW[i] < FROM) == (now < FROM)) { cnt = EN[i] + 1; since = ES[i]; kill(i) }
-    n++; last = n
+    if (i && !(i in DEAD) && EKEY[i] == key && T - ET[i] <= (win ? win : 600) && (EW[i] < FROM) == (now < FROM)) { cnt = EN[i] + 1; since = ES[i]; kill(i) } else i = 0
+    n++; last = n; if (i) { WAS[n] = i; INTO[i] = n }
     ET[n] = T; EW[n] = now; EKIND[n] = kind; EB[n] = bucket; EKEY[n] = key; ENAMES[n] = tolower(names); TX[n] = text; EN[n] = cnt; ES[n] = since
     KEYAT[key] = n
     return n
@@ -22195,7 +24544,7 @@ function admin(name, prog, as, no) {
 function sudo(m,   name, p, r, c, as) {
     sub(/^ +/, "", m)
     p = index(m, " : "); if (!p) return
-    name = substr(m, 1, p - 1); m = substr(m, p + 3)
+    name = substr(m, 1, p - 1); m = substr(m, p + 3); sub(/^ +/, "", m)      # (sudo-rs without a terminal: two blanks behind the colon)
     if (name ~ / /) return                                        # ("(command continued) ..." fits nothing below)
     r = m; if (p = index(m, " ; ")) r = substr(m, 1, p - 1)
     p = index(m, "COMMAND="); c = p ? program(substr(m, p + 8)) : "a program"
@@ -22210,7 +24559,26 @@ function sudo(m,   name, p, r, c, as) {
     else if (r ~ /^[0-9]+ incorrect password attempt/) r = "wrong password"
     else if (r ~ /^a password is required/) r = "no password was given"
     else return
-    admin(name, c, "", r)
+    takeback(); admin(name, c, "", r)
+}
+# sudo-rs (RUST) writes no line of its own about a wrong password: there the line of pam_unix is the event, one for up to three tries. It names no
+# program. The same line stands in front of the right password of a domain account, and in front of the own line of the classic sudo, which can be
+# there as well (sudo.ws): then it is no event (takeback)
+function nosudo(name, r) { name = user(name); return add("admin", "adminno", "no " name " sudo " r, name " sudo", who(name) " was refused as administrator (sudo): " r) }
+function takeback() { if (TRY[pid]) undo(TRY[pid]); delete TRY[pid] }
+function sudopam(m,   name, r) {
+    if (m ~ /^pam_unix\([^)]*:auth\): authentication failure;/) {
+        # (who typed it stands behind ruser=; the last one is the account whose password was asked for)
+        name = ""; if (match(m, / ruser=.+ rhost=/)) name = substr(m, RSTART + 7, RLENGTH - 14)
+        TRY[pid] = nosudo(name, "wrong password"); NAME[pid] = name; SURE[pid] = 0; return
+    }
+    if (!TRY[pid]) return
+    if (m ~ /^pam_(sss|winbind|krb5|ldap)\([^)]*:auth\): .*(authentication success|granted access|authenticated as)/) { if (!SURE[pid]) takeback(); return }
+    r = pamreason(m); delete R[pid]
+    if (r == "") return
+    # the domain said no as well, and why
+    SURE[pid] = 1
+    if ((r == 6 || r == 9 || r == 12 || r == 13) && !islocal(NAME[pid])) { takeback(); TRY[pid] = nosudo(NAME[pid], why(NAME[pid], r, "")) }
 }
 
 # ---- sign-ins -----------------------------------------------------------------------------
@@ -22408,6 +24776,7 @@ function resting() { return booting || down || (quiet && T - quiet < 300) }
 function unit(m,   Q, k, i, u, w, r) {
     k = split(m, Q, " "); w = Q[1]
     if (w == "Startup") { if (m ~ /^Startup finished in /) booting = 0; return }
+    sub(/\.+$/, "", Q[2]); sub(/\.+$/, "", Q[3])                       # (a unit without a description: "Stopping foo.service...")
     if (w == "Reached") {
         if (Q[3] ~ /^(shutdown|reboot|poweroff|halt|kexec)\.target$/) goesdown(Q[3] ~ /^(reboot|kexec)/)
         else if (Q[3] ~ /^(multi-user|graphical)\.target$/) quiet = 0
@@ -22441,7 +24810,7 @@ function unit(m,   Q, k, i, u, w, r) {
         LOOP[u] = 0; OFF[u] = service("stopped", u, "was stopped"); return
     }
     if (m ~ /: (Deactivated successfully|Succeeded)\.$/) {
-        if (ENDING[u] || BEGUN[u] || resting() || noise(u)) return
+        if (UNNAMED || ENDING[u] || BEGUN[u] || resting() || noise(u)) return       # (UNNAMED: somebody can have stopped it, and that line had no name)
         if ((u in UP) && T - UP[u] <= 60) { if (UPS[u] && EB[UPS[u]] == "started") kill(UPS[u]); return }     # it ran once and ended
         if (LOOP[u] && T - RCAT[u] <= AGAIN) return
         if ((u in UP) || T - T0 > 120) { i = service("stopped", u, "ended by itself, without an error"); keep(u, i) }
@@ -22519,7 +24888,7 @@ function fits(names,   Q, k, i, w) {
 }
 BEGIN {
     FROM = ENVIRON["EV_FROM"]; START = ENVIRON["EV_START"]; FILTER = tolower(ENVIRON["EV_NARROW"]); MAX = ENVIRON["EV_LIST"] + 0; SEC = ENVIRON["EV_SECONDS"] + 0
-    LOCAL = " " ENVIRON["EV_LOCAL"] " "; OWN = " " ENVIRON["EV_OWN"] " "; CAP = ENVIRON["EV_LIMIT"] + 0; RHEL = ENVIRON["EV_FAMILY"] == "rhel"
+    LOCAL = " " ENVIRON["EV_LOCAL"] " "; OWN = " " ENVIRON["EV_OWN"] " "; CAP = ENVIRON["EV_LIMIT"] + 0; RHEL = ENVIRON["EV_FAMILY"] == "rhel"; RUST = ENVIRON["EV_SUDO"] == "rs"
     split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", MON, " ")
     split("Monday Tuesday Wednesday Thursday Friday Saturday Sunday", Q0, " ")
     for (i = 1; i <= 7; i++) WD[daynum(2026, 12, 27 + i) % 7] = Q0[i]        # (28 December 2026 was a Monday)
@@ -22527,6 +24896,7 @@ BEGIN {
     T0 = secs(START); n = 0; last = 0
     AGAIN = 7200                                                      # restarts that are at most so far apart belong together
 }
+/^#unnamed$/ { UNNAMED = 1 }                                          # (from CL_EV_NAMES_AWK. Every line of the journal begins with a time or a blank)
 /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T/ {
     prog = $3; if (prog ~ /\]:$/) { pid = prog; sub(/^.*\[/, "", pid); sub(/\]:$/, "", pid); sub(/\[[0-9]+\]:$/, "", prog) } else { pid = 0; sub(/:$/, "", prog) }
     if (prog == "kernel" && $0 !~ /(Killed process|Linux version)/) next
@@ -22537,7 +24907,7 @@ BEGIN {
     if (prog == "systemd") { if (pid == 1) unit(m) }
     else if (prog == "kernel") kernel(m)
     else if (prog ~ /^sshd/) { SSHD = prog; sshd(m) }
-    else if (prog == "sudo") { if (m !~ /^pam_/) sudo(m) }
+    else if (prog == "sudo") { if (m !~ /^pam_/) sudo(m); else if (RUST) sudopam(m) }
     else if (prog == "pkexec") {
         p = index(m, ": "); c = index(m, "[COMMAND=")
         if (p && c) {
@@ -22585,22 +24955,97 @@ END {
     tell("newacc", "1 new account", "# new accounts"); tell("delacc", "1 account removed", "# accounts removed"); tell("chgacc", "1 other change of an account", "# other changes of accounts")
     tell("oom", "1 program ended because the memory ran out", "# programs ended because the memory ran out")
     tell("cut", "1 end of the log without a shutdown", "# ends of the log without a shutdown"); tell("down", "1 shutdown", "# shutdowns"); tell("boot", "1 start of the computer", "# starts of the computer")
-    print "H|" head; print "M|" more; print "F|" first; print "S|" SSHD; print "N|" NR
+    print "H|" head; print "M|" more; print "F|" first; print "S|" SSHD; print "N|" (NR - UNNAMED); if (UNNAMED) print "U|1"
 }
 '
 
 # ---- reading ---------------------------------------------------------------------------------
 
+# An older systemd (Red Hat 9 has 252, Ubuntu 22.04 has 249) calls a service by its description in the log: "Started OpenSSH server daemon.". The name
+# stands beside it, in a field of its own. First these messages with their names (as JSON), then the lines themselves: they get the form of the newer
+# ones, "Started sshd.service - OpenSSH server daemon.". Two services can have the same description, so a line and its name find each other by the second
+# and the text; within one second by the order, which is the same in both lists. The second is the one that journalctl prints: the time of the sender where
+# the journal has it, else the time when the journal got the message. A line that finds no name keeps its form.
+# The first list ends with "rc" and the exit code of journalctl. When that is not 0, "#unnamed" is the first line that comes out.
+CL_EV_NAMES_AWK='
+function field(s, name,   c, out) {
+    if (! match(s, "\"" name "\" ?: ?\"")) return ""                      # (version 8 writes blanks around the colon)
+    s = substr(s, RSTART + RLENGTH)
+    while (match(s, /["\\]/)) {
+        out = out substr(s, 1, RSTART - 1); c = substr(s, RSTART, 1)
+        if (c == "\"") return out
+        c = substr(s, RSTART + 1, 1); if (c ~ /[ubfr]/) return ""        # (a sign that has no letter: such a message keeps its form)
+        out = out (c == "t" ? "\t" : (c == "n" ? "\n" : c)); s = substr(s, RSTART + 2)
+    }
+    return ""
+}
+# the first line of a message, for comparing (journalctl makes 8 blanks out of a tab, and puts a second line below the first)
+function text(s) { sub(/\n.*$/, "", s); gsub(/[ \t]+/, " ", s); sub(/ $/, "", s); return s }
+# 2026-12-28T22:24:43+0000, or +00:00, in seconds since 1970 (as text: old programs write such a number as 1.7985e+09)
+function second(s,   y, m, d, z, o) {
+    y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0; if (m < 3) { y--; m += 12 }
+    z = substr(s, 20); o = substr(z, 2, 2) * 3600 + substr(z, length(z) - 1) * 60; if (z ~ /^-/) o = -o
+    d += 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * m - 457) / 5) - 719469
+    return sprintf("%.0f", d * 86400 + substr(s, 12, 2) * 3600 + substr(s, 15, 2) * 60 + substr(s, 18, 2) - o)
+}
+! names {
+    if ($0 ~ /^rc [0-9]+$/) { whole = ($0 == "rc 0"); next }
+    if ($0 !~ /\}$/ || (m = text(field($0, "MESSAGE"))) == "") next       # (the last one can be cut off)
+    u = field($0, "UNIT"); t = field($0, "_SOURCE_REALTIME_TIMESTAMP"); if (t == "") t = field($0, "__REALTIME_TIMESTAMP")
+    k = substr(t, 1, length(t) - 6) " " m; UNIT[k, ++HAS[k]] = u          # (every kind of unit: a timer can have the description of its service)
+    if (! (m in ONLY)) ONLY[m] = u; else if (ONLY[m] != u) ONLY[m] = ""
+    next
+}
+! told { told = 1; if (! whole) print "#unnamed" }
+$3 == "systemd[1]:" {
+    m = substr($0, length($1) + length($2) + length($3) + 4); t = text(m); k = second($1) " " t; u = UNIT[k, ++SEEN[k]]
+    if (u == "" && whole) u = ONLY[t]                                    # (no name for this second, but only one unit is called that)
+    if (u ~ /\.(service|target)$/) {
+        i = index(m, " "); if (u ~ /\.target$/ && substr(m, i + 1, 7) == "target ") i += 7
+        d = substr(m, i + 1)
+        if (index(d, u " - ") != 1 && d != u "." && d != u "...") { print substr($0, 1, length($0) - length(d)) u " - " d; next }
+    }
+}
+{ print }
+END { if (! told && ! whole) print "#unnamed" }'
+
+cl_events_old() {
+    # 0 when the systemd of this computer is one of those (EV_OLD: '' not asked yet)
+    local CL_OUT='' CL_RC=0
+    if [ -z "$EV_OLD" ]; then
+        EV_OLD=0
+        if cl_read -t 5 systemctl --version && [[ $CL_OUT =~ ^systemd\ ([0-9]{2,4}) ]] && [ "${BASH_REMATCH[1]}" -lt 253 ]; then EV_OLD=1
+        # (openSUSE builds a newer one that writes them in the old way: 257 of Leap 16.1. So on systems nobody tried it on the log itself is asked)
+        elif [ "$CL_FAMILY" != 'debian' ] && [ "$CL_FAMILY" != 'rhel' ] && cl_read -t 5 journalctl -q -b -n 30 -o cat --no-pager _PID=1 MESSAGE_ID=39f53479d3a045ac8e11786248231fbf && [ -n "$CL_OUT" ]; then
+            [[ $CL_OUT =~ [A-Za-z0-9]\.(service|socket|timer|scope|path|mount|target|slice)\ -\  ]] || EV_OLD=1
+        fi
+    fi
+    [ "$EV_OLD" = 1 ]
+}
+
 cl_events_log() {
     # cl_events_log SINCE [SECONDS] [LINES] - the lines of the journal the page is about, oldest first, on standard
-    # output: the programs by their names, of systemd only its first process (each person has one too). -> as journalctl
+    # output: the programs by their names, of systemd only its first process (each person has one too). -> as journalctl.
+    # The first line is "#unnamed" when this is an older log and the names of the services could not be read, or not all
     local since=$1 limit=${2:-20} p
-    local -a ask=() most=()
+    local -a ask=() most=() rc=()
     [ -n "${3:-}" ] && most=(-n "$3")
     for p in sshd sshd-session sshd-auth login su sudo pkexec cockpit-session useradd userdel usermod groupadd groupdel gpasswd passwd chpasswd chage newusers \
         kernel systemd-logind systemd-journald lightdm sddm-helper 'gdm-password]' gdm-password 'gdm-autologin]' 'gdm-fingerprint]' 'gdm-smartcard]' \
         xrdp-sesman xfce4-screensaver-dialog light-locker; do ask+=("SYSLOG_IDENTIFIER=$p"); done
-    LC_ALL=C timeout "$limit" journalctl -o short-iso --no-pager -q --since "$since" ${most[@]+"${most[@]}"} "${ask[@]}" + SYSLOG_IDENTIFIER=systemd _PID=1 2>/dev/null </dev/null
+    if ! cl_events_old; then
+        LC_ALL=C timeout "$limit" journalctl -o short-iso --no-pager -q --since "$since" ${most[@]+"${most[@]}"} "${ask[@]}" + SYSLOG_IDENTIFIER=systemd _PID=1 2>/dev/null </dev/null
+        return
+    fi
+    # (the four messages: started, stopped, about to start, about to stop. The numbers are systemd's own for them. Everybody can send a message with such a
+    # number and a name to the journal: only what the first process wrote counts. No "+" here: behind it _PID=1 would not count any more)
+    LC_ALL=C timeout "$limit" journalctl -o short-iso --no-pager -q --since "$since" ${most[@]+"${most[@]}"} "${ask[@]}" + SYSLOG_IDENTIFIER=systemd _PID=1 2>/dev/null </dev/null |
+        LC_ALL=C awk "$CL_EV_NAMES_AWK" <(timeout "$limit" journalctl -o json --output-fields=UNIT,MESSAGE,_SOURCE_REALTIME_TIMESTAMP --no-pager -q --since "$since" ${most[@]+"${most[@]}"} \
+            _PID=1 MESSAGE_ID=39f53479d3a045ac8e11786248231fbf MESSAGE_ID=9d1aaa27d60140bd96365438aad20286 MESSAGE_ID=7d4958e842da4a758f6c1cdc7b36dcc5 \
+            MESSAGE_ID=de5b426a63be47a7b6ac3eaac82e2f6f 2>/dev/null </dev/null; printf '\nrc %s\n' "$?") names=1 - 2>/dev/null
+    rc=("${PIPESTATUS[@]}")
+    [ "${rc[0]}" != 0 ] || return "${rc[1]}"
+    return "${rc[0]}"
 }
 
 cl_events_times() {
@@ -22629,19 +25074,26 @@ cl_events_all() {
     [[ " $CL_OUT " == *' systemd-journal '* || " $CL_OUT " == *' adm '* || " $CL_OUT " == *' wheel '* ]]
 }
 
+cl_events_sudo() {
+    # Which sudo is installed here? -> CL_OUT: rs = sudo-rs, as on Ubuntu 26.04, which writes less into the log; classic
+    CL_OUT=$(readlink -f -- "$EV_ROOT/usr/bin/sudo" 2>/dev/null)
+    case $CL_OUT in */cargo/bin/sudo | */sudo-rs) CL_OUT='rs' ;; *) CL_OUT='classic' ;; esac
+}
+
 cl_events_read() {
     # cl_events_read START FROM [MAX] [SECONDS] [CAP] - reads the log from START on and lists the events from FROM on (both
     # like 2026-12-28T14:05:00; what comes before FROM only helps to understand the rest) -> EV_STATE, EV_HEAD, EV_MORE ...
-    local start=$1 from=$2 max=${3:-$EV_MAX} limit=${4:-20} cap=${5:-} out rc='' line name rest names='' own=''
-    EV_STATE='none'; EV_HEAD=''; EV_MORE=0; EV_FULL=0; EV_FIRST=''; EV_LOCKS=()
+    local start=$1 from=$2 max=${3:-$EV_MAX} limit=${4:-20} cap=${5:-} out rc='' line name rest names='' own='' sudo
+    EV_STATE='none'; EV_HEAD=''; EV_MORE=0; EV_FULL=0; EV_FIRST=''; EV_LOCKS=(); EV_UNNAMED=0
     EV_R_TIME=(); EV_R_DAY=(); EV_R_KIND=(); EV_R_TEXT=()
     cl_have journalctl && cl_have awk || return 1
     if [ -r "$EV_ROOT/etc/passwd" ]; then
         while IFS=: read -r name rest; do names+="$name "; done <"$EV_ROOT/etc/passwd"
     fi
     if cl_read -t 2 hostname -I; then own=${CL_OUT//$'\n'/ }; fi
+    cl_events_sudo; sudo=$CL_OUT
     out=$(cl_events_log "${start/T/ }" "$limit" "$cap" | LC_ALL=C EV_START="$start" EV_FROM="$from" EV_NARROW="$EV_FILTER" EV_LIST="$max" \
-        EV_SECONDS="${EV_WATCHES:-0}" EV_LIMIT="$cap" EV_LOCAL="$names" EV_OWN="$own" EV_FAMILY="$CL_FAMILY" EV_BOOTLIST="$EV_BOOTS" timeout 30 awk "$CL_EV_AWK" 2>/dev/null
+        EV_SECONDS="${EV_WATCHES:-0}" EV_LIMIT="$cap" EV_LOCAL="$names" EV_OWN="$own" EV_FAMILY="$CL_FAMILY" EV_SUDO="$sudo" EV_BOOTLIST="$EV_BOOTS" timeout 30 awk "$CL_EV_AWK" 2>/dev/null
         printf 'X|%s %s\n' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}")
     # nothing but checked parts comes out of the awk program; the filter for passwords sees it all the same
     cl_hide "$out" || return 1
@@ -22658,6 +25110,7 @@ cl_events_read() {
             'M|'*) EV_MORE=$rest ;;
             'F|'*) EV_FIRST=$rest ;;
             'S|'*) EV_SSHD=$rest ;;
+            'U|'*) EV_UNNAMED=1 ;;
             'N|'*) if [ -n "$cap" ] && [ "$rest" -ge "$cap" ]; then EV_FULL=1; fi ;;
             'X|'*) rc=$rest ;;
         esac
@@ -22687,6 +25140,7 @@ EV_SINCE=0
 EV_WORDS=''
 EV_SSHD=''
 EV_WATCHES=0
+EV_OLD=''
 
 cl_events_when() {
     # cl_events_when 2026-12-28T14:05:33 -> CL_OUT: "14:05" when that is today, else "27 Dec 14:05"
@@ -22709,6 +25163,12 @@ cl_events_filter_text() {
         =account) CL_OUT='accounts' ;; =memory) CL_OUT='memory' ;; =computer) CL_OUT='starts and stops of the computer' ;;
         *) CL_OUT="the name \"$EV_FILTER\"" ;;
     esac
+}
+
+EV_NO_NAMES='The names of the services could not be read from the log, or not all of them. So a service that was started or stopped can be missing here.'
+cl_events_unnamed() {
+    # 0 when names of services are missing in what was read, and the list is not narrowed to something else
+    [ "$EV_UNNAMED" = 1 ] && [[ $EV_FILTER != =* || $EV_FILTER == '=service' ]]
 }
 
 cl_events_locks() {
@@ -22746,6 +25206,7 @@ cl_events_page() {
         cl_line INFO "Recorded $EV_WORDS$narrow: $EV_HEAD. Newest, $newest: ${EV_R_TEXT[0]}."
     elif [ "$EV_STATE" = 'part' ]; then cl_line '??' "Nothing was found $EV_WORDS$narrow, but only a part of the log could be read."
     elif [ "$EV_STATE" = 'cut' ] || [ "$EV_FULL" = 1 ]; then cl_line '??' "Nothing was found $EV_WORDS$narrow, but not all of that time could be read."
+    elif cl_events_unnamed; then cl_line '??' "Nothing was found $EV_WORDS$narrow, but the log could not be read completely."
     else
         if [ -n "$EV_END" ]; then
             # does the log still get new lines? On a VM that runs a timed job writes one at least every hour
@@ -22760,6 +25221,7 @@ cl_events_page() {
         part) cl_line '??' 'Not all of the log could be read, because the toolbox runs without administrator rights: lines of other people and of the system are missing. Start it with: sudo bash cyberlab-toolbox.sh' ;;
         cut) cl_line '??' 'The log is so long that reading it was stopped after 20 seconds: the newest events are missing here. T chooses a shorter time.' ;;
     esac
+    if cl_events_unnamed; then cl_line '??' "$EV_NO_NAMES Leave this page and open it again: then the log is read once more."; fi
     if [ "$EV_FULL" = 1 ]; then
         cl_events_when "$EV_FIRST"
         cl_line INFO "The log is very busy: only its newest $EV_CAP lines of this kind were read. They go back to $CL_OUT."
@@ -22767,7 +25229,8 @@ cl_events_page() {
         cl_events_when "$EV_BEGIN"
         cl_line INFO "The log of this VM begins only at $CL_OUT. What was before that is not known here."
     fi
-    if [ "$CL_FAMILY" = 'rhel' ] && [ ! -d "$EV_ROOT/var/log/journal" ]; then
+    # (without that folder the log is only in memory: so on Red Hat and what is made from it)
+    if [ ! -d "$EV_ROOT/var/log/journal" ]; then
         cl_events_files
         old=''; if [ -n "$EV_F_AUTH" ] && [ -n "$EV_F_SYS" ]; then old=" Older lines can stand in the files $EV_F_AUTH and $EV_F_SYS."; fi
         cl_line INFO "This VM keeps this log only until its next restart.$old"
@@ -22858,6 +25321,10 @@ $text"}
         return 0
     fi
     if [ "$EV_STATE" = 'part' ]; then narrow+=' Not all of the log could be read, because the toolbox runs without administrator rights.'; fi
+    if cl_events_unnamed; then
+        narrow+=" $EV_NO_NAMES"
+        if [ "${#EV_R_TEXT[@]}" -eq 0 ]; then cl_note WARN 'Not everything could be read' "Nothing was found in these $secs seconds.$narrow" 'W watches again.'; return 0; fi
+    fi
     if [ "${#EV_R_TEXT[@]}" -eq 0 ]; then
         cl_note INFO 'Nothing recorded' "Nothing of the kinds this page knows was written to the log in these $secs seconds.$narrow" 'H on the page says what this VM does not record.'
         return 0
@@ -22872,12 +25339,14 @@ $text"}
 
 cl_events_files() {
     # The text files of the log -> EV_F_AUTH, EV_F_SYS, EV_F_KERN ('' = not there; Red Hat has no file of its own for the kernel),
-    # EV_F_LIVE 1 = the program that fills them (rsyslog) runs
-    local auth='/var/log/auth.log' sys='/var/log/syslog'
-    [ "$CL_FAMILY" != 'rhel' ] || { auth='/var/log/secure'; sys='/var/log/messages'; }
+    # EV_F_LIVE 1 = the program that fills them (rsyslog) runs. The names that are usual on this system are looked for first
+    local path auth='/var/log/auth.log /var/log/secure' sys='/var/log/syslog /var/log/messages'
+    [ "$CL_FAMILY" = 'debian' ] || { auth='/var/log/secure /var/log/auth.log'; sys='/var/log/messages /var/log/syslog'; }
     EV_F_AUTH=''; EV_F_SYS=''; EV_F_KERN=''; EV_F_LIVE=0
-    [ -f "$EV_ROOT$auth" ] && EV_F_AUTH=$auth
-    [ -f "$EV_ROOT$sys" ] && EV_F_SYS=$sys
+    for path in $auth; do if [ -f "$EV_ROOT$path" ]; then EV_F_AUTH=$path; break; fi; done
+    for path in $sys; do if [ -f "$EV_ROOT$path" ]; then EV_F_SYS=$path; break; fi; done
+    # (openSUSE writes everything into that one file, the sign-ins too)
+    if [ "$CL_FAMILY" = 'suse' ] && [ -z "$EV_F_AUTH" ]; then EV_F_AUTH=$EV_F_SYS; fi
     [ -f "$EV_ROOT/var/log/kern.log" ] && EV_F_KERN='/var/log/kern.log'
     cl_unit_active rsyslog.service && EV_F_LIVE=1
     return 0
@@ -22899,9 +25368,17 @@ cl_events_where() {
 cl_events_audit() {
     # Opened files and started programs: only the audit service writes them down, and only with rules
     local rules='' pkg='auditd'
-    [ "$CL_FAMILY" != 'rhel' ] || pkg='audit'
+    cl_pkg_tool
+    [ "$CL_PKG" = 'apt' ] || pkg='audit'
     cl_head 'What this VM does not record'
     if ! cl_have auditctl && [ ! -e "$EV_ROOT/usr/sbin/auditctl" ]; then
+        if cl_unit_active auditd.service; then
+            # (version 10: the program that loads the rules is a package of its own there, and a small installation comes without it)
+            cl_pkg_hand audit-rules
+            cl_line WARN "The audit service (package $pkg) runs, but nothing gives it rules: the package audit-rules is not installed. So opened files and started programs are not recorded.${CL_OUT:+ To install that package, type: $CL_OUT}"
+            cl_line '' 'It also needs rules that say what to watch. They belong into the folder /etc/audit/rules.d.'
+            return 0
+        fi
         cl_line INFO "Which files were opened and which programs were started is not in the log of this VM: the audit service, which records that, is not installed. Its package is called $pkg. It also needs rules that say what to watch."
         cl_line '' 'This page does not install it. Exceptions: a command that was started with sudo is recorded (see above), but not what is typed after "sudo -i" or "sudo su". And a security product may keep a record of its own that this page does not know.'
         return 0
@@ -22927,22 +25404,29 @@ cl_events_audit() {
 
 cl_events_siem() {
     # H: for each kind the place, the program and the words. Never a line of the log itself
-    local ssh=$EV_SSHD here='login (console), lightdm or gdm-password (desktop)' su='su (change to another account)' names='/var/log/auth.log and /var/log/syslog' pass='passwd or chpasswd'
+    local ssh=$EV_SSHD here='login (console), lightdm or gdm-password (desktop)' su='su (change to another account)' names='The text files /var/log/auth.log and /var/log/syslog are not there.' pass='passwd or chpasswd'
+    local sudo no='NOT in sudoers, incorrect password attempt, command not allowed'
     cl_events_files
+    cl_events_sudo; sudo=$CL_OUT
+    [ "$sudo" != 'rs' ] || no='authentication failure'
     if [ -z "$ssh" ] || [ "$ssh" = 'sshd' ]; then
         ssh='sshd'
         if [ -e "$EV_ROOT/usr/lib/openssh/sshd-session" ] || [ -e "$EV_ROOT/usr/libexec/openssh/sshd-session" ]; then ssh='sshd-session'; fi
     fi
     if [ -e "$EV_ROOT/usr/libexec/cockpit-session" ] || [ -e "$EV_ROOT/usr/lib/cockpit/cockpit-session" ]; then here+=', cockpit-session (web console)'; fi
     if [ "$CL_FAMILY" = 'rhel' ]; then
-        names='/var/log/secure and /var/log/messages'
-        # there the lines that su writes itself go into the other file, and chpasswd writes none
+        names='The text files /var/log/secure and /var/log/messages are not there.'
+        # there the lines that su writes itself go into the other file, and chpasswd writes none (on Fedora it does)
         [ -z "$EV_F_SYS" ] || su+=", in the file $EV_F_SYS"
-        pass='passwd (chpasswd leaves no line)'
+        [ "$CL_FEDORA" = 1 ] || pass='passwd (chpasswd leaves no line)'
     fi
+    case $CL_FAMILY in
+        suse) names='The text file /var/log/messages is not there.' ;;
+        other) names='There is no text file of the log (like /var/log/auth.log or /var/log/messages).' ;;
+    esac
     cl_page_begin 'Where a SIEM finds these events'
     if [ -z "$EV_F_AUTH$EV_F_SYS" ]; then
-        cl_line WARN "On this VM these events are only in the journal, the log of the system itself. The text files $names are not there."
+        cl_line WARN "On this VM these events are only in the journal, the log of the system itself. $names"
         cl_line '' 'A SIEM agent that reads text files finds nothing here, and its console stays empty. Let the agent read the journal, or let this VM send its log: Services and logs > Send the logs to a SIEM.'
     elif [ "$EV_F_LIVE" = 0 ]; then
         cl_line WARN 'The text files of the log are there, but the program that fills them (rsyslog) is not running or could not be asked. An agent that reads the files may get no new lines. The journal has them. Services and logs > Services shows the service rsyslog.'
@@ -22952,10 +25436,21 @@ cl_events_siem() {
     cl_events_where 'Refused sign-ins' "$EV_F_AUTH" "$ssh (SSH)" 'Failed password for, Invalid user, not allowed because' "$here" 'authentication failure' "$su" 'FAILED SU'
     if [ "$CL_FAMILY" = 'rhel' ]; then cl_line '' 'Accounts of a Windows domain: count "Failed password for", or "received for user". Do not count a line "pam_unix ... authentication failure" for them: it can stand in front of a good sign-in too.'
     else cl_line '' 'Accounts of a Windows domain: every sign-in, a good one too, begins with a line "pam_unix ... authentication failure". Do not count that one. Count "Failed password for", or "received for user".'; fi
-    cl_events_where 'Administrator commands' "$EV_F_AUTH" 'sudo' 'COMMAND=   (refused: NOT in sudoers, incorrect password attempt, command not allowed)' 'pkexec (from a desktop)' 'Executing command'
+    cl_events_where 'Administrator commands' "$EV_F_AUTH" 'sudo' "COMMAND=   (refused: $no)" 'pkexec (from a desktop)' 'Executing command'
     cl_line '' 'These lines hold the whole command. A password that was typed behind a command stands in them, and goes to the SIEM as well.'
+    if [ "$sudo" = 'rs' ]; then
+        cl_line '' 'sudo on this VM is the newer one, sudo-rs. Its lines look like this: "anna : TTY=/dev/pts/0 ; PWD=/home/anna ; USER=root ; COMMAND=/usr/bin/id". Without a terminal the part with TTY= is missing.'
+        cl_line '' 'It writes less about what it refused. A wrong password is one line with "authentication failure", also after three tries, and the command is not in it. When an account is not an administrator, or the rules of sudo do not allow the command, there is no line at all.'
+        cl_line '' 'For accounts of a Windows domain "authentication failure" stands in front of the right password, too. Count "received for user".'
+    fi
     cl_events_where 'Services' "$EV_F_SYS" 'systemd' 'Started, Stopped, Failed with result, Scheduled restart job'
+    if cl_events_old; then
+        cl_line '' 'In the lines with Started and Stopped this version writes the description of a service, not its name: "Started OpenSSH server daemon.". To see the description of a service, type: systemctl show -p Description NAME'
+    fi
     cl_events_where 'Accounts' "$EV_F_AUTH" 'useradd' 'new user: name=' 'userdel' 'delete user' 'usermod' 'to group, from group, lock user, unlock user' 'gpasswd' 'to group, from group' "$pass" 'password changed for, password for'
+    if [ "$CL_FAMILY" = 'rhel' ] && [[ $CL_VER =~ ^9([.]|$) ]]; then
+        cl_line '' 'Version 9 writes no line when a password is locked, unlocked or taken away with passwd (passwd -l, -u, -d), and the audit service has none either. With usermod (-L, -U) there is one, and this toolbox uses usermod.'
+    fi
     cl_events_where 'The memory ran out' "${EV_F_KERN:-$EV_F_SYS}" 'kernel' 'Killed process'
     cl_events_where 'Starts and stops of the computer' "$EV_F_SYS" 'kernel (start)' 'Linux version' 'systemd-logind (stop)' 'System is rebooting, System is powering down'
     cl_line '' 'A log that ends without a shutdown leaves no line of its own: only the words of a stop are missing in front of the next start.'
@@ -23496,7 +25991,8 @@ cl_siem_page() {
         other) cl_line INFO "On this computer another program ($SM_SVC_NAME) does the logging. This page only knows rsyslog, so it cannot set the sending up or check it here. T still sends a test line to a SIEM." ;;
         unset)
             cl_line INFO 'This computer does not send its log to a SIEM or log collector (a computer that keeps and watches the logs of many others). F sets it up.'
-            if [ "$SM_SVC" = 'none' ]; then cl_line INFO 'The program that does it (rsyslog) is not installed here. F offers to install it first, which needs a package server (the internet). T works without it.'
+            if [ "$SM_SVC" = 'none' ] && ! cl_pkg_can rsyslog; then cl_line INFO "The program that does it (rsyslog) is not installed here, and F needs it. ${CL_OUT%.}. T works without it."
+            elif [ "$SM_SVC" = 'none' ]; then cl_line INFO 'The program that does it (rsyslog) is not installed here. F offers to install it first, which needs a package server (the internet). T works without it.'
             else cl_line INFO "Looked at: $SM_CONF and the files in $SM_CONF_DIR, the settings of the program that writes the log files (rsyslog). Not looked at: programs that a SIEM installs itself (agents)."; fi
             ;;
         *) cl_line '??' 'The toolbox could not find out whether this computer sends its log to a SIEM: the settings or the services of this system could not be read. T sends a test line all the same.' ;;
@@ -23829,12 +26325,14 @@ cl_siem_drop_waiting() {
 
 cl_siem_setup() {
     local plan='' try='' tls='' dir='' text='' was='none' where='' svc='' keep='' both='' none=0 state='' fence='' port=''
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT" 'T works here.'; return 0; }
     case $SM_SVC in
         unread) cl_note INFO 'Not possible here' 'The toolbox could not read the services of this system, so it does not change how the log is sent. Nothing was changed.'; return 0 ;;
         other) cl_note INFO 'Not possible here' "On this computer $SM_SVC_NAME does the logging. This page only knows rsyslog, and two such programs would get in each other's way. Nothing was changed." 'T sends a test line all the same.'; return 0 ;;
         masked) cl_note INFO 'rsyslog is forbidden to start' 'Somebody has forbidden the logging program (rsyslog) to start (it is masked). Nothing was changed.' 'This allows it again, and after that F works here: sudo systemctl unmask rsyslog'; return 0 ;;
-        none) none=1 ;;
+        none)
+            none=1
+            if ! cl_pkg_can rsyslog; then cl_note WARN 'rsyslog is missing' 'The program that sends the log (rsyslog) is not installed here.' "$CL_OUT" 'Nothing was changed. After that, F works here. T works without it: it sends one test line to the SIEM.'; return 0; fi
+            ;;
     esac
     cl_siem_ask || return 0
     if cl_siem_loops "$SM_NEW_IP" "$SM_NEW_PORT" "$SM_NEW_PROTO"; then
@@ -23874,7 +26372,7 @@ cl_siem_setup() {
     if [ "$none" = 1 ]; then
         cl_busy 'Looking what has to be installed...'
         if cl_pkg_plan rsyslog; then plan=$CL_OUT
-        elif [ "$CL_FAMILY" = 'rhel' ]; then cl_note WARN 'rsyslog cannot be installed now' "$CL_OUT" 'Nothing was changed. T works without it: it sends one test line to the SIEM.'; return 0
+        elif [ -n "$CL_OUT" ]; then cl_note WARN 'rsyslog cannot be installed now' "$CL_OUT" 'Nothing was changed. T works without it: it sends one test line to the SIEM.'; return 0
         else plan='its size could not be read: the list of programs on this computer is missing or old'; fi
         svc="First rsyslog is installed, the program that sends the log ($plan). From then on it also writes the log as text files below /var/log. U ends the sending, but leaves the program there."
     elif [ "$SM_SVC" != 'run' ] || [ "$SM_BOOT" != 1 ]; then svc='rsyslog, the program that sends the log, is switched on: now and at every start of the computer. U and "Put it back" leave it on.'; fi
@@ -23973,7 +26471,6 @@ cl_siem_undo_now() {
 cl_siem_end() {
     local where='' text='' size='' both='' dir='' how='and rsyslog is started again without it' ports='' fence=''
     [ "$SM_SET" = 1 ] || return 0
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_siem_gave; ports=$CL_OUT
     [ -z "$ports" ] || fence="The entry in SELinux that this page made for TCP port ${ports// / and } is taken away too."
     [ -z "$ports" ] || cl_have semanage || fence+=" $SM_NOTOOL"
@@ -24098,11 +26595,13 @@ LK_SOON=3600                                        # an installation that start
 LK_NEAR=14400                                       # one that starts later than this is named, but is not a thing to look at
 LK_JOBS=7200                                        # timed jobs that start within this time are named
 # the timed jobs of a fresh Ubuntu Server 24.04 and a fresh Kali 2026.3 (docs/facts-1.2/fresh-systems.txt), and in the last line those of a
-# fresh Red Hat Enterprise Linux 10.3 (docs/facts-rhel/restart-and-automatic-updates.txt): all of them are small.
-# The ones of the updates (apt-daily, dnf-automatic) are looked at on their own
-LK_HARMLESS='apport-autoreport apt-daily apt-daily-upgrade dpkg-db-backup e2scrub_all fstrim fwupd-refresh logrotate man-db motd-news phpsessionclean
+# fresh Red Hat Enterprise Linux 10.3 (docs/facts-rhel/restart-and-automatic-updates.txt) and of version 9: all of them are small.
+# The ones of the updates (apt-daily, dnf-automatic) are looked at on their own. LK_HARMLESS_26: what runs on a fresh Ubuntu 26.04 as well
+# (docs/facts-ubuntu-26.04; mdcheck_start and mdcheck_continue run only where somebody has made a disk array: they are named)
+LK_HARMLESS='anacron apport-autoreport apt-daily apt-daily-upgrade dpkg-db-backup e2scrub_all fstrim fwupd-refresh logrotate man-db motd-news phpsessionclean
     plocate-updatedb snapd.snap-repair sysstat-collect sysstat-summary systemd-tmpfiles-clean ua-timer update-notifier-download update-notifier-motd
-    dnf-makecache raid-check dnf-automatic dnf-automatic-install dnf-automatic-download dnf-automatic-notifyonly'
+    dnf-makecache raid-check mlocate-updatedb dnf-automatic dnf-automatic-install dnf-automatic-download dnf-automatic-notifyonly'
+LK_HARMLESS_26='sysstat-rotate xfs_scrub_all'
 declare -A LK_FD=()
 LK_GOT=''; LK_UNTIL=0; LK_NOW=0
 LK_TAG=(); LK_TEXT=(); LK_N=0; LK_BLIND=0; LK_WORST=''; LK_TOP=99; LK_FIRST=''
@@ -24240,9 +26739,8 @@ cl_lastcheck_holder() {
     # the locks with the process. (The file is always there, and a helper of the updater always runs: neither says anything.)
     # -> LK_HOLDER: the name of the program, '' when none holds it or it could not be read
     local file dev inode kind pid what line keys=' '
-    local -a files=("$LK_ROOT/var/lib/dpkg/lock-frontend" "$LK_ROOT/var/lib/dpkg/lock")
-    # (Red Hat: the lock of rpm. dnf holds it while it installs, not while it waits for an answer)
-    [ "$CL_FAMILY" != 'rhel' ] || files=("$LK_ROOT/var/lib/rpm/.rpm.lock")
+    # (the last two: the lock of rpm, on Red Hat and on openSUSE. dnf holds it while it installs, not while it waits for an answer)
+    local -a files=("$LK_ROOT/var/lib/dpkg/lock-frontend" "$LK_ROOT/var/lib/dpkg/lock" "$LK_ROOT/var/lib/rpm/.rpm.lock" "$LK_ROOT/usr/lib/sysimage/rpm/.rpm.lock")
     LK_HOLDER=''
     [ -r "$LK_ROOT/proc/locks" ] || return 0
     for file in "${files[@]}"; do
@@ -24449,19 +26947,28 @@ cl_lastcheck_find_boxes() {
 }
 
 cl_lastcheck_find_snap() {
-    # When do the snap programs look for updates next? Prints nothing when there are none, else "unread" or SECONDS|held.
-    # Only asked when a snap program is there: the question starts the service behind it
-    local file line='' held=0
+    # When do the snap programs look for updates next? Prints nothing when there are none, else "unread", "unset" (no time is set right now: so it is
+    # for a while after each look), SECONDS|0 (the next look) or SECONDS|1 (held back until then; 0: no end is known). Only asked when a snap program is there: the question starts the service behind it
+    local file line='' time='([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(Z|[+-][0-9:]{5}))' next='' hold='' held=0 end=0
     cl_have snap || return 0
     for file in "$LK_ROOT"/var/lib/snapd/snaps/*.snap; do [ -e "$file" ] && line=$file; done
     [ -n "$line" ] || return 0
     cl_read -t 4 snap refresh --time --abs-time
     while IFS= read -r line; do
-        [[ $line =~ ^next:\ ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}(Z|[+-][0-9:]{5}))(\ \(but\ held\))?$ ]] || continue
-        [ -z "${BASH_REMATCH[3]}" ] || held=1
-        if cl_read -t 2 date -d "${BASH_REMATCH[1]}" +%s && [[ $CL_OUT =~ ^[0-9]+$ ]]; then printf '%s|%s\n' "$CL_OUT" "$held"; return 0; fi
+        if [[ $line =~ ^next:\ $time(\ \(but\ held\))?$ ]]; then next=${BASH_REMATCH[1]}; [ -z "${BASH_REMATCH[3]}" ] || held=1
+        elif [[ $line =~ ^hold:\ (forever|$time)$ ]]; then hold=${BASH_REMATCH[1]}
+        elif [[ $line == h[eo]ld:* ]]; then hold='?'
+        elif [ "$line" = 'next: n/a' ]; then next='none'; fi
     done <<<"$CL_OUT"
-    printf 'unread\n'
+    if [[ $hold == [0-9]* ]] && cl_read -t 2 date -d "$hold" +%s && [[ $CL_OUT =~ ^[0-9]+$ ]]; then end=$CL_OUT; fi
+    # (no next time, and a hold that is not over: so it is in the first hours of a fresh Ubuntu Desktop 26.04)
+    if [ "$next" = 'none' ] && { [ "$hold" = 'forever' ] || [ "$end" -gt "$LK_NOW" ]; }; then held=1; fi
+    # (snap compares its two times with each other, not with the clock: a hold that is over holds nothing back)
+    if [ "$end" -gt 0 ] && [ "$end" -le "$LK_NOW" ]; then held=0; fi
+    if [ "$held" = 1 ]; then printf '%s|1\n' "$end"
+    elif [[ $next == [0-9]* ]] && cl_read -t 2 date -d "$next" +%s && [[ $CL_OUT =~ ^[0-9]+$ ]]; then printf '%s|0\n' "$CL_OUT"
+    elif [ "$next" = 'none' ] && { [ -z "$hold" ] || [ "$end" -gt 0 ]; }; then printf 'unset\n'
+    else printf 'unread\n'; fi
 }
 
 cl_lastcheck_find_gateway() {
@@ -24602,7 +27109,7 @@ cl_lastcheck_say_updates() {
 
 cl_lastcheck_say_next() {
     # A planned restart, snap programs, timed jobs
-    local i at unit name text='' more=0 line id='' got='' held
+    local i at unit name text='' more=0 line id='' got='' held small=" ${LK_HARMLESS//[[:space:]]/ } "
     local -a units=() times=() lines=()
     local -A about=()
     if [ -n "$LK_DOWN_AT" ] && [ "$LK_DOWN_AT" -gt $((LK_NOW - 60)) ]; then
@@ -24612,18 +27119,22 @@ cl_lastcheck_say_next() {
         else cl_lastcheck_say INFO "$text To stop it, type: sudo shutdown -c"; fi
     fi
     if ! cl_lastcheck_end snap || [ "$LK_GOT" = 'unread' ]; then cl_lastcheck_say '??' 'Snap programs (a second kind of programs, which renew themselves): the time of their next update could not be read.'
+    elif [ "$LK_GOT" = 'unset' ]; then cl_lastcheck_say INFO 'Snap programs (a second kind of programs, which renew themselves) look for updates by themselves. The time of their next look is not set yet. One that gets an update may restart then.'
     elif [ -n "$LK_GOT" ]; then
         IFS='|' read -r at held <<<"$LK_GOT"
         if [ "$at" -gt "$LK_NOW" ]; then cl_lastcheck_about "$at"; else CL_OUT='at any moment now'; fi
-        if [ "$held" = 1 ]; then cl_lastcheck_say OK 'Snap programs (a second kind of programs, which renew themselves): their updates are held back at the moment.'
+        if [ "$held" = 1 ]; then
+            [ "$at" -gt "$LK_NOW" ] || CL_OUT=''
+            cl_lastcheck_say OK "Snap programs (a second kind of programs, which renew themselves): their updates are held back at the moment.${CL_OUT:+ That ends $CL_OUT.}"
         else cl_lastcheck_say INFO "Snap programs (a second kind of programs, which renew themselves) look for updates $CL_OUT. One that gets an update may restart then."; fi
     fi
+    ! cl_ubuntu_26 || small+="$LK_HARMLESS_26 "
     if [ "$LK_T_READ" != 1 ]; then cl_lastcheck_say '??' 'Timed jobs: the list of the system could not be read.'
     else
         for i in ${LK_T_UNIT[@]+"${!LK_T_UNIT[@]}"}; do
             unit=${LK_T_UNIT[i]}; at=${LK_T_AT[i]}
             [ -n "$at" ] && [ "$at" -le $((LK_NOW + LK_JOBS)) ] && [[ $unit =~ ^[A-Za-z0-9_][A-Za-z0-9:_.@\\-]{0,240}\.timer$ ]] || continue
-            [[ " ${LK_HARMLESS//[[:space:]]/ } " != *" ${unit%.timer} "* ]] || continue
+            [[ $small != *" ${unit%.timer} "* ]] || continue
             if [ "${#units[@]}" -ge 5 ]; then more=$((more + 1)); continue; fi
             units+=("$unit"); times+=("$at")
         done
@@ -24681,7 +27192,7 @@ cl_lastcheck_say_services() {
             failed) text="\"$name\" ended with an error$CL_OUT." ;;
             *) text="\"$name\" is switched on but does not run${since:+, since $since}." ;;
         esac
-        if [ "$unit" = 'systemd-networkd-wait-online.service' ]; then cl_lastcheck_say WARN "$text $why See Services and logs > Services." 40 "The service $text"
+        if cl_services_waits "$unit"; then cl_lastcheck_say WARN "$text $why See Services and logs > Services." 40 "The service $text"
         else cl_lastcheck_say WARN "$text $why See Services and logs > Services." 10 "The service $text"; fi
     done <<<"$LK_GOT"
     if [ "$more" -gt 0 ]; then cl_lastcheck_say WARN "$more more are not shown here. Services and logs > Services lists them." 13; LK_N=$((LK_N + more - 1)); fi
@@ -24770,14 +27281,16 @@ cl_lastcheck_say_computer() {
     fi
 
     cl_overview_clock '%H:%M'; text=$CL_OUT
-    case $O_SYNC in
-        yes)
+    case $O_SYNC:$O_CLOCK in
+        *:warm) cl_lastcheck_say OK "Clock: $text, right to about a second. The time service is comparing its time servers: that is normal for some minutes after a start or a pause." ;;
+        *:heard) cl_lastcheck_say WARN "Clock: it shows $text and may be wrong: a time server answers, but the time service does not go by it (yet). See Time and time zone." 32 'The clock may be wrong: the time service does not go by its time server (yet).' ;;
+        yes*)
             if [ "$O_CLOCK" = 'unanswered' ]; then cl_lastcheck_say WARN "Clock: it shows $text, but no time server has answered so far, so nothing that the toolbox can see keeps it right. See Time and time zone." 32 'Nothing that the toolbox can see keeps the clock right.'
             elif [ "$O_NTP" = 'no' ]; then cl_lastcheck_say INFO "Clock: it shows $text and counts as right, but the time service is switched off. See Time and time zone."
             elif [ "$O_CLOCK" = 'host' ]; then cl_lastcheck_say OK "Clock: $text, kept in step with the computer that runs this VM."
             else cl_lastcheck_say OK "Clock: $text, set from a time server."; fi
             ;;
-        no)
+        no*)
             if [ "$O_NTP" = 'no' ]; then cl_lastcheck_say WARN "Clock: it shows $text and may be wrong, because setting it from a time server is switched off. See Time and time zone." 32 'The clock may be wrong: setting it from a time server is switched off.'
             elif [ "$O_TOUCH" = 1 ]; then cl_lastcheck_say OK "Clock: $text. Something else set it a moment ago; a time server answers and puts it right again."
             else cl_lastcheck_say WARN "Clock: it shows $text and may be wrong, because no time server has been reached yet. See Time and time zone." 32 'The clock may be wrong: no time server has been reached yet.'; fi
@@ -24919,7 +27432,8 @@ cl_lastcheck_page() {
     cl_blank
     cl_line '' 'Open this page about half an hour before you start, so that there is still time for N. The page itself changes nothing.'
     cl_line '' 'On CloudShare: is a port entered under "Allowed TCP Ports" (Edit Networks)? Then ONLY the ports in that list get in, and nothing on this computer shows it. Every port of the demo must be in the list, for example 22 for SSH.'
-    if cl_need_family debian rhel; then cl_line '' 'N opens Updates and software. U there installs all updates that wait, not only the security ones. That cannot be put back, and the computer may wait for a restart afterwards.'
+    cl_pkg_tool
+    if [ -n "$CL_PKG" ] || cl_pkg_own update; then cl_line '' 'N opens Updates and software. U there installs all updates that wait, not only the security ones. That cannot be put back, and the computer may wait for a restart afterwards.'
     else cl_line '' 'N opens Updates and software.'; fi
     return 0
 }
@@ -25957,7 +28471,13 @@ cl_disk_failed() {
                 # small files (stretching a file system needs none, and its program uses these words for other
                 # things)
                 next='Nothing was deleted. The disk looks full to the last byte, and this step needs a little room for its own notes. Free a few megabytes first, for example with: sudo apt-get clean (it only removes downloaded package files, which the system can fetch again). Then press G again: it carries on from here.'
-                [ "$CL_FAMILY" != 'rhel' ] || next=${next/apt-get clean/dnf clean packages}
+                cl_pkg_tool
+                case $CL_PKG$CL_PKG_OWN in
+                    apt) ;;
+                    dnf | yum) next=${next/apt-get clean/$CL_PKG$CL_PKG_OWN clean packages} ;;
+                    zypper) next=${next/apt-get clean/zypper clean} ;;
+                    *) next=${next%%, for example*}. ;;
+                esac
                 ;;
         esac
     fi
@@ -26061,7 +28581,6 @@ cl_disk_grow() {
     # steps in order and reports before -> after. -> 0 grown (or a trial run), 1 nothing was changed or a step failed
     local mnt=$1 show f step n=0 gain text kind need old_size old_avail others='' prog pkg
     local -a plan=() lines=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 1; }
     cl_disk_short "$mnt" 40
     show=$CL_OUT
     cl_busy "Looking at what $show is on..."
@@ -26090,10 +28609,17 @@ cl_disk_grow() {
     gain=${D_FS_GAIN[f]}
 
     # the partition step needs the helper program growpart
-    if [ "${D_FS_EST[f]}" = 1 ]; then
+    if [ "${D_FS_EST[f]}" = 1 ] && ! cl_pkg_can cloud-guest-utils; then
+        if [ -z "${D_FS_ALT[f]}" ]; then
+            cl_note INFO 'A helper program is missing' "To make the partition ${D_FS_PART[f]} larger the toolbox needs the small helper program growpart, and it is not on this computer." "$CL_OUT" 'After that G grows it. Nothing was changed.'
+            return 1
+        fi
+        read -ra plan <<<"${D_FS_ALT[f]}"
+        gain=${D_FS_ALTGAIN[f]}
+    elif [ "${D_FS_EST[f]}" = 1 ]; then
         text=''
         # dnf asks the package servers now: up to 90 seconds when they do not answer
-        [ "$CL_FAMILY" != 'rhel' ] || cl_busy 'Looking at what has to be installed...'
+        cl_pkg_tool; [ "$CL_PKG" = 'apt' ] || cl_busy 'Looking at what has to be installed...'
         if cl_pkg_plan cloud-guest-utils; then text="The package tool says: $CL_OUT."; else text=$CL_OUT; fi
         cl_pkg_names cloud-guest-utils
         need='Without it the toolbox cannot make the partition larger, so nothing is changed.'
@@ -26173,7 +28699,6 @@ cl_disk_grow_key() {
     # G on the page: which file system (when more than one has unused space under it), then cl_disk_grow.
     local f unsure=0
     local -a list=() names=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     for f in "${!D_FS_MNT[@]}"; do
         case ${D_FS_STATE[f]} in
             grow | blocked)
@@ -26212,7 +28737,6 @@ cl_disk_rescan() {
     # Asks every disk that can be asked, then says which one has a new size.
     local name path failed=''
     local -a names=() pairs=() all=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ "${#D_DISKS[@]}" -gt 0 ]; then
         all=("${D_DISKS[@]}")
     else
@@ -26364,9 +28888,14 @@ cl_job_disk() {
 
 Z_DROPIN='/etc/systemd/timesyncd.conf.d/90-cyberlab.conf'
 Z_CHRONY='/etc/chrony.conf'
+Z_CHRONY_DEBIAN='/etc/chrony/chrony.conf'
+Z_CHRONY_VENDOR='/usr/etc/chrony.conf'
+Z_CHRONY_FROM=''
+Z_LISTS='/usr/lib/systemd/ntp-units.d'
+Z_VENDOR='/usr'
 Z_WAIT=15
 Z_TRUST=30
-Z_UNITS=(systemd-timesyncd.service chrony.service chronyd.service ntpsec.service ntp.service ntpd.service openntpd.service)
+Z_UNITS=(systemd-timesyncd.service chrony.service chronyd.service ntpsec.service ntp.service ntpd.service openntpd.service ntpd-rs.service)
 Z_ZONE=''
 Z_LOCAL=''
 Z_SHIFT=''
@@ -26389,9 +28918,12 @@ Z_NAME=''
 Z_DIFF=''
 Z_ANSWERED=0
 Z_HEARD=0
+Z_WARM=0
+Z_NEAR=''
 Z_SILENT=''
 Z_OWN_FILE=0
 Z_OWN=''
+Z_OLD=''
 Z_VERDICT='??'
 Z_WHY=''
 Z_CAN_ON=0
@@ -26502,18 +29034,59 @@ cl_time_one_of() {
 
 # ---- reading (changes nothing) --------------------------------------------------------
 
+cl_time_first() {
+    # -> CL_OUT: the time service that systemd itself would switch on here - the first one of its lists whose service file is on this computer, also when
+    # it is forbidden to start (Fedora has chrony and systemd-timesyncd, and chrony comes first). 1: there is none
+    local file line dir
+    for file in "$Z_LISTS"/*.list; do
+        [ -r "$file" ] || continue
+        while read -r line; do
+            [[ $line =~ ^[A-Za-z0-9_@.-]+\.service$ ]] || continue
+            for dir in /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
+                if [ -f "$dir/$line" ]; then CL_OUT=$line; return 0; fi
+            done
+        done <"$file"
+    done
+    CL_OUT=''
+    return 1
+}
+
+cl_time_chrony_file() {
+    # Which settings file does chronyd read here? -> Z_CHRONY (Ubuntu, Debian and Kali have it in a folder of its own), and Z_CHRONY_FROM, the one that
+    # is in force now: openSUSE brings its settings in /usr/etc, and reads /etc/chrony.conf instead as soon as somebody makes it
+    if [ "$CL_FAMILY" = 'debian' ] || { [ ! -e "$Z_CHRONY" ] && [ -e "$Z_CHRONY_DEBIAN" ]; }; then Z_CHRONY=$Z_CHRONY_DEBIAN; fi
+    Z_CHRONY_FROM=$Z_CHRONY
+    if [ ! -e "$Z_CHRONY" ] && [ -f "$Z_CHRONY_VENDOR" ]; then Z_CHRONY_FROM=$Z_CHRONY_VENDOR; fi
+}
+
+cl_time_package() {
+    # -> CL_OUT: a sentence that says which package brings a time service here, with the command for it
+    local name='chrony'
+    if [ "$CL_FAMILY" = 'debian' ] && { [ "$CL_ID" != 'ubuntu' ] || [ "${CL_VER%%.*}" -lt 26 ] 2>/dev/null; }; then name='systemd-timesyncd'; fi
+    cl_pkg_tool
+    cl_pkg_hand "$name"
+    CL_OUT="On $CL_SYSTEM_NAME the package $name brings one${CL_OUT:+: $CL_OUT}"
+}
+
 cl_time_read_service() {
     # Which service keeps the clock right, and is it switched on?
     # Z_SVC: timesyncd | chrony | other (a time service the toolbox only knows by name) | none
-    # Z_KNOWN 1: the toolbox can ask it for its time servers and set others (chrony: only the way Red Hat sets it up)
+    # Z_KNOWN 1: the toolbox can ask it for its time servers and set others
     local unit pick=''
     Z_SVC='none'; Z_SVC_TEXT=''; Z_UNIT=''; Z_KNOWN=0; Z_ACTIVE=0; Z_ENABLED=0; Z_MASKED=0
     cl_have systemctl || return 0
-    # the one that runs now; when none runs, the first one this computer has that may start; then the first one
-    # that is forbidden to start (a mask can stay behind when its service was taken off the computer long ago)
+    # the one that runs now; when none runs, the one that is set to start with the computer (also when a mask forbids it), then the one that systemd would switch on; then the
+    # first one this computer has that may start, and the first one that is forbidden to start (a mask can stay behind when its service was taken
+    # off the computer long ago)
     for unit in "${Z_UNITS[@]}"; do
         if cl_unit_active "$unit"; then pick=$unit; break; fi
     done
+    if [ -z "$pick" ]; then
+        for unit in "${Z_UNITS[@]}"; do
+            if cl_unit_enabled "$unit" || cl_unit_linked "$unit"; then pick=$unit; break; fi
+        done
+    fi
+    if [ -z "$pick" ] && cl_time_first; then pick=$CL_OUT; fi
     if [ -z "$pick" ]; then
         for unit in "${Z_UNITS[@]}"; do
             if cl_unit_exists "$unit" && ! cl_unit_masked "$unit"; then pick=$unit; break; fi
@@ -26533,11 +29106,26 @@ cl_time_read_service() {
     Z_UNIT=$pick
     Z_SVC_TEXT=${pick%.service}
     [ "$Z_SVC" = 'chrony' ] && Z_SVC_TEXT='chrony'
-    if [ "$Z_SVC" = 'timesyncd' ] || { [ "$Z_SVC" = 'chrony' ] && [ "$CL_FAMILY" = 'rhel' ]; }; then Z_KNOWN=1; fi
+    case $Z_SVC in
+        timesyncd) Z_KNOWN=1 ;;
+        chrony) Z_KNOWN=1; cl_time_chrony_file ;;
+    esac
     cl_unit_active "$pick" && Z_ACTIVE=1
     cl_unit_enabled "$pick" && Z_ENABLED=1
     cl_unit_masked "$pick" && Z_MASKED=1
     return 0
+}
+
+cl_time_warming() {
+    # cl_time_warming ADDRESSES - 0 when chronyd goes by none of these servers only because it has not asked them often enough yet: it collects some answers of each
+    # server first, for a few minutes, after a start and after every pause of a VM. (chrony 4: "selectdata" says M for that, and w for a server that waits for the others)
+    local state addr one=0
+    cl_read -t 5 chronyc -c selectdata || return 1
+    while IFS=',' read -r state addr _; do
+        [[ " $1 " == *" $addr "* ]] || continue
+        case $state in M) one=1 ;; w) ;; *) return 1 ;; esac
+    done <<<"$CL_OUT"
+    [ "$one" = 1 ]
 }
 
 cl_time_read_chrony() {
@@ -26545,7 +29133,8 @@ cl_time_read_chrony() {
     # (4294967295: never),difference now,difference at that answer,error. The state * is the server it goes by (then Z_ANSWERED is 1).
     # reach is 0 when none of the last eight questions got an answer it can use; a server that calls its own clock wrong does not count.
     # Z_HEARD 1 = a server answers, but chronyd goes by none. Z_SILENT = for how long none has answered, when one did before.
-    local state addr reach last diff
+    # Z_WARM = with Z_HEARD 1: it is still comparing them. 1: the clock differs by less than a second (Z_NEAR), 2: by more, or that is not known yet
+    local state addr reach last diff heard='' near=''
     cl_read -t 5 chronyc -c sources || return 0
     Z_STATUS=1
     while IFS=',' read -r _ state addr _ _ reach last _ diff _; do
@@ -26554,13 +29143,17 @@ cl_time_read_chrony() {
             Z_ADDR=$addr; Z_LAST=$last; Z_ANSWERED=1; Z_HEARD=0
             cl_time_diff "$diff"; Z_DIFF=$CL_OUT
             # without this word in its settings chronyd never tells the system that the clock is right: its own answer counts then
-            grep -Eqis '^[[:space:]]*rtcsync' "$Z_CHRONY" || Z_SYNC='yes'
+            grep -Eqis '^[[:space:]]*rtcsync' "${Z_CHRONY_FROM:-$Z_CHRONY}" || Z_SYNC='yes'
             break
         fi
-        [ "$reach" = 0 ] || Z_HEARD=1
-        if [ -z "$Z_LAST" ] || [ "$last" -lt "$Z_LAST" ]; then Z_ADDR=$addr; Z_LAST=$last; fi
+        [ "$reach" = 0 ] || { Z_HEARD=1; heard+=" $addr"; }
+        if [ -z "$Z_LAST" ] || [ "$last" -lt "$Z_LAST" ]; then Z_ADDR=$addr; Z_LAST=$last; near=$diff; fi
     done <<<"$CL_OUT"
-    [ "$Z_LAST" != 4294967295 ] || Z_LAST=''
+    [ "$Z_LAST" != 4294967295 ] || { Z_LAST=''; near=''; }
+    if [ "$Z_HEARD" = 1 ] && cl_time_warming "$heard"; then
+        Z_WARM=2
+        if [[ $near =~ ^[+-]?0\.[0-9]+$ ]]; then Z_WARM=1; cl_time_diff "$near"; Z_NEAR=$CL_OUT; fi
+    fi
     if [ "$Z_ANSWERED$Z_HEARD" = 00 ] && [ -n "$Z_LAST" ]; then cl_updates_ago "$Z_LAST"; Z_SILENT="for ${CL_OUT% ago}"; fi
     # the name it has in the settings (a clock of the hardware, like PHC0, has no address, and chronyc would ask DNS for it)
     if [[ $Z_ADDR == *[.:]* ]] && cl_read -t 5 chronyc sourcename "$Z_ADDR" && cl_is_hostname "$CL_OUT"; then Z_NAME=$CL_OUT; fi
@@ -26579,7 +29172,7 @@ cl_time_read_sync() {
     # Needs Z_SVC and Z_ACTIVE (cl_time_read_service). Z_STATUS 1 = the service answered the question,
     # Z_ANSWERED 1 = a time server has answered the service since the service was started.
     local out='' line='' value='' packets=''
-    Z_SYNC=''; Z_STATUS=0; Z_ADDR=''; Z_NAME=''; Z_DIFF=''; Z_ANSWERED=0; Z_HEARD=0; Z_SILENT=''; Z_LAST=''
+    Z_SYNC=''; Z_STATUS=0; Z_ADDR=''; Z_NAME=''; Z_DIFF=''; Z_ANSWERED=0; Z_HEARD=0; Z_WARM=0; Z_NEAR=''; Z_SILENT=''; Z_LAST=''
     if cl_read -t 5 timedatectl show -p NTPSynchronized --value; then
         case $CL_OUT in yes | no) Z_SYNC=$CL_OUT ;; esac
     fi
@@ -26693,9 +29286,9 @@ cl_time_read_clock() {
 cl_time_chrony_rest() {
     # The settings file of chrony -> CL_OUT: its text without the lines the toolbox added; Z_OWN: the time servers in those.
     # 1 when the file cannot be read
-    local line='' all='' out='' ours=0
+    local line='' all='' out='' ours=0 file=${Z_CHRONY_FROM:-$Z_CHRONY}
     Z_OWN_FILE=0; Z_OWN=''; CL_OUT=''
-    [ -f "$Z_CHRONY" ] && [ -r "$Z_CHRONY" ] || return 1
+    [ -f "$file" ] && [ -r "$file" ] || return 1
     while IFS= read -r line || [ -n "$line" ]; do
         case $line in
             '# CyberLAB toolbox'*) ours=1; continue ;;
@@ -26704,22 +29297,48 @@ cl_time_chrony_rest() {
             *) ours=0 ;;
         esac
         out+=$line$'\n'
-    done <"$Z_CHRONY"
+    done <"$file"
     cl_time_words "$all"
     Z_OWN=$CL_OUT
     [ -z "$Z_OWN" ] || Z_OWN_FILE=1
     CL_OUT=$out
 }
 
+cl_time_confdir() {
+    # cl_time_confdir LINE - LINE takes folders with more settings in (openSUSE: "confdir /etc/chrony.d /usr/etc/chrony.d", and the time servers of the system are
+    # in the second one). 0 when a folder of the system (in /usr) holds nothing but time servers -> CL_OUT: LINE with a # in front, then one with the other folders
+    local dir file word only rest='' out=0
+    local -a dirs=()
+    read -ra dirs <<<"$1"
+    for dir in ${dirs[@]+"${dirs[@]:1}"}; do
+        only=0
+        if [[ $dir == "$Z_VENDOR"/* ]]; then
+            for file in "$dir"/*.conf; do
+                [ -f "$file" ] || continue
+                while read -r word _ || [ -n "$word" ]; do
+                    case ${word,,} in '' | [\#%\;!]*) ;; pool | server | peer | refclock) [ "$only" = 2 ] || only=1 ;; *) only=2 ;; esac
+                done <"$file"
+            done
+        fi
+        if [ "$only" = 1 ]; then out=1; else rest+=" $dir"; fi
+    done
+    [ "$out" = 1 ] || return 1
+    CL_OUT="#$1${rest:+$'\n'confdir$rest}"
+}
+
 cl_time_chrony_text() {
     # cl_time_chrony_text SERVERS -> CL_OUT: the settings of chrony with these time servers and no others. The lines that name one, a clock
-    # of the hardware, or a folder with some (the ones the network hands out), get a # in front; the servers come at the end. 1 when the file cannot be read
+    # of the hardware, or a folder with some (the ones the network hands out, the ones of Ubuntu 26.04), get a # in front; the servers come at the
+    # end. 1 when the file cannot be read
     local line='' word='' out=''
     local -a words=()
     cl_time_chrony_rest || return 1
     while IFS= read -r line; do
         read -r word _ <<<"$line"
-        case ${word,,} in pool | server | peer | refclock | sourcedir) line="#$line" ;; esac
+        case ${word,,} in
+            pool | server | peer | refclock | sourcedir) line="#$line" ;;
+            confdir) if cl_time_confdir "$line"; then line=$CL_OUT; fi ;;
+        esac
         out+=$line$'\n'
     done <<<"${CL_OUT%$'\n'}"
     while [[ $out == *$'\n' ]]; do out=${out%$'\n'}; done
@@ -26733,7 +29352,6 @@ cl_time_read_own() {
     # The time servers the toolbox set earlier: the NTP= lines of its own settings file, read the way the time
     # service reads them (an empty NTP= clears what came before, every other one adds to the list).
     local line='' all=''
-    if [ "$Z_SVC" = 'chrony' ] && [ "$Z_KNOWN" = 1 ]; then cl_time_chrony_rest; return 0; fi
     Z_OWN_FILE=0; Z_OWN=''
     [ -f "$Z_DROPIN" ] || return 0
     Z_OWN_FILE=1
@@ -26751,6 +29369,18 @@ cl_time_read_own() {
     return 0
 }
 
+cl_time_own() {
+    # -> CL_OUT: the time servers that this computer asks because the toolbox has set them (short), '' when it asks none of those
+    cl_time_read_service
+    cl_time_read_own
+    case $Z_SVC$Z_KNOWN in
+        timesyncd1) ;;
+        chrony1) cl_time_chrony_rest || Z_OWN='' ;;
+        *) Z_OWN='' ;;
+    esac
+    cl_time_short "$Z_OWN"
+}
+
 cl_time_judge() {
     # The verdict from what was read: Z_VERDICT (OK | WARN | ??), Z_WHY (what is wrong and which key helps),
     # Z_CAN_ON (1 when S has something to switch on).
@@ -26759,10 +29389,9 @@ cl_time_judge() {
     if [ "$Z_SVC" = 'none' ]; then
         case $Z_SYNC in
             yes) ;;
-            no) Z_VERDICT='WARN'; Z_WHY='The clock is not synchronised, and the toolbox found no time service on this computer that could do it. On Ubuntu the package systemd-timesyncd brings one; this version of the toolbox does not install it.' ;;
+            no) Z_VERDICT='WARN'; cl_time_package; Z_WHY="The clock is not synchronised, and the toolbox found no time service on this computer that could do it. $CL_OUT" ;;
             *) Z_VERDICT='??' ;;
         esac
-        [ "$CL_FAMILY" != 'rhel' ] || Z_WHY=${Z_WHY/On Ubuntu*/On Red Hat the package chrony brings one: sudo dnf install chrony}
         return 0
     fi
     if [ "$Z_MASKED" = 1 ] || [ "$Z_ACTIVE" != 1 ] || [ "$Z_ENABLED" != 1 ]; then
@@ -26782,7 +29411,11 @@ cl_time_judge() {
         return 0
     fi
     case $Z_HEARD$Z_SYNC in
-        1*) Z_VERDICT='WARN'; Z_WHY='Synchronising is switched on and a time server answers, but the time service does not go by it (yet).' ;;
+        1*)
+            [ "$Z_WARM" != 1 ] || return 0
+            Z_VERDICT='WARN'; Z_WHY='Synchronising is switched on and a time server answers, but the time service does not go by it (yet).'
+            if [ "$Z_WARM" = 2 ]; then Z_WHY+=' That is normal for some minutes after a start or a pause of this computer: it compares its time servers first.'; return 0; fi
+            ;;
         0no)
             if [ "$Z_KNOWN" = 1 ] && [ "$Z_ANSWERED" = 1 ] && cl_time_in_touch; then Z_RESET=1; return 0; fi
             Z_VERDICT='WARN'
@@ -26809,7 +29442,10 @@ cl_time_judge() {
         elif [ -n "$Z_OWN" ]; then
             cl_time_short "$Z_OWN"
             Z_WHY+=" It asks your own time servers ($CL_OUT): check that they are right and switched on. N changes them."
-        elif [ "$Z_HEARD" = 1 ]; then Z_WHY+=' If it is a domain controller of a closed lab: name it with N. The toolbox then sets what the time service needs to follow such a server.'
+        elif [ "$Z_HEARD" = 1 ]; then
+            # (Ubuntu 26.04 asks its own servers with a signature. As long as they do not answer, in a closed lab or behind a firewall that stops port 4460,
+            # chronyd goes by no other one, not even by a good one that the network hands out)
+            Z_WHY+=' If it is a server of your own network, for example a domain controller: name it with N. The toolbox then sets what the time service needs to follow it.'
         else Z_WHY+=' In a closed lab network the public time servers cannot be reached: N sets your own.'; fi
     fi
     return 0
@@ -26822,13 +29458,17 @@ cl_time_read() {
     cl_time_read_host
     cl_time_read_clock
     cl_time_read_own
+    # (that was the file for systemd-timesyncd. When another time service keeps the clock, nobody reads it: Z_OLD. chrony has its own ones in its settings file)
+    Z_OLD=''
+    [ "$Z_SVC" = 'timesyncd' ] || Z_OLD=$Z_OWN
+    [ "$Z_SVC$Z_KNOWN" != 'chrony1' ] || cl_time_chrony_rest
     cl_time_judge
     return 0
 }
 
 cl_time_settled() {
     # 0 when the time service has what it needs: systemd-timesyncd got an answer from a time server since it was
-    # started, chrony on Red Hat goes by one; with another service, the clock counts as synchronised.
+    # started, chrony goes by one; with another service, the clock counts as synchronised.
     if [ "$Z_KNOWN" = 1 ]; then
         [ "$Z_ANSWERED" = 1 ] && return 0
         return 1
@@ -26886,7 +29526,8 @@ cl_time_page() {
     cl_page_begin 'Time and time zone'
     case $Z_VERDICT in
         OK)
-            if [ "$Z_RESET" = 1 ]; then cl_line OK 'The time service of this computer is in touch with a time server and keeps the clock right.'
+            if [ "$Z_WARM" = 1 ]; then cl_line OK 'The clock of this computer is right to about a second. Its time service is comparing its time servers right now: that is normal for some minutes after a start or a pause.'
+            elif [ "$Z_RESET" = 1 ]; then cl_line OK 'The time service of this computer is in touch with a time server and keeps the clock right.'
             elif [ "$Z_HOSTONLY" = 1 ]; then cl_line OK "VMware Tools keeps the clock of this VM in step with the computer that runs it. No time server has answered the time service of this system itself${Z_SILENT:+ $Z_SILENT}."
             else cl_line OK 'The clock of this computer is synchronised with a time server.'; fi
             ;;
@@ -26917,6 +29558,7 @@ cl_time_page() {
             if [ "$Z_RESET" = 1 ]; then
                 cl_updates_ago "$Z_LAST"
                 cl_line INFO "Something other than the time service set the clock a moment ago - for example the platform that runs this VM, after a pause or a snapshot, or somebody by hand. The time service puts it right again by itself: a time server answered it $CL_OUT."
+            elif [ "$Z_WARM" = 1 ]; then cl_line INFO 'The time service goes by a time server again as soon as it has compared them.'
             else cl_line WARN 'The clock is not synchronised: no time server keeps it right now.'; fi
             ;;
         *) cl_line '??' 'Synchronised or not: the system did not say.' ;;
@@ -26940,25 +29582,29 @@ cl_time_page() {
                 *ms) cl_kv 'Last difference' "$Z_DIFF (ms = thousandths of a second)" ;;
                 *) cl_kv 'Last difference' "$Z_DIFF" ;;
             esac
+        elif [ "$Z_WARM" = 1 ]; then cl_kv 'A server answers' "$text, the clock differs from it by $Z_NEAR"
         elif [ "$Z_HEARD" = 1 ]; then cl_line WARN "A time server answers, but the time service does not go by it (yet): $text."
         elif [ "$Z_HOSTONLY" = 1 ]; then cl_line INFO "No time server has answered ${Z_SILENT:-since the time service was last started}.${text:+ It is asking: $text.}"
         else cl_line WARN "No time server has answered ${Z_SILENT:-since the time service was last started}.${text:+ It is asking: $text.}"; fi
-    elif [ "$Z_ACTIVE" = 1 ] && { [ "$Z_SVC" = 'chrony' ] || [ "$Z_SVC" = 'other' ]; }; then
-        cl_line INFO 'Which time server it asks is not shown here: this version of the toolbox reads that only from systemd-timesyncd, the time service that comes with Ubuntu.'
+    elif [ "$Z_ACTIVE" = 1 ] && [ "$Z_SVC" = 'other' ]; then
+        cl_line INFO 'Which time server it asks is not shown here: the toolbox reads that only from systemd-timesyncd and chrony.'
     fi
     case $Z_HOST in
         on)
             cl_kv 'VMware Tools' 'also sets this clock: it keeps it in step with the computer that runs this VM'
-            if cl_time_two_masters; then cl_line INFO "$CL_OUT"; fi
+            if cl_time_two_masters; then
+                if [ "$Z_WARM" != 0 ]; then CL_OUT="Does the time service still go by no server in ten minutes? ${CL_OUT/ then, and that can be the reason/, and that can be the reason}"; fi
+                cl_line INFO "$CL_OUT"
+            fi
             ;;
         off) cl_kv 'VMware Tools' 'does not set this clock (its time sync is switched off)' ;;
     esac
     if [ "$Z_OWN_FILE" = 1 ]; then
         if [ -z "$Z_OWN" ]; then cl_line INFO "The toolbox's own file for time servers is there ($Z_DROPIN), but it names no server."
         elif [ "$Z_SVC" = 'timesyncd' ]; then cl_line INFO "Time servers set with this toolbox: $Z_OWN. N changes them or takes them away again."
-        elif [ "$Z_KNOWN" = 1 ]; then cl_line INFO "Time servers set with this toolbox: $Z_OWN. N changes them, Toolbox > Put it back takes them away again."
-        else cl_line INFO "Time servers set with this toolbox earlier: $Z_OWN. They are not in use: they were written for systemd-timesyncd, which is not the time service here."; fi
+        elif [ "$Z_KNOWN" = 1 ]; then cl_line INFO "Time servers set with this toolbox: $Z_OWN. N changes them, Toolbox > Put it back takes them away again."; fi
     fi
+    [ -z "$Z_OLD" ] || cl_line INFO "Time servers set with this toolbox earlier: $Z_OLD. They are not in use: they were written for systemd-timesyncd, which is not the time service here."
 }
 
 # ---- Z: the time zone -----------------------------------------------------------------
@@ -26968,7 +29614,6 @@ cl_time_zone() {
     local old=$Z_ZONE new='' line='' now='' before='' after='' dir='' text=''
     local title='Time zone - type a part of the name, like syd'
     local -a zones=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_busy 'Reading the list of time zones...'
     if cl_read -t 15 timedatectl list-timezones; then
         while IFS= read -r line; do
@@ -27033,13 +29678,10 @@ cl_time_sync_on() {
     # cl_time_sync_on [WHY] - S: switches the time service on, now and at every start of the computer. Never switches it off. WHY: a first sentence for the question
     local masked=$Z_MASKED text='' server='' hint='' cmd='' Z_JOIN=${1:-} keeps='The page shows it as soon as a time server has answered.'
     [ -z "$Z_JOIN" ] || keeps='That is normal in a closed lab network. When the clock is still wrong, the join offers the domain controller as the time server next.'
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ "$Z_CAN_ON" != 1 ]; then
-        text='On Ubuntu the one that comes with the system is the package systemd-timesyncd.'
-        [ "$CL_FAMILY" != 'rhel' ] || text='On Red Hat the one that comes with the system is the package chrony: sudo dnf install chrony.'
         case $Z_SVC in
-            none) cl_note INFO 'No time service here' "The toolbox found no time service on this computer, so there is nothing to switch on. This version of the toolbox does not install one. $text Nothing was changed." ;;
-            other) cl_note INFO 'Not in this version' "The clock of this computer is kept by $Z_SVC_TEXT. This version of the toolbox only switches systemd-timesyncd and chrony on, so it cannot do that here. Nothing was changed." ;;
+            none) cl_time_package; cl_note INFO 'No time service here' 'The toolbox found no time service on this computer, so there is nothing to switch on. Nothing was changed.' "$CL_OUT" ;;
+            other) cl_note INFO 'Not changed' "The clock of this computer is kept by $Z_SVC_TEXT. The toolbox switches only systemd-timesyncd and chrony on. This is the command for it:" "sudo systemctl enable --now $Z_SVC_TEXT" 'Nothing was changed.' ;;
             *)
                 if [ "$Z_VERDICT" = 'WARN' ]; then cl_note INFO 'It is switched on already' "$Z_WHY" 'Nothing was changed.'
                 else cl_note OK 'It is switched on already' 'Synchronising is switched on. Nothing was changed.'; fi
@@ -27191,20 +29833,18 @@ cl_time_servers_report() {
 
 cl_time_servers() {
     # N: makes the time service ask the person's own time servers: systemd-timesyncd with one settings file of the toolbox's own,
-    # chrony on Red Hat in its settings file (it has no folder for additions there).
+    # chrony in its settings file (Red Hat has no folder for additions, and a file in the ones of Ubuntu and openSUSE adds servers, but takes none away).
     # cl_time_servers SERVER WHY - the same for a server that is known already, in the middle of a join to a Windows domain: WHY stands first in the question
-    local servers='' label='' dir='' text='' since='' public='' ask='' one='' two='' file=$Z_DROPIN mode=0644 conf=''
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    local servers='' label='' dir='' text='' since='' public='' ask='' one='' two='' file=$Z_DROPIN mode=0644 conf='' made=0
     case $Z_KNOWN$Z_SVC in
         1*) ;;
         0none)
-            cl_note INFO 'No time service here' 'The toolbox found no time service on this computer, so there is nothing it could give a time server to. This version of the toolbox cannot do that here. Nothing was changed.'
+            cl_time_package
+            cl_note INFO 'No time service here' 'The toolbox found no time service on this computer, so there is nothing it could give a time server to. Nothing was changed.' "$CL_OUT"
             return 0
             ;;
         *)
-            text=''
-            [ "$Z_SVC" = 'chrony' ] && text='With chrony the time servers are named in its own settings files, in the folder /etc/chrony.'
-            cl_note INFO 'Not in this version' "The clock of this computer is kept by $Z_SVC_TEXT. This version of the toolbox sets your own time server only for systemd-timesyncd, the time service that comes with Ubuntu, so it cannot do that here. Nothing was changed." "$text"
+            cl_note INFO 'Not changed' "The clock of this computer is kept by $Z_SVC_TEXT. The toolbox knows the settings of systemd-timesyncd and chrony only. By hand: name the server in the settings file of $Z_SVC_TEXT, then type:" "sudo systemctl restart $Z_SVC_TEXT" 'Nothing was changed.'
             return 0
             ;;
     esac
@@ -27216,6 +29856,7 @@ cl_time_servers() {
         file=$Z_CHRONY
         mode=$(stat -c %a -- "$file" 2>/dev/null) || mode=0644
         cl_time_chrony_rest || { cl_note FAIL 'Not changed' "The settings file of the time service, $file, is not there or cannot be read, so nothing was changed."; return 0; }
+        [ "$Z_CHRONY_FROM" = "$file" ] || made=1
     fi
     label='The name or the address of your own time server, for example the domain controller of the lab (several: with a space between them)'
     if [ "$Z_SVC" = 'chrony' ]; then
@@ -27248,6 +29889,11 @@ cl_time_servers() {
         text=${Z_NAME:-$Z_ADDR}
         [ "${#text}" -le 40 ] && public+=" ($text)"
     else public=', no longer the public one of the system'; fi
+    # A server that is asked already is often named again (the page says so for one that answers but is not followed; or a second one comes beside
+    # it). It is not "no longer" asked then. And two long names leave no room for the name of the one from before.
+    if [ -n "$Z_OWN" ]; then [[ " $servers " != *" $Z_OWN "* ]] || public=''
+    elif cl_time_one_of "$servers"; then public=''; fi
+    [ "${#servers}" -le 60 ] || public=${public% (*}
     text='The toolbox writes this into a settings file of its own. Toolbox > Put it back takes it away again.'
     if [[ $servers == *' '* ]]; then
         ask="Use these time servers from now on?  $servers"
@@ -27260,7 +29906,8 @@ cl_time_servers() {
     fi
     if [ "$Z_SVC" = 'chrony' ]; then
         text="The toolbox writes this into $file: the lines there that name other time servers or clocks, or the ones the network hands out, get a # in front. Toolbox > Put it back brings the old file back."
-        # chronyd only jumps when its settings have the line makestep, as the ones of Red Hat do
+        [ "$made" = 0 ] || text="For that the toolbox makes the file $file, a copy of the system's own settings without their time servers, and the time service reads that one from now on. Toolbox > Put it back takes it away again."
+        # chronyd only jumps when its settings have the line makestep, as the ones of Red Hat and Ubuntu do
         cl_time_chrony_text "$servers"
         conf=$CL_OUT
         [[ $'\n'${conf,,} =~ $'\n'[[:blank:]]*makestep ]] || two=${two/it jumps./it comes right little by little.}
@@ -27322,9 +29969,19 @@ cl_undo_after_time() {
     fi
     if [ -r "$dir/files.tsv" ]; then
         while IFS=$'\t' read -r n path existed; do
-            case $path in "$Z_DROPIN") unit='systemd-timesyncd.service' ;; "$Z_CHRONY") unit='chronyd.service' ;; *) continue ;; esac
+            case $path in
+                "$Z_DROPIN") unit='systemd-timesyncd.service' ;;
+                "$Z_CHRONY" | "$Z_CHRONY_DEBIAN")
+                    # (on Ubuntu it is chrony.service, and the other name is there only while it starts by itself with the computer)
+                    unit='chrony.service'
+                    cl_unit_exists "$unit" || unit='chronyd.service'
+                    ;;
+                *) continue ;;
+            esac
             # no such service on this computer (any more): the file is back, and there is nothing to start again
             cl_unit_exists "$unit" || break
+            # (the same while it does not run and is forbidden to start: systemctl would refuse to do it)
+            if cl_unit_masked "$unit" && ! cl_unit_active "$unit"; then break; fi
             if ! cl_run systemctl try-restart "$unit"; then
                 rc=1
                 problem="${problem:+$problem; }the time service could not be started again, so it still asks the time servers from before"
@@ -27370,16 +30027,31 @@ cl_job_time() {
 # (\\server\share, the S: drive of the lab) so that it shows up as a folder on this computer,
 # and disconnects it again. The sister of "Shared folders" in the Windows toolbox.
 #
-# The password is typed, handed to the helper program on standard input and forgotten. It is
-# never on a command line, in a file, in the log or in an undo record - so a connection made
-# here lasts until this computer restarts. Nothing here is a change for "Put it back":
-# disconnecting is the way back.
+# C asks whether the shared folder comes back after a restart.
+# - No: the password is typed, handed to the helper program on standard input and forgotten. The
+#   connection lasts until this computer restarts. It is no change for "Put it back":
+#   disconnecting (D) is the way back.
+# - Yes: the password is kept, in a file that only root can read. N is a number, one for each
+#   shared folder that comes back:
+#     /etc/cyberlab-toolbox/share-N.login           the sign-in: account, domain, password
+#     /etc/cyberlab-toolbox/share-N.sh              a small program that connects the folder and
+#                                                   tries again until that works
+#     /etc/systemd/system/cyberlab-share-N.service  runs it when the computer starts
+#   D and "Put it back" (one record for each, tag share) take all of it away again.
+# Wherever the password goes, it is never on a command line, on the screen, in the log or in an
+# undo record.
 #
-# Never done here: storing the password (no credentials file, no line in /etc/fstab), the
-# first, unsafe version of file sharing (SMB1), sign-in as guest or without a password,
-# connecting over a folder that has files in it, a forced or lazy disconnect, touching
-# anything that is not a Windows shared folder (the kinds cifs and smb3).
+# The small program must not lock a Windows account whose password was changed on the server: it
+# signs in at most three times for one account, see cl_share_program.
+#
+# Never done here: a line in /etc/fstab, the first, unsafe version of file sharing (SMB1),
+# sign-in as guest or without a password, connecting over a folder that has files in it, a
+# forced or lazy disconnect, touching anything that is not a Windows shared folder (the kinds
+# cifs and smb3).
 # ======================================================================================
+
+H_ROOT=''                               # (the tests keep the files of this page in a folder of their own)
+H_KEEP='/etc/cyberlab-toolbox'          # where the sign-ins and the small programs lie: only root can open it
 
 H_SRC=()
 H_WHERE=()
@@ -27401,6 +30073,43 @@ H_MADE=()
 H_SAID=''
 H_KNOWN=0
 H_HIT=''
+H_FSTAB=()                              # for each connected one: the file that connects it outside of the toolbox, '' or '?'
+H_BACK=()                               # for each connected one: which of the lists H_B_* it is, or ''
+# the shared folders that are set to come back after a restart
+H_B_READ=1                              # 0: only root can look
+H_B_N=()
+H_B_WHAT=()
+H_B_WHERE=()
+H_B_OPTS=()
+H_B_MARK=()
+H_B_USER=()
+H_B_DOMAIN=()
+H_B_ON=()                               # 1: its service starts with the computer, 0: it does not, ?: the system does not say
+H_B_STATE=()                            # on, or why it is not connected: see cl_share_set_look
+H_B_SAID=()                             # what its small program said last, or what is connected in its place
+H_LOOSE=()                              # those that are not connected right now
+# what is left of others, or cannot be read: their numbers, and what is the matter with each (see cl_share_rests)
+H_R_N=()
+H_R_KIND=()
+# the four lines at the top of a small program
+H_D_WHAT=''
+H_D_WHERE=''
+H_D_OPTS=''
+H_D_MARK=''
+H_U_ACT=''
+H_U_SUB=''
+H_U_FILE=''
+H_U_ID=''
+H_FILES=()
+H_NOTES=()
+H_N=''
+H_NOTE=''
+H_STAY=0                                # 1: a folder that was made for a try stays for the next one
+H_NONE=''                               # what a failed try says when no folder was made for it
+H_OFF=''                                # a sentence when a service could not be switched on again
+# for the end of the toolbox in the middle of C (cl_share_exit)
+H_OPEN=0                                # 1: something that comes back is being set up
+H_TYPED=''                              # the file with a password that is being tried
 
 # ---- reading --------------------------------------------------------------------------
 
@@ -27468,8 +30177,12 @@ cl_share_part() {
     # cl_share_part 'it usually comes' -> CL_OUT: one sentence, with which package a missing part of the system comes
     local release
     release=$(uname -r 2>/dev/null) || release=''
-    CL_OUT="On Ubuntu $1 with the package linux-modules-extra-${release:-(kernel version)}."
-    [ "$CL_FAMILY" != 'rhel' ] || CL_OUT="On Red Hat $1 with the packages of the kernel (their names begin with kernel-modules)."
+    case $CL_FAMILY in
+        debian) CL_OUT="On Ubuntu $1 with the package linux-modules-extra-${release:-(kernel version)}." ;;
+        rhel) CL_OUT="On $CL_SYSTEM_NAME $1 with the packages of the kernel (their names begin with kernel-modules)." ;;
+        suse) CL_OUT="On $CL_SYSTEM_NAME $1 with the package kernel-default (a small system has kernel-default-base in its place, and that one is without it)." ;;
+        *) CL_OUT="On $CL_SYSTEM_NAME $1 with a package of the kernel." ;;
+    esac
 }
 
 cl_share_mounts() {
@@ -27572,21 +30285,54 @@ cl_share_list_proc() {
     return 0
 }
 
+cl_share_list() {
+    # The Windows shared folders that are connected right now -> CL_OUT, one per line as the system writes them: what,
+    # where, options. The oldest first.
+    # findmnt says 1 when nothing of these kinds is connected: that is an answer, not a failure
+    cl_read findmnt -rn -t cifs,smb3 -o SOURCE,TARGET,OPTIONS
+    case $CL_RC in 0 | 1) ;; *) cl_share_list_proc || CL_OUT='' ;; esac
+    return 0
+}
+
+cl_share_is_on() {
+    # cl_share_is_on //server/share WHERE - 0 when this very shared folder is connected there right now, read fresh (of
+    # two at the same place the later one counts: it lies over the other)
+    local src where rest hit=1
+    cl_share_list
+    while IFS=' ' read -r src where rest; do
+        cl_share_plain "$where"
+        [ "$CL_OUT" = "$2" ] || continue
+        cl_share_plain "$src"
+        hit=1
+        if [ "${CL_OUT,,}" = "${1,,}" ]; then hit=0; fi
+    done <<<"$CL_OUT"
+    return "$hit"
+}
+
+cl_share_fstab() {
+    # cl_share_fstab WHERE - does something outside of the toolbox connect a folder there? -> CL_OUT: /etc/fstab, or the
+    # file of systemd that does it, or '' for no. 1 when the system does not say.
+    cl_read -t 5 systemd-escape -p --suffix=mount -- "$1" && [ -n "$CL_OUT" ] || { CL_OUT=''; return 1; }
+    cl_read -t 5 systemctl show -p FragmentPath --value -- "$CL_OUT" || { CL_OUT=''; return 1; }
+    # (of every line in /etc/fstab systemd makes such a file, at each start of the computer. A line that is new since then has none yet)
+    case $CL_OUT in
+        /run/systemd/generator*) CL_OUT='/etc/fstab' ;;
+        '') if cl_read findmnt -rn -s -M "$1"; then CL_OUT='/etc/fstab'; else CL_OUT=''; fi ;;
+    esac
+    return 0
+}
+
 cl_share_read() {
     # Reads what the page shows. Changes nothing.
-    local out='' src where opts opt access user domain
+    local out='' src where opts opt access user domain b
     local -a items=()
     cl_person
     H_SRC=(); H_WHERE=(); H_ACCESS=(); H_USER=(); H_DOMAIN=(); H_LIST_OK=1; H_HELPER=0; H_KERNEL=1
     cl_share_helper && H_HELPER=1
     cl_share_kernel || H_KERNEL=0
     cl_share_mounts || H_LIST_OK=0
-    # findmnt says 1 when nothing of these kinds is connected: that is an answer, not a failure
-    cl_read findmnt -rn -t cifs,smb3 -o SOURCE,TARGET,OPTIONS
-    case $CL_RC in
-        0 | 1) out=$CL_OUT ;;
-        *) cl_share_list_proc && out=$CL_OUT ;;
-    esac
+    cl_share_list
+    out=$CL_OUT
     while IFS=' ' read -r src where opts; do
         [ -n "$where" ] || continue
         access=''; user=''; domain=''
@@ -27606,20 +30352,375 @@ cl_share_read() {
         H_USER+=("$user")
         H_DOMAIN+=("$domain")
     done <<<"$out"
+    cl_share_sets
+    # its service may have connected one between the look at the connections and the look at the services: then all of it
+    # once more, else the page would say that somebody has disconnected it
+    for b in ${H_LOOSE[@]+"${H_LOOSE[@]}"}; do
+        [ "${1:-}" != 'again' ] && [[ ${H_B_STATE[b]} == @(loose|ended) ]] && cl_share_is_on "${H_B_WHAT[b]}" "${H_B_WHERE[b]}" || continue
+        cl_share_read again
+        break
+    done
     return 0
+}
+
+# ---- reading: what is set to come back after a restart ------------------------------------
+
+cl_share_unit() {
+    # cl_share_unit N - how the service of shared folder N stands -> H_U_ACT and H_U_SUB (what it does now), H_U_FILE
+    # (enabled: it starts with the computer; '' when there is no such service), H_U_ID (the number systemd gave to this
+    # run of it). All '' and 1 when the system does not say.
+    local line
+    H_U_ACT=''; H_U_SUB=''; H_U_FILE=''; H_U_ID=''
+    cl_read -t 5 systemctl show -p ActiveState -p SubState -p UnitFileState -p InvocationID "cyberlab-share-$1.service" || return 1
+    while IFS= read -r line; do
+        case $line in
+            ActiveState=*) H_U_ACT=${line#*=} ;;
+            SubState=*) H_U_SUB=${line#*=} ;;
+            UnitFileState=*) H_U_FILE=${line#*=} ;;
+            InvocationID=*) H_U_ID=${line#*=} ;;
+        esac
+    done <<<"$CL_OUT"
+    [ -n "$H_U_ACT" ]
+}
+
+cl_share_tries() {
+    # 0 when the service that cl_share_unit has looked at is still trying to connect its folder. (Once the folder is
+    # connected its program has ended, and systemd calls the service "active, exited".)
+    case $H_U_ACT in
+        activating | reloading) return 0 ;;
+        active) [ "$H_U_SUB" != 'exited' ] ;;
+        *) return 1 ;;
+    esac
+}
+
+cl_share_said() {
+    # cl_share_said N -> CL_OUT: what the small program of shared folder N said last ('' when the system log has nothing).
+    # Only this run of its service counts (H_U_ID, from cl_share_unit): the number N may have belonged to another
+    # shared folder earlier today, and what that one said is no reason for this one. 1 when the log could not be read.
+    local line last='' rc=0
+    if [ -z "$H_U_ID" ]; then CL_OUT=''; return 0; fi
+    cl_read -t 5 journalctl -q -b --no-pager -o cat -n 5 "_SYSTEMD_UNIT=cyberlab-share-$1.service" "_SYSTEMD_INVOCATION_ID=$H_U_ID" || rc=1
+    while IFS= read -r line; do
+        if [[ $line == *[![:space:]]* ]]; then last=$line; fi
+    done <<<"$CL_OUT"
+    cl_hide "$last"
+    return "$rc"
+}
+
+cl_share_data() {
+    # cl_share_data N - the lines at the top of the small program of shared folder N, read as text -> H_D_WHAT, H_D_WHERE,
+    # H_D_OPTS, H_D_MARK. 1 when they are not as the toolbox wrote them: then it does not guess what is meant
+    local line re="^(what|where|options|mark)='([^']*)'\$"
+    H_D_WHAT=''; H_D_WHERE=''; H_D_OPTS=''; H_D_MARK=''
+    cl_read head -n 12 -- "$H_ROOT$H_KEEP/share-$1.sh"
+    while IFS= read -r line; do
+        [[ $line =~ $re ]] || continue
+        case ${BASH_REMATCH[1]} in
+            what) H_D_WHAT=${BASH_REMATCH[2]} ;;
+            where) H_D_WHERE=${BASH_REMATCH[2]} ;;
+            options) H_D_OPTS=${BASH_REMATCH[2]} ;;
+            mark) H_D_MARK=${BASH_REMATCH[2]} ;;
+        esac
+    done <<<"$CL_OUT"
+    cl_share_split "$H_D_WHAT" && [ -n "$H_SHARE" ] && [ "//$H_SERVER/$H_SHARE" = "$H_D_WHAT" ] && cl_share_is_where "$H_D_WHERE" &&
+        [[ $H_D_OPTS == "credentials=$H_KEEP/share-$1.login,"* && $H_D_MARK =~ ^/run/cyberlab-share-[0-9]+$ ]]
+}
+
+cl_share_sets() {
+    # The shared folders that the toolbox has set to come back after a restart -> H_B_*, H_BACK, H_LOOSE, H_FSTAB, H_R_*. The page
+    # reads the lines at the top of each small program as text; of the sign-in it reads the account, never the password.
+    local dir="$H_ROOT$H_KEEP" file n line user domain i b
+    H_B_READ=1; H_B_N=(); H_B_WHAT=(); H_B_WHERE=(); H_B_OPTS=(); H_B_MARK=(); H_B_USER=(); H_B_DOMAIN=()
+    H_B_ON=(); H_B_STATE=(); H_B_SAID=(); H_LOOSE=(); H_BACK=(); H_FSTAB=(); H_R_N=(); H_R_KIND=()
+    if [ -d "$dir" ] && { [ ! -r "$dir" ] || [ ! -x "$dir" ]; }; then H_B_READ=0; fi
+    for file in "$dir"/share-*.sh; do
+        [ "$H_B_READ" = 1 ] && [[ ${file##*/} =~ ^share-([1-9][0-9]{0,3})\.sh$ ]] || continue
+        n=${BASH_REMATCH[1]}
+        if ! cl_share_data "$n"; then H_R_N+=("$n"); H_R_KIND+=('odd'); continue; fi
+        user=''; domain=''
+        cl_read sed -n '/^username=/p; /^domain=/p' -- "$dir/share-$n.login"
+        while IFS= read -r line; do
+            case $line in username=*) user=${line#*=} ;; domain=*) domain=${line#*=} ;; esac
+        done <<<"$CL_OUT"
+        H_B_N+=("$n"); H_B_WHAT+=("$H_D_WHAT"); H_B_WHERE+=("$H_D_WHERE"); H_B_OPTS+=("$H_D_OPTS"); H_B_MARK+=("$H_D_MARK")
+        H_B_USER+=("$user"); H_B_DOMAIN+=("$domain"); H_B_ON+=(0); H_B_STATE+=(''); H_B_SAID+=('')
+    done
+    [ "$H_B_READ" != 1 ] || cl_share_rests
+    for i in "${!H_WHERE[@]}"; do H_BACK[i]=''; H_FSTAB[i]=''; done
+    for b in "${!H_B_N[@]}"; do
+        if ! cl_share_unit "${H_B_N[b]}"; then H_B_ON[b]='?'
+        elif [ "$H_U_FILE" = 'enabled' ]; then H_B_ON[b]=1; fi
+        for i in "${!H_WHERE[@]}"; do
+            if [ "${H_WHERE[i]}" = "${H_B_WHERE[b]}" ] && [ "${H_SRC[i],,}" = "${H_B_WHAT[b],,}" ]; then H_BACK[i]=$b; H_B_STATE[b]='on'; fi
+        done
+        # (when the system's list could not be read, nobody knows whether it is connected)
+        if [ -z "${H_B_STATE[b]}" ] && [ "$H_LIST_OK" = 1 ]; then H_LOOSE+=("$b"); cl_share_set_look "$b"; fi
+    done
+    for i in "${!H_WHERE[@]}"; do
+        [ -z "${H_BACK[i]}" ] || continue
+        if cl_share_fstab "${H_WHERE[i]}"; then H_FSTAB[i]=$CL_OUT; else H_FSTAB[i]='?'; fi
+    done
+    return 0
+}
+
+cl_share_rests() {
+    # What is there of a shared folder without its small program, and passwords that nothing uses: the toolbox was cut off in
+    # the middle of C, or somebody has deleted a file by hand -> more of H_R_N and H_R_KIND:
+    #   odd    (from cl_share_sets) its small program is not as the toolbox wrote it
+    #   left   the small program is not there, but its service or its sign-in is
+    #   typed  a second sign-in beside a good one: a password that was typed and is not in use
+    local dir="$H_ROOT$H_KEEP" file n kind seen=' '
+    for file in "$dir"/share-*.login "$dir"/share-*.login.new "$H_ROOT"/etc/systemd/system/cyberlab-share-*.service; do
+        [ -e "$file" ] || [ -L "$file" ] || continue
+        [[ ${file##*/} =~ ^(cyberlab-)?share-([1-9][0-9]{0,3})\.(login|login\.new|service)$ ]] || continue
+        n=${BASH_REMATCH[2]}
+        kind='left'
+        if [ -e "$dir/share-$n.sh" ]; then
+            [[ $file == *.login.new && " ${H_B_N[*]-} " == *" $n "* ]] || continue
+            kind='typed'
+        fi
+        [[ $seen != *" $n "* ]] || continue
+        seen+="$n "
+        H_R_N+=("$n"); H_R_KIND+=("$kind")
+    done
+}
+
+cl_share_set_look() {
+    # cl_share_set_look B - shared folder B of the lists H_B_* is not connected: why not? Uses what cl_share_unit has read
+    # about its service -> H_B_STATE and H_B_SAID:
+    #   nologin  the file with its sign-in is gone
+    #   other    something else is connected at its place (H_B_SAID: of which kind)
+    #   files    its folder has files of this computer in it
+    #   try      its service tries again and again
+    #   stuck    the same, but waiting does not help: a person has to do something
+    #   refused  three refused sign-ins: its service does not try any more
+    #   off      its service is switched off, forbidden (H_B_SAID: masked) or gone (H_B_SAID: gone)
+    #   loose    it was connected, and something has disconnected it since
+    #   ended    its service has ended for another reason
+    #   unread   the system does not say how its service stands
+    # H_B_SAID of try, stuck, refused and ended: the last line of its small program; ?? when it could not be read
+    local b=$1 where=${H_B_WHERE[$1]} said=''
+    if [ -z "${H_B_USER[b]}" ] && [ ! -e "$H_ROOT$H_KEEP/share-${H_B_N[b]}.login" ]; then H_B_STATE[b]='nologin'; return 0; fi
+    if cl_share_kind_at "$where"; then H_B_STATE[b]='other'; H_B_SAID[b]=$CL_OUT; return 0; fi
+    # (first the list, then the look into the folder: in one that comes from a dead server that look would hang)
+    if ! cl_share_far "$where" && [ -d "$where" ] && ! cl_share_dir_empty "$where"; then H_B_STATE[b]='files'; return 0; fi
+    if [ -z "$H_U_ACT" ]; then H_B_STATE[b]='unread'
+    elif cl_share_tries; then H_B_STATE[b]='try'
+    elif [ "${H_B_ON[b]}" != 1 ]; then
+        H_B_STATE[b]='off'
+        case $H_U_FILE in masked*) said='masked' ;; '') said='gone' ;; esac
+    elif [ "$H_U_ACT" = 'active' ]; then H_B_STATE[b]='loose'
+    else H_B_STATE[b]='ended'; fi
+    if [[ ${H_B_STATE[b]} == @(try|loose|ended) ]]; then
+        if cl_share_said "${H_B_N[b]}"; then said=$CL_OUT; else said='??'; fi
+        H_B_SAID[b]=$said
+        cl_share_refusals "${H_B_MARK[b]}"
+        # what its program says last when the folder is connected is "connected"; when it was connected already, nothing. Anything
+        # else as the last word: it was ended while it tried
+        if [ "${H_B_STATE[b]}" = 'loose' ]; then [[ $said == @(''|connected) ]] || H_B_STATE[b]='ended'
+        elif [ "${H_B_STATE[b]}" = 'ended' ] && [ "$said" = 'connected' ]; then H_B_STATE[b]='loose'; fi
+        # three refused sign-ins of its account, also when they were those of another shared folder: no more tries
+        if [ "${H_B_STATE[b]}" != 'loose' ] && { [ "$CL_OUT" -ge 3 ] || [[ $said == *' refused the sign-in three times'* ]]; }; then H_B_STATE[b]='refused'
+        elif [ "${H_B_STATE[b]}" = 'try' ] && cl_share_reason "$b"; then H_B_STATE[b]='stuck'; fi
+    fi
+    H_B_SAID[b]=$said
+    return 0
+}
+
+cl_share_refused() {
+    # cl_share_refused TEXT - 0 when the helper program says in TEXT that the server refused the sign-in (or that the
+    # password or the account has run out, or is switched off)
+    [[ $1 =~ error\((13|126|127|128|129)\) ]]
+}
+
+cl_share_code() {
+    # cl_share_code TEXT -> CL_OUT: the number of the mount error in what the helper program said, '' and 1 when there is none. Of
+    # several errors the last one counts: the ones before it belong to other addresses of the same server
+    CL_OUT=${1##*mount error\(}
+    if [ "$CL_OUT" != "$1" ] && [[ $CL_OUT =~ ^([0-9]+)\) ]]; then CL_OUT=${BASH_REMATCH[1]}; return 0; fi
+    CL_OUT=''
+    return 1
+}
+
+cl_share_must_change() {
+    # 0 when the server wants a new password for the account before anything else: every new account of a domain is made with that
+    # setting. The helper program only says "error(5)" then; the kernel writes the answer of the server into the system log.
+    cl_read -t 5 sh -c 'dmesg | grep -F "CIFS: Status code returned" | tail -n 1'
+    [[ $CL_OUT == *STATUS_PASSWORD_MUST_CHANGE* ]]
+}
+
+cl_share_reason() {
+    # cl_share_reason B [TEXT] -> CL_OUT: why shared folder B, which is set to come back, could not be connected, in plain
+    # words: from TEXT, what the helper program said just now, or from the last line of its small program (H_B_SAID). 0 when
+    # waiting does not help, because a person has to do something: then the sentences say what
+    local said=${2-${H_B_SAID[$1]}} server=${H_B_WHAT[$1]#//} where=${H_B_WHERE[$1]} share code
+    share=${server#*/}
+    server=${server%%/*}
+    # (only what the helper program said, without the rest of the sentence of the small program)
+    said=${said%%), so this computer stopped*}
+    cl_share_code "$said"
+    code=$CL_OUT
+    case $said in
+        '??') CL_OUT='The reason could not be read from the system log.'; return 1 ;;
+        '') CL_OUT='The reason is not known: the system log has no line about it yet.'; return 1 ;;
+        # sentences of the small program itself
+        'Nothing can be written to /run'*) CL_OUT="$said The command df -h /run shows how full it is."; return 0 ;;
+        'The server refused the sign-in three times'*) if ! cl_share_refused "$said"; then CL_OUT='The server refused the sign-in.'; return 1; fi ;;
+        'The '*'.' | 'Something else '*'.' | 'Another sign-in '*'.') CL_OUT=$said; return 1 ;;
+        'No answer from the server'*) code=110 ;;
+        *'could not resolve address'*)
+            CL_OUT="The name $server is not found: the DNS server that this computer asks does not know it, or does not answer. Does that last? Network and firewall > A name is not found looks for the reason."
+            return 1
+            ;;
+        *'opening credential file'*) CL_OUT='The file with its password is gone. D takes away what is left of it, then C connects it as a new one.'; return 0 ;;
+    esac
+    case $code in
+        13) CL_OUT="The server refused the sign-in: the account name or the password is wrong, the account is locked there at the moment, or it may not use the share $share."; return 1 ;;
+        5)
+            if cl_share_must_change; then
+                CL_OUT='The server wants a new password for this account first (the setting "User must change password at next logon"). Sign in to Windows with that account once and set a new password, then type it here with C. Or have that setting taken away on the server.'
+                return 0
+            fi
+            cl_share_why 32 "mount error(${said##*mount error\(}" "$share" "$where"
+            ;;
+        2) CL_OUT="The server has no share called $share any more. Was it renamed? D takes this one off, then C connects it under the new name."; return 0 ;;
+        16) CL_OUT="The folder $where is in use on this computer: a program is working in it, or something is connected there. When that is over, it can be connected."; return 0 ;;
+        101 | 110 | 112 | 113 | 115) CL_OUT="The server $server does not answer: it is switched off, it is still starting, or this computer has no way to it."; return 1 ;;
+        111) CL_OUT="The server $server is there, but it refuses connections on port 445, the port of Windows file sharing: file sharing is not switched on there, or the server is still starting."; return 1 ;;
+        '') cl_share_why 32 "$said" "$share" "$where" ;;
+        *) cl_share_why 32 "mount error(${said##*mount error\(}" "$share" "$where" ;;
+    esac
+    [[ $code == @(19|79|95|121) ]]
+}
+
+cl_share_who() {
+    # cl_share_who DOMAIN USER -> CL_OUT: the Windows account the way people write it (LAB\alice), short enough for a question
+    local who=$2
+    if [ -n "$1" ]; then who="$1\\$2"; fi
+    cl_share_short "$who" 62
+}
+
+cl_share_after_text() {
+    # cl_share_after_text I -> CL_OUT: what happens to connected folder I when this computer restarts
+    local b=${H_BACK[$1]} file=${H_FSTAB[$1]} login
+    if [ -n "$b" ]; then
+        login="$H_KEEP/share-${H_B_N[b]}.login"
+        if [ -z "${H_B_USER[b]}" ] && [ ! -e "$H_ROOT$login" ]; then CL_OUT="it does not come back: the file with its password ($login) is gone. D and then C sets it up afresh"
+        elif [ -z "${H_B_USER[b]}" ]; then CL_OUT="not known: the file with the sign-in ($login) could not be read"
+        elif [ "${H_B_ON[b]}" = 1 ]; then CL_OUT='it comes back by itself'
+        elif [ "${H_B_ON[b]}" = '?' ]; then CL_OUT='not known: the system does not say'
+        else CL_OUT="it is gone, because its service (cyberlab-share-${H_B_N[b]}.service) is not switched on any more. D and then C sets it up afresh"; fi
+    elif [ -n "$file" ] && [ "$file" != '?' ]; then CL_OUT="it was set up outside of the toolbox ($file)"
+    elif [ "$H_B_READ" != 1 ]; then CL_OUT='not known: only root can read that (start the toolbox with sudo)'
+    elif [ "$file" = '?' ]; then CL_OUT='not known: the system does not say'
+    # (one of those that somebody has changed by hand may be the one that connects it)
+    elif [[ " ${H_R_KIND[*]-} " == *' odd '* ]]; then CL_OUT='not known: see below'
+    else CL_OUT='it is gone; C connects it again'; fi
+    return 0
+}
+
+cl_share_hand() {
+    # cl_share_hand B - 0 when shared folder B, which is not connected, does not come by itself now, or not any more after the
+    # next restart: a person has to do something
+    case ${H_B_STATE[$1]} in try) [ "${H_B_ON[$1]}" != 1 ]; return ;; on | unread) return 1 ;; esac
+    return 0
+}
+
+cl_share_set_lines() {
+    # cl_share_set_lines B - the lines of the page about shared folder B: it is set to come back and is not connected
+    local b=$1 n=${H_B_N[$1]} where=${H_B_WHERE[$1]} said=${H_B_SAID[$1]} unit="cyberlab-share-${H_B_N[$1]}.service" why tag='INFO' text
+    cl_share_unc "${H_B_WHAT[b]}"
+    cl_kv 'Shared folder' "$CL_OUT"
+    cl_kv 'Its place here' "the folder $where"
+    cl_share_who "${H_B_DOMAIN[b]}" "${H_B_USER[b]}"
+    if [ -n "${H_B_USER[b]}" ]; then cl_kv 'Signs in as' "$CL_OUT (the Windows account)"
+    elif [ "${H_B_STATE[b]}" = 'nologin' ]; then cl_kv 'Signs in as' "not known: the file with the sign-in ($H_KEEP/share-$n.login) is gone"
+    else cl_kv 'Signs in as' "not known: the file with the sign-in ($H_KEEP/share-$n.login) could not be read"; fi
+    case ${H_B_STATE[b]} in
+        nologin) cl_line WARN 'Not connected. The file with its password is gone, so this computer cannot connect it any more. D takes away what is left of it, then C connects it as a new one.' ;;
+        try | stuck)
+            cl_share_reason "$b"; why=$CL_OUT
+            # (its service runs now, but does it with the next start of the computer, too?)
+            text=''
+            if [ "${H_B_ON[b]}" = 0 ]; then text=" But its service ($unit) is not switched on any more, so it does not come back after the next restart: C switches it on again."; fi
+            if [ -n "$text" ] || [ "${H_B_STATE[b]}" = 'stuck' ]; then tag='WARN'; fi
+            if cl_share_refused "$said" || [[ $said == 'The server refused a sign-in'* ]]; then
+                cl_line "$tag" "Not connected yet. $why"
+                cl_line '' "This computer tries it three times, with a pause of 1 minute and one of 5 minutes: a server that is still starting refuses the right password, too. Was the password changed there? Then C asks for the new one.$text"
+            else cl_line "$tag" "Not connected yet. $why This computer goes on trying by itself.$text"; fi
+            ;;
+        refused)
+            text='C: type the new password. Each start of this computer brings three more tries, so type it before you restart it.'
+            CL_OUT='The server refused the sign-in.'
+            if cl_share_refused "$said"; then
+                # (an account that is switched off needs no new password)
+                if cl_share_code "$said" && [ "$CL_OUT" = 128 ]; then text='When it is switched on again there: C, with its password.'; fi
+                cl_share_reason "$b"
+            fi
+            cl_line WARN "Not connected. $CL_OUT"
+            cl_line '' "This computer tried to sign in with this account three times. It does not try again before its next start, so that the account does not get locked. $text" ;;
+        files) cl_line WARN "Not connected. The folder $where has files of this computer in it, and the toolbox connects nothing over files: they would be hidden. Move them to another place, then C connects it again." ;;
+        other)
+            case $said in
+                cifs | smb3) cl_line WARN "Not connected. Another shared folder is connected at its place, the folder $where. D disconnects that one, then C connects this one again." ;;
+                *) cl_line WARN "Not connected. Something else is connected at its place, the folder $where (the system calls its kind $said). When that is gone, C connects it again. Or D takes this one off." ;;
+            esac
+            ;;
+        off)
+            case $said in
+                masked) cl_line WARN "Not connected. Somebody has forbidden the service that connects it to start ($unit is masked). D takes away what is left of it, then C connects it as a new one." ;;
+                gone) cl_line WARN "Not connected. The service that connects it ($unit) is not there any more. D takes away what is left of it, then C connects it as a new one." ;;
+                *) cl_line WARN "Not connected. The service that connects it ($unit) is switched off. C connects it and switches that service on again." ;;
+            esac
+            ;;
+        loose) cl_line WARN 'Not connected. It was connected, and something or somebody has disconnected it since then. C connects it again; else it comes back with the next start of this computer.' ;;
+        ended)
+            # (what it said was true when it tried: the folder may be empty by now, for example. And there is no next try "a little later" any more)
+            cl_share_reason "$b"
+            why="When this computer tried it last: $CL_OUT"
+            [[ $why != *': the next try comes a little later.' ]] || why="${why%: the next try comes a little later.}."
+            [[ $said != @(''|'??') ]] || why=$CL_OUT
+            cl_line WARN "Not connected. $why It does not try again before its next start. C connects it again." ;;
+        *) cl_line '??' 'Not connected. Why not could not be read: the system did not say how its service stands.' ;;
+    esac
+}
+
+cl_share_rest_lines() {
+    # cl_share_rest_lines R - the line of the page about entry R of the lists H_R_*
+    local n=${H_R_N[$1]} keep="$H_KEEP/share-${H_R_N[$1]}" file
+    file="$keep.login"
+    [ -e "$H_ROOT$file" ] || file+='.new'
+    case ${H_R_KIND[$1]} in
+        odd) cl_line '??' "The file $keep.sh is not as the toolbox wrote it, so the page cannot say which shared folder it connects. D takes it away, with the password that is kept for it." ;;
+        typed) cl_line WARN "The file $keep.login.new holds a password that was typed for a try and is not in use. This deletes it: sudo rm $keep.login.new" ;;
+        *)
+            if [ -e "$H_ROOT$file" ]; then cl_line WARN "The file $file holds a password that nothing uses. It is left from a shared folder that was not set up to the end, or whose small program ($keep.sh) somebody has deleted. D takes away what is left of it."
+            else cl_line WARN "The service cyberlab-share-$n.service is left from a shared folder whose small program ($keep.sh) somebody has deleted. D takes it away."; fi ;;
+    esac
 }
 
 cl_share_page() {
     # Builds the page from what cl_share_read found.
-    local i n=${#H_WHERE[@]} who can=1
-    cl_need_family debian rhel || can=0
+    local i n=${#H_WHERE[@]} who more='' tag b hand=0 late=0 rest=${#H_R_N[@]}
+    # those that are set to come back and are not connected: does a person have to do something?
+    for b in ${H_LOOSE[@]+"${H_LOOSE[@]}"}; do if cl_share_hand "$b"; then hand=$((hand + 1)); else late=$((late + 1)); fi; done
+    if [ "$hand" -eq 1 ]; then more=' One that is set to come back after a restart is not connected and needs your help: see below.'
+    elif [ "$hand" -gt 1 ]; then more=" $hand that are set to come back after a restart are not connected and need your help: see below."
+    elif [ "$late" -eq 1 ]; then more=' One that is set to come back after a restart is not connected yet: see below.'
+    elif [ "$late" -gt 1 ]; then more=" $late that are set to come back after a restart are not connected yet: see below."; fi
+    if [ "$rest" -gt 0 ]; then more+=' Something here needs a look: see below.'; hand=$((hand + rest)); fi
     cl_page_begin 'Windows shared folder'
     if [ "$n" -eq 0 ] && [ "$H_LIST_OK" != 1 ]; then cl_line '??' 'The toolbox could not read which shared folders are connected to this computer: the system did not give its list.'
     elif [ "$n" -eq 0 ] && [ "$H_KERNEL" != 1 ]; then cl_line WARN 'No shared folder of a Windows server is connected, and this computer cannot connect one yet: a part of its system is missing. The lines below say which.'
-    elif [ "$n" -eq 0 ] && [ "$can" = 0 ]; then cl_line INFO 'No shared folder of a Windows server is connected to this computer right now.'
-    elif [ "$n" -eq 0 ]; then cl_line INFO 'No shared folder of a Windows server is connected to this computer right now. C connects one.'
-    elif [ "$n" -eq 1 ]; then cl_line OK 'One shared folder of a Windows server is connected to this computer.'
-    else cl_line OK "$n shared folders of Windows servers are connected to this computer."; fi
+    elif [ "$n" -eq 0 ]; then
+        tag='INFO'; [ "$hand" -eq 0 ] || tag='WARN'
+        [ -n "$more" ] || more=' C connects one.'
+        cl_line "$tag" "No shared folder of a Windows server is connected to this computer right now.$more"
+    else
+        tag='OK'; [ "$hand" -eq 0 ] || tag='WARN'
+        if [ "$n" -eq 1 ]; then cl_line "$tag" "One shared folder of a Windows server is connected to this computer.$more"
+        else cl_line "$tag" "$n shared folders of Windows servers are connected to this computer.$more"; fi
+    fi
     [ "$n" -gt 0 ] && cl_head 'Connected right now'
     for i in "${!H_WHERE[@]}"; do
         [ "$i" -gt 0 ] && cl_blank
@@ -27638,22 +30739,31 @@ cl_share_page() {
         else
             cl_kv 'Signed in as' 'not shown by the system (signed in without an account name)'
         fi
+        cl_share_after_text "$i"
+        cl_kv 'After a restart' "$CL_OUT"
     done
+    if [ "${#H_LOOSE[@]}" -gt 0 ] || [ "$H_B_READ" != 1 ]; then cl_head 'Set to come back after a restart, not connected right now'; fi
+    for i in "${!H_LOOSE[@]}"; do
+        [ "$i" -gt 0 ] && cl_blank
+        cl_share_set_lines "${H_LOOSE[i]}"
+    done
+    [ "$H_B_READ" = 1 ] || cl_line '??' 'Whether there are any could not be read: only root can look there. Start the toolbox with sudo.'
+    if [ "$rest" -gt 0 ]; then
+        cl_head 'Needs a look'
+        for i in "${!H_R_N[@]}"; do cl_share_rest_lines "$i"; done
+    fi
     cl_head 'The helper program'
     if [ "$H_HELPER" = 1 ]; then cl_line OK 'Installed: the helper program that connects Windows shared folders (the package cifs-utils).'
-    elif [ "$can" = 1 ]; then cl_line INFO 'Not installed yet: the helper program that connects Windows shared folders (the package cifs-utils). C offers to install it first.'
-    else cl_line INFO 'Not installed: the helper program that connects Windows shared folders (on most systems the package cifs-utils).'; fi
+    elif cl_pkg_can cifs-utils; then cl_line INFO 'Not installed yet: the helper program that connects Windows shared folders (the package cifs-utils). C offers to install it first.'
+    else cl_line INFO "Not installed yet: the helper program that connects Windows shared folders (the package cifs-utils). $CL_OUT"; fi
     if [ "$H_KERNEL" != 1 ]; then
         cl_share_part 'that part usually comes'
         cl_line WARN "The system of this computer cannot do Windows file sharing: its part for that (the kernel module cifs) is missing, so C cannot connect anything. $CL_OUT"
     fi
     cl_head 'Good to know'
-    cl_line INFO 'A connection made here lasts until this computer restarts, because this version of the toolbox does not store the password. After a restart: C again.'
+    cl_line INFO 'C asks whether the shared folder comes back after a restart. With yes, this computer connects it again by itself, and keeps the password in a file that only root can read. With no, the connection lasts until this computer restarts, and the password is not kept.'
     cl_line '' 'For C you need: the name or the address of the server, the name of the shared folder (the share: \\server\share), and a Windows account with its password that may use it.'
-    cl_line '' 'Nothing on this page is a change for Toolbox > Put it back. The way back is D: it disconnects, and the files on the server stay as they are.'
-    if [ "$can" = 0 ]; then
-        cl_line INFO 'This version of the toolbox shows the shared folders here, but connects and disconnects them only on systems of the Debian family (Ubuntu, Debian, Kali) and on Red Hat Enterprise Linux 10.'
-    fi
+    cl_line '' 'The way back is D: it disconnects, it deletes a password that was kept for it, and the files on the server stay as they are. In Toolbox > Put it back you only find the ones that come back after a restart.'
 }
 
 # ---- checks of typed values -----------------------------------------------------------
@@ -27873,26 +30983,27 @@ cl_share_dns() {
 }
 
 cl_share_noname() {
-    # cl_share_noname SERVER -> CL_OUT: plain words for "no computer of that name was found", with the DNS servers
-    # this computer asks
-    local server=$1
+    # cl_share_noname SERVER [again] -> CL_OUT: plain words for "no computer of that name was found", with the DNS servers
+    # this computer asks. again: it is about a shared folder that is set to come back, so nobody types the server now
+    local server=$1 way='or type the address of the server instead of its name.'
+    [ "${2:-}" != 'again' ] || way='or take this shared folder off with D, and connect it with the address of the server instead of its name.'
     cl_share_dns
     if [ -n "$CL_OUT" ]; then
-        CL_OUT="This computer cannot find a computer called $server: the name could not be turned into an address. For names it asks these DNS servers: $CL_OUT. If the DNS server of your lab (often the domain controller) is not among them, set it under Network and firewall > Network - or type the address of the server instead of its name."
+        CL_OUT="This computer cannot find a computer called $server: the name could not be turned into an address. For names it asks these DNS servers: $CL_OUT. If the DNS server of your lab (often the domain controller) is not among them, set it under Network and firewall > Network - $way"
     else
-        CL_OUT="This computer cannot find a computer called $server: the name could not be turned into an address, and no DNS server is set here that it could ask. Set one under Network and firewall > Network - or type the address of the server instead of its name."
+        CL_OUT="This computer cannot find a computer called $server: the name could not be turned into an address, and no DNS server is set here that it could ask. Set one under Network and firewall > Network - $way"
     fi
 }
 
 cl_share_reach() {
-    # cl_share_reach SERVER - 0 when the server answers on port 445, the port of Windows file sharing. Otherwise 1
-    # and CL_OUT says in plain words why not. Only looks; changes nothing.
+    # cl_share_reach SERVER [again] - 0 when the server answers on port 445, the port of Windows file sharing. Otherwise 1
+    # and CL_OUT says in plain words why not. Only looks; changes nothing. again: see cl_share_noname
     local server=$1 name out rc
     cl_share_short "$server" 100
     name=$CL_OUT
     if ! cl_is_ipv4 "$server" && cl_have getent; then
         cl_read -t 8 getent ahosts "$server"
-        if [ "$CL_RC" -ne 0 ] || [ -z "$CL_OUT" ]; then cl_share_noname "$name"; return 1; fi
+        if [ "$CL_RC" -ne 0 ] || [ -z "$CL_OUT" ]; then cl_share_noname "$name" "${2:-}"; return 1; fi
     fi
     cl_tcp_open "$server" 445 4 && return 0
     # it does not answer: once more, this time keeping what the system says, to tell the reasons apart
@@ -27900,7 +31011,7 @@ cl_share_reach() {
     rc=$?
     [ "$rc" -eq 0 ] && return 0
     case $out in
-        *'Name or service not known'* | *'Temporary failure in name resolution'*) cl_share_noname "$name" ;;
+        *'Name or service not known'* | *'Temporary failure in name resolution'*) cl_share_noname "$name" "${2:-}" ;;
         *'Connection refused'*) CL_OUT="$name is there, but it refuses connections on port 445, the port of Windows file sharing. So file sharing is not switched on at that computer - or it is not the file server." ;;
         *'Network is unreachable'*) CL_OUT="This computer has no way to reach $name: the address is in another network, and this computer has no gateway that leads there. Look at Network and firewall > Network." ;;
         *'No route to host'*) CL_OUT="No computer answers at $name. The address is wrong, or that computer is switched off or not connected to this network." ;;
@@ -27922,16 +31033,17 @@ cl_share_why() {
     done <<<"$out"
     cl_share_short "$H_SAID" 200
     H_SAID=${CL_OUT%.}
-    if [[ $out =~ mount\ error\(([0-9]+)\) ]]; then code=${BASH_REMATCH[1]}; fi
+    if cl_share_code "$out"; then code=$CL_OUT; fi
     if [ -z "$code" ] && [ "$rc" -eq 124 ]; then
         CL_OUT='The server did not answer within two minutes, so the toolbox stopped waiting.'
         return 0
     fi
     case $code in
-        13) CL_OUT="The server refused the sign-in: the account name or the password is wrong, or this account may not use the share $share. An account of a domain needs its domain (LAB\\name); for an account of the server itself leave the domain empty." ;;
+        13) CL_OUT="The server refused the sign-in: the account name or the password is wrong, the account is locked there at the moment, or it may not use the share $share. An account of a domain needs its domain (LAB\\name); for an account of the server itself leave the domain empty." ;;
         2) CL_OUT="The server has no share called $share. Check the spelling: it is the part after the server name in \\\\server\\share." ;;
         112) CL_OUT='The server did not answer when the connection was set up. It did answer on port 445 a moment ago, so it may be an old server or storage box that only speaks the first, unsafe version of Windows file sharing (SMB1) - this computer refuses that version on purpose. If so, that is fixed on the server: switch on the newer versions there (SMB 2 or 3). Otherwise try again in a moment.' ;;
         110 | 113 | 115) CL_OUT='The server did not answer when the connection was set up. It may be switched off or very busy, or the network to it dropped.' ;;
+        111) CL_OUT='The server refused the connection on port 445, the port of Windows file sharing. A moment ago it still took one, so its file sharing was probably just stopped or started. Try again in a moment.' ;;
         95 | 121) CL_OUT='The server only speaks an old, unsafe version of Windows file sharing (SMB1), and this computer refuses to use it. That is fixed on the server: switch on the newer versions there (SMB 2 or 3).' ;;
         16) CL_OUT="The folder $where is in use already: something is connected there, or a program is working in it. Choose another place, or try again when it is free." ;;
         79)
@@ -27946,6 +31058,11 @@ cl_share_why() {
         128) CL_OUT='The server says this account is switched off (disabled). Ask whoever runs the server.' ;;
         *)
             H_KNOWN=0
+            if [ "$code" = 5 ] && cl_share_must_change; then
+                H_KNOWN=1
+                CL_OUT='The server wants a new password for this account first (the setting "User must change password at next logon"). Sign in to Windows with that account once and set a new password, or have that setting taken away on the server. Then try again.'
+                return 0
+            fi
             case $out in
                 *'cifs filesystem not supported'*)
                     H_KNOWN=1
@@ -27965,30 +31082,454 @@ cl_share_why() {
     return 0
 }
 
+# ---- comes back after a restart: the files --------------------------------------------------
+
+cl_share_program() {
+    # cl_share_program //server/share WHERE OPTIONS MARK -> CL_OUT: the small program that connects one shared folder and
+    # tries again until that works. The /bin/sh of each system runs it (dash and bash), started by the service of
+    # cl_share_service. None of the four values can have a ' in it. The page reads them again (cl_share_sets), so the form
+    # of these lines stays.
+    #
+    # - It must not lock the account of somebody whose password was changed on the server. So a refused sign-in is tried
+    #   three times in all, 60 seconds after the first and 300 seconds after the second one. Three and not one, because a
+    #   Windows server that is still starting refuses the right password, too, for up to half a minute.
+    # - That count belongs to the Windows account, not to the folder: it lies in the file MARK, the same one for all shared
+    #   folders of that account, and they sign in one after the other (flock). /run is empty after a restart: then there
+    #   are three new tries. The time comes from /proc/uptime, because the clock jumps after a start.
+    # - The file says "COUNT WHEN", and "COUNT WHEN try" while a sign-in is under way: noted before it is made, so that one
+    #   that is cut off in the middle counts, too, and that there is none when it cannot be noted (/run is full). The
+    #   toolbox keeps to the same for its own sign-ins: cl_share_try.
+    # - Everything else (no answer, the name is not found ...) is tried again without end.
+    # - What it prints last is what the page shows as the reason. The page knows its sentences: see cl_share_reason.
+    local body
+    IFS= read -r -d '' body <<'END'
+
+LC_ALL=C
+export LC_ALL
+last=''
+refused=''
+tries=0
+known=0
+
+say() {
+    # a message goes to the system log only when it is another one than the last
+    if [ "$1" != "$last" ]; then printf '%s\n' "$1"; fi
+    last=$1
+}
+
+seconds() {
+    # -> now: the seconds since this computer started
+    read -r now rest </proc/uptime
+    now=${now%%.*}
+}
+
+note() {
+    # note [try] - writes the count of this account and the time of its last refusal; "try": a sign-in is under way
+    if [ "$count$1" = 0 ]; then true >"$mark"; else echo "$count $when${1:+ $1}" 2>/dev/null >"$mark"; fi
+}
+
+while :; do
+    # connected already? Or is something else connected there?
+    kind=$(findmnt -rn -o FSTYPE -M "$where" | tail -n 1)
+    case $kind in
+        '') ;;
+        cifs | smb3) exit 0 ;;
+        *) say "Something else is connected at $where (its kind is $kind)."; exit 1 ;;
+    esac
+
+    # the folder: made when it is missing, and nothing is ever connected over files
+    if [ ! -d "$where" ] && ! said=$(mkdir -p -- "$where" 2>&1); then say "The folder $where could not be made ($said)."; exit 1; fi
+    if ! inside=$(ls -A -- "$where" 2>&1); then say "The folder $where could not be looked into ($inside)."; exit 1; fi
+    if [ -n "$inside" ]; then say "The folder $where has files in it, and nothing is connected over files."; exit 1; fi
+
+    # one sign-in at a time for this account. Its file says how many the server has refused, and when the last one was.
+    # (only root can open that file: whoever can open it can hold the lock)
+    ( umask 077; : >>"$mark" ) 2>/dev/null
+    exec 9>>"$mark"
+    if ! flock -w 90 9; then
+        exec 9>&-
+        say 'Another sign-in of this account has not ended yet: the next try comes a little later.'
+        sleep 10
+        continue
+    fi
+    # (the wait may have been long: has somebody connected it by now?)
+    if findmnt -rn -o FSTYPE -M "$where" >/dev/null; then exec 9>&-; continue; fi
+    read -r count when cut <"$mark"
+    case $count in '' | *[!0-9]*) count=0 ;; esac
+    case $when in '' | *[!0-9]*) when=0 ;; esac
+    seconds
+    # one that was cut off in the middle: nobody saw how it ended, so it counts as refused
+    if [ "$cut" = try ]; then count=$((count + 1)); when=$now; note; fi
+    # what this program knows itself counts in any case, also when that file was emptied
+    if [ "$count" -lt "$known" ]; then count=$known; when=$known_at; fi
+    case $count in
+        0) pause=0 ;;
+        1) pause=60 ;;
+        2) pause=300 ;;
+        *)
+            [ -z "$refused" ] || refused=" (mount error(${refused##*mount error(})"
+            say "The server refused the sign-in three times$refused, so this computer stopped trying. The toolbox helps: Windows shared folder, C."
+            exit 1
+            ;;
+    esac
+    left=$((when + pause - now))
+    if [ "$count" -gt 0 ] && [ "$left" -gt 0 ]; then
+        exec 9>&-
+        # (its own refusal says more than this sentence, so it stays the last word)
+        if [ -z "$refused" ] || [ "$last" != "$refused" ]; then say 'The server refused a sign-in of this account a moment ago: the next try comes a little later.'; fi
+        sleep "$left"
+        continue
+    fi
+
+    if ! note try; then
+        exec 9>&-
+        say 'Nothing can be written to /run (is it full?), so refused sign-ins could not be counted. Until that works again there is no sign-in.'
+        sleep 30
+        continue
+    fi
+    said=$(timeout 60 mount -t cifs -o "$options" "$what" "$where" 2>&1 9>&-)
+    code=$?
+    said=$(printf '%s\n' "$said" | sed '/^Refer to the mount/d' | tr '\n' ' ')
+    said=${said% }
+    case $code:$said in
+        0:*) ;;
+        *'error(13)'* | *'error(126)'* | *'error(127)'* | *'error(128)'* | *'error(129)'*)
+            seconds
+            count=$((count + 1))
+            when=$now
+            known=$count
+            known_at=$now
+            note
+            exec 9>&-
+            refused=$said
+            # (after the third one the next round says it, and that it is over)
+            if [ "$count" -lt 3 ]; then say "$said"; fi
+            continue
+            ;;
+    esac
+    note
+    exec 9>&-
+    if [ "$code" = 0 ]; then say connected; exit 0; fi
+    if [ -z "$said" ]; then
+        said="The program mount ended with the code $code and gave no reason."
+        [ "$code" != 124 ] || said='No answer from the server within 60 seconds.'
+    fi
+
+    # anything else: again and again, quickly at first
+    say "$said"
+    tries=$((tries + 1))
+    if [ "$tries" -le 20 ]; then sleep 3
+    elif [ "$tries" -le 74 ]; then sleep 10
+    else sleep 30; fi
+done
+END
+    CL_OUT="# Written by the CyberLAB Toolbox for Linux, page Windows shared folder. To take it away: D on that page.
+# It connects one shared folder of a Windows server when this computer starts, and tries again until that works.
+# The toolbox reads the next four lines, too: please leave them as they are.
+what='$1'
+where='$2'
+options='$3'
+mark='$4'
+${body%$'\n'}"
+}
+
+cl_share_service() {
+    # cl_share_service N WHERE -> CL_OUT: the service that runs the small program of shared folder N at each start of the
+    # computer. Once the folder is connected the program ends and the service counts as active; the system itself
+    # disconnects the folder when the computer shuts down, before the network goes.
+    CL_OUT="# Written by the CyberLAB Toolbox for Linux, page Windows shared folder. To take it away: D on that page.
+[Unit]
+Description=Windows shared folder $2 (CyberLAB toolbox)
+After=network.target remote-fs-pre.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+RemainAfterExit=yes
+ExecStart=/bin/sh $H_KEEP/share-$1.sh
+
+[Install]
+WantedBy=multi-user.target"
+}
+
+cl_share_mark() {
+    # cl_share_mark DOMAIN USER SERVER -> CL_OUT: the file in which the refused sign-ins of this Windows account are
+    # counted. The same account has the same file, whichever shared folder it is for; an account without a domain
+    # belongs to its server. (Windows does not tell capital and small letters apart in these names.)
+    local LC_ALL=C who
+    who="//${3,,}/${2,,}"
+    if [ -n "$1" ]; then who="${1,,}\\${2,,}"; fi
+    CL_OUT=$(printf '%s' "$who" | cksum 2>/dev/null)
+    CL_OUT=${CL_OUT%% *}
+    [[ $CL_OUT =~ ^[0-9]+$ ]] || CL_OUT=0
+    CL_OUT="/run/cyberlab-share-$CL_OUT"
+}
+
+cl_share_refusals() {
+    # cl_share_refusals MARK -> CL_OUT: how many sign-ins of that account the server has refused since this computer started
+    local count='' rest
+    { read -r count rest <"$H_ROOT$1"; } 2>/dev/null
+    [[ $count =~ ^[0-9]{1,6}$ ]] || count=0
+    CL_OUT=$((10#$count))
+}
+
+cl_share_count() {
+    # cl_share_count MARK add|clear - one refused sign-in more, or back to none, after a new password has worked. The file
+    # itself stays and the lock is kept to: another service may be in the middle of a try with that account. 1 when it did not work
+    local lock='( umask 077; : >>"$1" ) 2>/dev/null; exec 9>>"$1"; flock -w 90 9 || exit 1; '
+    if [ "$2" = 'clear' ]; then cl_run sh -c "$lock"': >"$1"' _ "$H_ROOT$1"; return; fi
+    cl_run sh -c "$lock"'read -r n rest <"$1"; case $n in "" | *[!0-9]*) n=0 ;; esac; read -r now rest <"$2"; echo "$((n + 1)) ${now%%.*}" >"$1"' _ "$H_ROOT$1" "$H_ROOT/proc/uptime"
+}
+
+cl_share_try() {
+    # cl_share_try MARK MOST OPTIONS //server/share WHERE - one sign-in of the toolbox itself for a shared folder that is set to
+    # come back, by the rules of the small programs (cl_share_program): one at a time for the account of MARK, noted before it is
+    # made, and counted when the server refuses it. So its service can go on meanwhile. -> CL_OUT and CL_RC of the helper
+    # program; or there was no sign-in, and CL_RC says why:
+    #   90  another sign-in of that account has not ended in time    91  something is connected at WHERE by now
+    #   92  MOST were refused already                                93  it cannot be noted
+    cl_run -t 225 sh -c '( umask 077; : >>"$1" ) 2>/dev/null || exit 93
+exec 9>>"$1"
+flock -w 90 9 || exit 90
+if findmnt -rn -o FSTYPE -M "$5" >/dev/null; then exit 91; fi
+read -r n at cut <"$1"
+case $n in "" | *[!0-9]*) n=0 ;; esac
+case $at in "" | *[!0-9]*) at=0 ;; esac
+refused() { n=$((n + 1)); read -r at rest <"$6"; at=${at%%.*}; }
+if [ "$cut" = try ]; then refused "$@"; echo "$n $at" >"$1"; fi
+[ "$n" -lt "$2" ] || exit 92
+echo "$n $at try" 2>/dev/null >"$1" || exit 93
+said=$(timeout 120 mount -t cifs -o "$3" "$4" "$5" 2>&1 9>&-)
+rc=$?
+case $rc:$said in
+    0:*) ;;
+    *"error(13)"* | *"error(126)"* | *"error(127)"* | *"error(128)"* | *"error(129)"*) refused "$@" ;;
+esac
+if [ "$n" = 0 ]; then : >"$1"; else echo "$n $at" >"$1"; fi
+printf "%s\n" "$said"
+exit "$rc"' _ "$H_ROOT$1" "$2" "$3" "$4" "$5" "$H_ROOT/proc/uptime"
+}
+
+cl_share_keep() {
+    # 0 when the folder for the sign-ins can be used: it is not there yet, or it is a real folder that belongs to root and
+    # that only root can open. Otherwise CL_OUT says what is wrong with it: 1 other rights, 2 it is no folder at all.
+    local dir="$H_ROOT$H_KEEP"
+    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then CL_OUT=''; return 0; fi
+    if [ -L "$dir" ] || [ ! -d "$dir" ]; then CL_OUT="$H_KEEP is there already, and it is not a folder"; return 2; fi
+    if cl_read stat -c '%u %a' -- "$dir" && [ "$CL_OUT" = '0 700' ]; then CL_OUT=''; return 0; fi
+    CL_OUT="the folder $H_KEEP is there already, and it is not one that only root can open"
+    return 1
+}
+
+cl_share_login() {
+    # cl_share_login FILE USER DOMAIN - writes the sign-in into FILE, which only root can read. The password is in H_SECRET.
+    # Not with cl_write_file: that one writes the number of characters into the log, and so the length of the password.
+    local text="username=$2"
+    if [ -n "$3" ]; then text+=$'\n'"domain=$3"; fi
+    cl_run_in "$text"$'\n'"password=$H_SECRET" sh -c 'umask 077; rm -f -- "$1" && cat >"$1"' _ "$1"
+}
+
+cl_share_files() {
+    # cl_share_files N -> H_FILES: everything that belongs to shared folder N
+    local units="$H_ROOT/etc/systemd/system" keep="$H_ROOT$H_KEEP"
+    H_FILES=("$units/multi-user.target.wants/cyberlab-share-$1.service" "$units/cyberlab-share-$1.service" "$keep/share-$1.sh" "$keep/share-$1.login.new" "$keep/share-$1.login")
+}
+
+cl_share_notes() {
+    # The open records of this page in "Put it back" -> H_NOTES[N], the record of shared folder N. (With lists of its own: the
+    # page "Put it back" may be going through the real ones.)
+    local i
+    local -a CL_U_DIR=() CL_U_TEXT=() CL_U_TAG=() CL_U_WHEN=()
+    H_NOTES=()
+    cl_undo_list
+    for i in "${!CL_U_DIR[@]}"; do
+        if [ "${CL_U_TAG[i]}" = 'share' ] && cl_undo_get "${CL_U_DIR[i]}" number && [[ $CL_OUT =~ ^[1-9][0-9]{0,3}$ ]]; then H_NOTES[CL_OUT]=${CL_U_DIR[i]}; fi
+    done
+    return 0
+}
+
+cl_share_number() {
+    # -> CL_OUT: the lowest number from 1 that no shared folder has. A number that still stands in "Put it back" is not free
+    # either: putting that record back would take away the files of the new one.
+    local n file used
+    cl_share_notes
+    for ((n = 1; n < 1000; n++)); do
+        [ -z "${H_NOTES[n]:-}" ] || continue
+        cl_share_files "$n"
+        used=0
+        for file in "${H_FILES[@]}"; do if [ -e "$file" ] || [ -L "$file" ]; then used=1; fi; done
+        if [ "$used" = 0 ]; then CL_OUT=$n; return 0; fi
+    done
+    CL_OUT='there is no free number for it'
+    return 1
+}
+
+cl_share_end() {
+    # cl_share_end N - the files of shared folder N are gone: its service is stopped, the system forgets that service, and the
+    # folder of the toolbox goes when it is empty. What is connected stays connected. 1 when something did not work: CL_OUT
+    local unit="cyberlab-share-$1.service" keep="$H_ROOT$H_KEEP" why=''
+    local load
+    cl_read -t 5 systemctl show -p LoadState --value "$unit"
+    load=$CL_OUT
+    cl_share_unit "$1"
+    # (a try that did not get as far as the service has nothing to stop. Red Hat 9.0, systemd 250: a service that still runs is "not-found" as soon
+    # as its file is gone)
+    if [ "$load" != 'not-found' ] || [[ $H_U_ACT == @(active|activating|reloading|deactivating|failed) ]]; then
+        case $H_U_ACT in active | activating | reloading | deactivating) cl_run systemctl stop "$unit" || why="the service $unit could not be stopped" ;; esac
+        cl_run systemctl daemon-reload || why="${why:+$why; }the system could not be told that the service $unit is gone"
+        cl_share_unit "$1"
+        # (looked at once more: before the reload Red Hat 9.0 only answers "Access denied" about a service whose file is gone, so it can still run)
+        case $H_U_ACT in
+            active | activating | reloading | deactivating) cl_run systemctl stop "$unit" || why="${why:+$why; }the service $unit could not be stopped" ;;
+            failed) cl_run systemctl reset-failed "$unit" ;;
+        esac
+    fi
+    if cl_share_dir_empty "$keep"; then cl_run rmdir -- "$keep"; fi
+    CL_OUT=$why
+    [ -z "$why" ]
+}
+
+cl_undo_warn_share() {
+    # cl_undo_warn_share RECORD -> CL_OUT: what the question of "Put it back" adds about this shared folder. (Read here and now: the
+    # lists of the page are empty when it was not opened)
+    local text='What is connected right now stays connected.'
+    if cl_undo_get "${1:-}" number && [[ $CL_OUT =~ ^[1-9][0-9]{0,3}$ ]] && cl_share_data "$CL_OUT"; then
+        text='The shared folder stays connected until this computer restarts, or until D on the page Windows shared folder disconnects it. After that it does not come back.'
+        if cl_share_mounts && ! cl_share_is_on "$H_D_WHAT" "$H_D_WHERE"; then text='The shared folder is not connected right now, and this computer stops trying.'; fi
+    fi
+    CL_OUT="$text The password that is kept for it is deleted from this computer. The files on the server are not touched."
+}
+
+cl_undo_after_share() {
+    # After the files of a record of this page are gone: the rest of it goes, too
+    if ! cl_undo_get "${1:-}" number || ! [[ $CL_OUT =~ ^[1-9][0-9]{0,3}$ ]]; then CL_OUT='the record does not say which service it was'; return 1; fi
+    cl_share_end "$CL_OUT"
+}
+
+cl_share_remove() {
+    # cl_share_remove N - shared folder N does not come back any more: its service, its small program and its sign-in go.
+    # Through its record in "Put it back" when there is one, so that it is not offered there any more; without one the same
+    # steps directly. 1 when something stayed: CL_OUT names it
+    local n=$1 file bad=''
+    cl_share_notes
+    if [ -n "${H_NOTES[n]:-}" ]; then cl_put_back "${H_NOTES[n]}"; return; fi
+    cl_share_files "$n"
+    for file in "${H_FILES[@]}"; do
+        [ -e "$file" ] || [ -L "$file" ] || continue
+        cl_run rm -f -- "$file" || bad+="${bad:+; }could not delete $file"
+    done
+    cl_share_end "$n" || bad+="${bad:+; }$CL_OUT"
+    CL_OUT=$bad
+    [ -z "$bad" ]
+}
+
+cl_share_begin() {
+    # cl_share_begin UNC WHERE USER DOMAIN - the first half of "comes back after a restart": a number, the record for "Put it
+    # back", the folder of the toolbox, and the file with the sign-in (the password is in H_SECRET) -> H_N, the number, and
+    # H_NOTE, the record. 1 when that did not work: CL_OUT says why, and nothing of it is left (or what is)
+    local why=''
+    H_N=''; H_NOTE=''
+    cl_share_number || { CL_OUT+='. Nothing was changed'; return 1; }
+    H_N=$CL_OUT
+    cl_share_files "$H_N"
+    # (before the first file is written: so the record never holds a password)
+    if ! cl_undo_begin share "Windows shared folder $2: $1 set to come back after a restart"; then CL_OUT='the note for Put it back could not be saved. Nothing was changed'; return 1; fi
+    H_NOTE=$CL_UNDO_DIR
+    if ! { cl_undo_note number "$H_N" && cl_undo_save "${H_FILES[@]}" && cl_undo_end; }; then cl_undo_drop; CL_OUT='the note for Put it back could not be saved. Nothing was changed'; return 1; fi
+    H_OPEN=1
+    if [ ! -d "$H_ROOT$H_KEEP" ] && ! cl_run mkdir -m 0700 -- "$H_ROOT$H_KEEP"; then why="the folder $H_KEEP could not be made"
+    elif [ "$CL_DRYRUN" != 1 ] && ! cl_share_keep; then why=$CL_OUT
+    elif ! cl_share_login "$H_ROOT$H_KEEP/share-$H_N.login" "$3" "$4"; then why='the file for the password could not be written'; fi
+    [ -n "$why" ] || return 0
+    if cl_share_drop; then CL_OUT="$why. Nothing was changed"; else CL_OUT="$why. But $CL_OUT: D on this page takes away what is left"; fi
+    return 1
+}
+
+cl_share_finish() {
+    # cl_share_finish //server/share WHERE OPTIONS MARK - the second half, once the folder is connected: the small program and
+    # its service, switched on for each start and started now (it sees the connection and ends well). 1 when that did not
+    # work: CL_OUT says why, and what became of the password
+    local unit="cyberlab-share-$H_N.service" why='' said
+    cl_share_program "$1" "$2" "$3" "$4"
+    if ! cl_write_file "$H_ROOT$H_KEEP/share-$H_N.sh" 0600 "$CL_OUT"; then CL_OUT=''; why='the small program for it could not be written'
+    else
+        cl_share_service "$H_N" "$2"
+        if ! cl_write_file "$H_ROOT/etc/systemd/system/$unit" 0644 "$CL_OUT"; then CL_OUT=''; why='the service for it could not be written'
+        elif ! cl_run systemctl daemon-reload; then why='the system could not read the new service'
+        elif ! cl_run systemctl enable "$unit"; then why='the service for it could not be switched on'
+        elif ! cl_run systemctl start "$unit"; then why='the service for it did not start'; fi
+    fi
+    if [ -z "$why" ]; then H_OPEN=0; return 0; fi
+    if [ -n "$CL_OUT" ]; then cl_hide "${CL_OUT##*$'\n'}"; cl_share_short "$CL_OUT" 160; said=$CL_OUT; why+=" (the system said: ${said%.})"; fi
+    if cl_share_drop; then CL_OUT="$why. The password is not kept."
+    else CL_OUT="$why. But not everything that was made for it is gone: $CL_OUT. D on this page takes away what is left."; fi
+    return 1
+}
+
+cl_share_drop() {
+    # It did not work: everything that cl_share_begin and cl_share_finish wrote is taken away, and then the record, too. 1 when
+    # something stayed: CL_OUT names it (the page finds it without the record: cl_share_rests)
+    local rc=0 why=''
+    cl_put_back "$H_NOTE" || { rc=1; why=$CL_OUT; }
+    H_OPEN=0
+    CL_UNDO_DIR=$H_NOTE
+    cl_undo_drop
+    CL_OUT=$why
+    return "$rc"
+}
+
+cl_share_exit() {
+    # The toolbox ends (called by cl_at_exit), perhaps in the middle of C: somebody has closed the window. Then no password
+    # stays behind that nothing uses. What is connected stays connected
+    [ -z "$H_TYPED" ] || rm -f -- "$H_TYPED" 2>/dev/null
+    H_TYPED=''
+    [ "$H_OPEN" = 1 ] || return 0
+    cl_share_drop
+    # (cl_run has switched Ctrl+C on again)
+    trap '' INT
+}
+
 # ---- C: connect -----------------------------------------------------------------------
 
 cl_share_connect_failed() {
-    # cl_share_connect_failed EXIT-CODE OUTPUT WHERE SHARE - the helper program could not connect: takes away the
-    # folders that were made for it a moment ago (H_MADE, the deepest first) and says in plain words why.
-    local rc=$1 out=$2 where=$3 share=$4 dir gone=1 why text said=''
-    for dir in ${H_MADE[@]+"${H_MADE[@]}"}; do
-        [ -d "$dir" ] || continue
-        cl_run rmdir -- "$dir" || gone=0
-    done
+    # cl_share_connect_failed EXIT-CODE OUTPUT WHERE SHARE [MORE [B]] - the helper program could not connect: takes away the
+    # folders that were made for it a moment ago (H_MADE, the deepest first; not with H_STAY=1) and says in plain words why.
+    # MORE: a sentence about the password that is kept for it. B: it is one of the lists H_B_*, so nobody has typed the server
+    # or the place just now.
+    local rc=$1 out=$2 where=$3 share=$4 dir gone=1 why text said='' more='The system log of this computer has more technical details: sudo dmesg'
+    if [ "$H_STAY" != 1 ]; then
+        for dir in ${H_MADE[@]+"${H_MADE[@]}"}; do
+            [ -d "$dir" ] || continue
+            cl_run rmdir -- "$dir" || gone=0
+        done
+    fi
     cl_share_why "$rc" "$out" "$share" "$where"
     why=$CL_OUT
-    if [ "${#H_MADE[@]}" -eq 0 ]; then text='Nothing was changed.'
+    if [ -n "${6:-}" ]; then
+        # (90 to 93: there was no sign-in, see cl_share_try)
+        case $rc in 90 | 91 | 93) more='' ;; esac
+        case $rc in
+            90) why='Another sign-in with this account from this computer has not ended yet, and there is only one at a time. Try it again in a moment.' ;;
+            91) why="Something else was connected at its place a moment ago, the folder $where. Try it again." ;;
+            93) why='Nothing can be written to /run (is it full?), so a refused sign-in could not be counted, and the account could get locked. So there was none. The command df -h /run shows how full it is.' ;;
+            *) if [ -n "$out" ]; then cl_share_reason "$6" "$out"; why=$CL_OUT; fi ;;
+        esac
+    fi
+    if [ "${#H_MADE[@]}" -eq 0 ]; then text=$H_NONE
+    elif [ "$H_STAY" = 1 ]; then text="The empty folder $where stays for the next try."
     elif [ "$gone" = 1 ]; then text='Nothing is left behind: the folder that was made for it a moment ago is gone again.'
     else text="The folder $where that was made for it could not be removed again. It is empty and does no harm."; fi
+    text+="${5:+ $5}"
     if [ "$H_KNOWN" = 1 ] && [ -n "$H_SAID" ]; then said="In the helper program's own words: $H_SAID. "; fi
-    cl_note FAIL 'Not connected' "$why" "$text" "${said}The system log of this computer has more technical details: sudo dmesg"
+    cl_note FAIL 'Not connected' "$why" "$text" ${more:+"$said$more"}
     return 0
 }
 
 cl_share_connect_worked() {
-    # cl_share_connect_worked WHERE UNC WHO-CAN-USE-IT - it is connected: reads its top folder as a real check and
-    # says what was done.
-    local where=$1 unc=$2 who=$3 n=0 text kind='OK'
+    # cl_share_connect_worked WHERE UNC WHO-CAN-USE-IT [BACK [MORE]] - it is connected: reads its top folder as a real check
+    # and says what was done. BACK: yes = it comes back after a restart, '' = it does not, else a sentence that says why not.
+    # MORE: a sentence about other shared folders (when it begins with "But", something did not work)
+    local where=$1 unc=$2 who=$3 back=${4:-} n=0 text kind='OK' last
     cl_read -t 8 ls -A -- "$where"
     case $CL_RC in
         0)
@@ -28002,21 +31543,30 @@ cl_share_connect_worked() {
         124) kind='WARN'; text='It is connected, but its top folder did not answer within 8 seconds. The server may be slow: look into the folder again in a moment.' ;;
         *) kind='WARN'; text='It is connected, but its top folder cannot be read. This account probably may not look into the share: ask whoever runs the server.' ;;
     esac
-    cl_note "$kind" 'Connected' "$unc now shows up on this computer as the folder $where." "$text" "$who" 'It stays until this computer restarts (the password is not stored): then connect it again with C. To disconnect it earlier: D on this page.'
+    case $back in
+        yes) last='When this computer starts, it connects the shared folder again by itself. D on this page disconnects it and deletes the password that is kept for it.' ;;
+        '') last='It stays until this computer restarts (the password is not stored): then connect it again with C. To disconnect it earlier: D on this page.' ;;
+        *) kind='WARN'; last=$back ;;
+    esac
+    [[ ${5:-} != 'But '* ]] || kind='WARN'
+    cl_note "$kind" 'Connected' "$unc now shows up on this computer as the folder $where." "$text" "$who" "$last" ${5:+"$5"}
     return 0
 }
 
 cl_share_connect_now() {
     # Asks everything, looks whether the server answers, shows the plan, then connects. The password is in H_SECRET.
-    local server share user domain who unc name where offer text access='rw' owner='' uid gid opts can dir rc out
-    local -a plan=()
-    H_MADE=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
+    local server share user domain who unc name where offer text access='rw' owner='' uid gid opts can dir rc out back=0 last='' b mark more=''
+    local -a plan=() items=()
+    H_MADE=(); H_NOTE=''; H_STAY=0; H_NONE='Nothing was changed.'
     if [ "$H_KERNEL" != 1 ]; then
         cl_note FAIL 'Not possible on this computer yet' 'The system of this computer cannot do Windows file sharing: its part for that (the kernel module cifs) is missing. The page says which package usually brings it. Nothing was changed.'
         return 0
     fi
     if ! cl_share_helper; then
+        if ! cl_pkg_can cifs-utils; then
+            cl_note INFO 'The helper program is missing' 'To connect a folder that a Windows server shares, this computer needs the small helper program mount.cifs (package cifs-utils), and it is not installed.' "$CL_OUT" 'After that C connects a folder. Nothing was changed.'
+            return 0
+        fi
         cl_busy 'Looking at what has to be installed...'
         text='The package tool could not say how much that is.'
         if cl_pkg_plan cifs-utils; then text="To install: $CL_OUT."; elif [ -n "$CL_OUT" ]; then text=$CL_OUT; fi
@@ -28029,6 +31579,18 @@ cl_share_connect_now() {
             cl_note FAIL 'Not installed' 'The package cifs-utils is installed, but its helper program (mount.cifs) is still not there. No shared folder can be connected.'
             return 0
         fi
+    fi
+
+    # one that is set to come back and is not connected right now? Then: that one, or another one
+    if [ "${#H_LOOSE[@]}" -gt 0 ]; then
+        for b in "${H_LOOSE[@]}"; do
+            cl_share_unc "${H_B_WHAT[b]}"; cl_share_short "$CL_OUT" 60; text=$CL_OUT
+            cl_share_short "${H_B_WHERE[b]}" 50
+            items+=("$text at $CL_OUT: connect it again")
+        done
+        items+=('Another shared folder')
+        cl_pick 'Which shared folder do you want to connect?' "${items[@]}" || return 0
+        if [ "$CL_PICK" -lt "${#H_LOOSE[@]}" ]; then cl_share_again "${H_LOOSE[CL_PICK]}"; return 0; fi
     fi
 
     cl_ask 'Which server shares the folder? Type its name (like fileserver) or its address (like 10.0.0.10). You can also paste the whole \\server\share' '' cl_share_split 'Type the name of a server (letters, digits, hyphens, dots), its address like 10.0.0.10, or \\server\share. A folder inside a share (\\server\share\folder) cannot be given.' || return 0
@@ -28054,11 +31616,24 @@ cl_share_connect_now() {
         cl_trim "$CL_ANSWER"
         domain=$CL_OUT
     fi
-    who=$user
-    [ -n "$domain" ] && who="$domain\\$user"
-    cl_share_short "$who" 62
+    cl_share_who "$domain" "$user"
     who=$CL_OUT
-    cl_ask_secret "Password of $who on the Windows side. It is used this once and not stored" || return 0
+    cl_share_mark "$domain" "$user" "$server"
+    mark=$CL_OUT
+    # asked before the password: the person knows then what happens to it
+    if cl_confirm "Shall $unc come back after a restart?" 'Y: When this computer starts, it connects the shared folder again by itself, also when the server starts later.' "For that, the password of $who is kept on this computer, in a file that only root can read. Every copy that is made of this VM (a template, a snapshot) holds that file, too." 'N: It stays until this computer restarts, and the password is not kept.'; then
+        back=1
+        cl_share_keep; rc=$?
+        if [ "$rc" != 0 ]; then
+            text="Does nothing else need that folder? Then this makes it usable: sudo chown root:root $H_KEEP; sudo chmod 700 $H_KEEP"
+            [ "$rc" != 2 ] || text='Does nothing else need it? Then move it to another place or delete it, and press C again.'
+            cl_note WARN 'It cannot come back after a restart' "The password would have to lie in the folder $H_KEEP. But $CL_OUT, so the toolbox puts no password there." 'You can still connect it until this computer restarts: go on for that, or press Esc at the next question.' "$text"
+            back=0
+        fi
+    elif [ "$CL_ESC" = 1 ]; then return 0; fi
+    text='It is used this once and not stored'
+    [ "$back" = 0 ] || text='It is kept in a file that only root can read'
+    cl_ask_secret "Password of $who on the Windows side. $text" || return 0
     H_SECRET=$CL_SECRET
     CL_SECRET=''
     if [ -z "$H_SECRET" ]; then
@@ -28073,7 +31648,7 @@ cl_share_connect_now() {
         cl_trim "$CL_ANSWER"
         where=${CL_OUT%/}
         cl_share_mounts
-        cl_share_where_ok "$where" && break
+        cl_share_where_free "$where" && cl_share_where_ok "$where" && break
         cl_note WARN 'Not that place' "$CL_OUT" 'Nothing was changed.'
         [ "$CL_TESTMODE" = 1 ] && return 0
         offer=$where
@@ -28104,7 +31679,11 @@ cl_share_connect_now() {
     else plan+=('- this computer may only read the files there (read-only)'); fi
     if [ -n "$owner" ]; then plan+=("- on this computer $CL_PERSON can use them without sudo")
     else plan+=('- on this computer only root can use them (with sudo)'); fi
-    cl_confirm 'Connect this shared folder now?' "$(printf '%s\n' "${plan[@]}")" 'It stays until this computer restarts or D disconnects it. "Toolbox > Put it back" cannot undo this: D is the way back.' || return 0
+    if [ "$back" = 1 ]; then
+        plan+=('- it comes back after a restart, and the password is kept in a file that only root can read')
+        text='D disconnects it and deletes that file. "Toolbox > Put it back" takes only the coming back away.'
+    else text='It stays until this computer restarts or D disconnects it. "Toolbox > Put it back" cannot undo this: D is the way back.'; fi
+    cl_confirm 'Connect this shared folder now?' "$(printf '%s\n' "${plan[@]}")" "$text" || return 0
 
     # look once more right before: the question may have stood open for a while
     cl_share_mounts
@@ -28112,41 +31691,328 @@ cl_share_connect_now() {
         cl_note WARN 'Not that place' "$CL_OUT" 'Nothing was changed.'
         return 0
     fi
-    # the folders that are not there yet (the deepest first), so that a failed try can take away exactly what it made
-    dir=$where
+    cl_busy "Connecting $unc..."
+    if ! cl_share_make "$where"; then cl_note FAIL 'Not connected' "$CL_OUT" 'Nothing was connected.'; return 0; fi
+    # (echo_interval: it asks a silent server every 10 seconds whether it is still there. Without it a disconnect hangs
+    # for three minutes when the server is gone, and so does a shutdown of this computer)
+    opts="${owner}file_mode=0660,dir_mode=0770,iocharset=utf8,vers=default,port=445,echo_interval=10,$access"
+    if [ "$back" = 1 ]; then
+        # it comes back: the connection is made with the file that is kept, so the file is proven, with one sign-in and not two
+        if ! cl_share_begin "$unc" "$where" "$user" "$domain"; then
+            text=$CL_OUT
+            cl_share_unmake
+            cl_note FAIL 'Not connected' "The password could not be kept on this computer: $text." 'With N at the question about the restart it can be connected without that.'
+            return 0
+        fi
+        opts="credentials=$H_KEEP/share-$H_N.login,$opts"
+        cl_run mount -t cifs -o "$opts" "//$server/$share" "$where"
+    else
+        # the password reaches the helper program through standard input and its environment: never a command line, never a file
+        text="username=$user"
+        [ -n "$domain" ] && text+=",domain=$domain"
+        opts="$text,$opts"
+        cl_run_in "$H_SECRET" sh -c 'IFS= read -r PASSWD; export PASSWD; exec mount -t cifs "$@"' _ "//$server/$share" "$where" -o "$opts"
+    fi
+    rc=$CL_RC
+    out=$CL_OUT
+    # (refused? Then it counts, too, when this computer has counted sign-ins of that account since its start: other shared folders may use it)
+    if [ "$rc" != 0 ] && cl_share_refused "$out" && [ -e "$H_ROOT$mark" ]; then cl_share_count "$mark" add; fi
+    # what counts is whether it is connected now, not only what the helper program reported
+    cl_share_state "$where"
+    if [ "$CL_DRYRUN" = 1 ] || [ "$CL_OUT" = 'ours' ] || { [ "$CL_OUT" = 'unknown' ] && [ "$rc" -eq 0 ]; }; then
+        if [ "$back" = 1 ]; then
+            cl_busy 'Setting it to come back after a restart...'
+            if cl_share_finish "//$server/$share" "$where" "$opts" "$mark"; then last='yes'; cl_share_spread "$mark" "$H_N"; more=$CL_OUT
+            else last="It does not come back after a restart: $CL_OUT"; fi
+        fi
+        if [ "$CL_DRYRUN" = 1 ]; then
+            # nothing was written: no record of it either
+            if [ -n "$H_NOTE" ]; then CL_UNDO_DIR=$H_NOTE; cl_undo_drop; fi
+            cl_note INFO 'Trial run' 'Nothing was changed.'
+            return 0
+        fi
+        cl_share_connect_worked "$where" "$unc" "$can" "$last" "$more"
+        return 0
+    fi
+    if [ "$back" = 1 ]; then
+        last='The file with the password is deleted again.'
+        cl_share_drop || last="But the file with the password is still there: $CL_OUT. D on this page takes it away."
+    fi
+    cl_share_connect_failed "$rc" "$out" "$where" "$share" "$last"
+    return 0
+}
+
+cl_share_make() {
+    # cl_share_make WHERE - makes the folder in which a shared folder will show up, when it is not there yet -> H_MADE: the
+    # folders that were made (the deepest first), so that a failed try can take away exactly those. 1 and CL_OUT when that
+    # does not work
+    local dir=$1 text
+    H_MADE=()
     while [ -n "$dir" ] && [ ! -e "$dir" ]; do
         H_MADE+=("$dir")
         dir=${dir%/*}
     done
-    cl_busy "Connecting $unc..."
-    if ! cl_run mkdir -p -- "$where"; then
-        cl_clean "$CL_OUT"
-        text=$CL_OUT
-        for dir in ${H_MADE[@]+"${H_MADE[@]}"}; do
-            if [ -d "$dir" ]; then cl_run rmdir -- "$dir"; fi
-        done
-        cl_note FAIL 'Not connected' "The folder $where could not be made: $text" 'Nothing was connected.'
+    [ "${#H_MADE[@]}" -gt 0 ] || return 0
+    cl_run mkdir -p -- "$1" && return 0
+    cl_clean "$CL_OUT"
+    text=$CL_OUT
+    cl_share_unmake
+    CL_OUT="The folder $1 could not be made: $text"
+    return 1
+}
+
+cl_share_unmake() {
+    # Takes away the folders that cl_share_make has made. 1 when one of them stays
+    local dir rc=0
+    for dir in ${H_MADE[@]+"${H_MADE[@]}"}; do
+        [ -d "$dir" ] || continue
+        cl_run rmdir -- "$dir" || rc=1
+    done
+    return "$rc"
+}
+
+cl_share_can() {
+    # cl_share_can OPTIONS -> CL_OUT: who can use the files on this computer, from the options of a connection (uid=...)
+    local uid=''
+    if [[ ,$1 =~ ,uid=([0-9]+), ]]; then uid=${BASH_REMATCH[1]}; fi
+    if [ -z "$uid" ] || [ "$uid" = 0 ]; then CL_OUT='On this computer only root can use the files (with sudo).'
+    elif cl_read -t 5 getent passwd "$uid" && [ -n "${CL_OUT%%:*}" ]; then CL_OUT="On this computer ${CL_OUT%%:*} can use the files without sudo."
+    else CL_OUT="On this computer the account with the number $uid can use the files without sudo."; fi
+}
+
+cl_share_where_free() {
+    # cl_share_where_free WHERE - 0 unless that place belongs to a shared folder that is set to come back, connected or not
+    # (also when it lies inside that one, or the other way round). Otherwise 1, and CL_OUT says what to do
+    local b at
+    for b in "${!H_B_N[@]}"; do
+        at=${H_B_WHERE[b]}
+        [ "$at" = "$1" ] || [[ $1 == "$at"/* || $at == "$1"/* ]] || continue
+        cl_share_unc "${H_B_WHAT[b]}"
+        cl_share_short "$CL_OUT" 100
+        CL_OUT="$1 is taken: $CL_OUT is set to come back after a restart as the folder $at. Choose another place - or take that one off first, with D on this page."
+        return 1
+    done
+    return 0
+}
+
+cl_share_again() {
+    # cl_share_again B - connects shared folder B of the lists H_B_* now: it is set to come back and is not connected. First
+    # with the sign-in that is kept for it. When the server refuses that one, the new password is asked; it takes the place
+    # of the old one only when it works. Its service goes on meanwhile: the two sign in one after the other, by the same rules
+    # (cl_share_try), and whoever comes second sees that the folder is connected.
+    local b=$1 n=${H_B_N[$1]} what=${H_B_WHAT[$1]} where=${H_B_WHERE[$1]} opts=${H_B_OPTS[$1]} mark=${H_B_MARK[$1]} user=${H_B_USER[$1]} domain=${H_B_DOMAIN[$1]}
+    local unit login server share unc who name ask=0 rc out why text off=0
+    unit="cyberlab-share-$n.service"
+    login="$H_KEEP/share-$n.login"
+    server=${what#//}
+    share=${server#*/}
+    server=${server%%/*}
+    H_OFF=''
+    H_NONE='Nothing was changed.'
+    cl_share_short "$server" 100; name=$CL_OUT
+    cl_share_unc "$what"; cl_share_short "$CL_OUT" 100; unc=$CL_OUT
+    cl_share_who "$domain" "$user"; who=$CL_OUT
+    if [ -z "$user" ]; then
+        text='could not be read'
+        [ -e "$H_ROOT$login" ] || text='is gone'
+        cl_note FAIL 'Not connected' "The file with the sign-in ($login) $text, so the toolbox does not know with which account." 'D takes away what is left of it, then C connects it as a new one. Nothing was changed.'
         return 0
     fi
-    # the password reaches the helper program through standard input and its environment: never a command line, never a file
-    opts="username=$user"
-    [ -n "$domain" ] && opts+=",domain=$domain"
-    opts+=",${owner}file_mode=0660,dir_mode=0770,iocharset=utf8,vers=default,$access"
-    cl_run_in "$H_SECRET" sh -c 'IFS= read -r PASSWD; export PASSWD; exec mount -t cifs "$@"' _ "//$server/$share" "$where" -o "$opts"
+    # a service that is gone or forbidden cannot be switched on again, and without it the shared folder would not come back
+    cl_share_unit "$n"
+    case $H_U_ACT:$H_U_FILE in
+        :* | *:enabled) ;;
+        *: | *:masked*)
+            text='is not there any more'
+            [ -z "$H_U_FILE" ] || text='is forbidden to start (masked)'
+            cl_note FAIL 'Not connected' "The service that connects it when this computer starts ($unit) $text." 'D takes away what is left of it, then C connects it as a new one. Nothing was changed.'
+            return 0
+            ;;
+        *) off=1 ;;
+    esac
+    # The stored password was refused three times already? One more try with it could be the one that locks the account.
+    cl_share_refusals "$mark"
+    if [ "$CL_OUT" -ge 3 ]; then
+        ask=1
+        text="The server has refused three sign-ins of $who since this computer started. So the toolbox does not try the password that is kept once more: it asks for the one that $who has now."
+    else text='Its password is kept on this computer, so the toolbox does not ask for it.'; fi
+    if [ "$off" = 1 ]; then text+=' Its service is switched off: it is switched on again, so that the shared folder comes back after a restart.'; fi
+    cl_confirm "Connect $unc again?" "It shows up on this computer as the folder $where again, signed in there as $who." "$text" || return 0
+    if [ "$off" = 1 ]; then
+        if cl_run systemctl enable "$unit"; then H_NONE='Only its service is switched on again.'
+        else H_OFF="It does not come back after a restart: its service ($unit) could not be switched on."; fi
+    fi
+
+    # the question may have stood open for a while, and this computer tries it by itself as well
+    if cl_share_already "$b" "$unc" || cl_share_taken "$where"; then return 0; fi
+    cl_busy "Looking for $name..."
+    if ! cl_share_reach "$server" again; then
+        why=$CL_OUT
+        cl_share_go_on "$n" "$mark"
+        cl_note FAIL 'The server cannot be reached' "$why" "$CL_OUT"
+        return 0
+    fi
+
+    if ! cl_share_make "$where"; then
+        why=$CL_OUT
+        cl_share_go_on "$n" "$mark"
+        cl_note FAIL 'Not connected' "$why" "$CL_OUT"
+        return 0
+    fi
+    # (when it does not work: the folder that was made now stays for the next try of the service. Without one it goes again)
+    if [ "$ask" = 0 ]; then
+        cl_busy "Connecting $unc..."
+        cl_share_try "$mark" 3 "$opts" "$what" "$where"
+        rc=$CL_RC
+        out=$CL_OUT
+        if [ "$CL_DRYRUN" = 1 ] || cl_share_is_on "$what" "$where"; then cl_share_again_worked "$b" "$unc"; return 0; fi
+        if [ "$rc" = 91 ] && cl_share_taken "$where"; then return 0; fi
+        if [ "$rc" != 92 ] && ! cl_share_refused "$out"; then
+            if cl_share_go_on "$n" "$mark"; then H_STAY=1; fi
+            cl_share_connect_failed "$rc" "$out" "$where" "$share" "$CL_OUT" "$b"
+            return 0
+        fi
+        # (92: its service has had its third refused sign-in while the question stood open)
+        why="The server has refused three sign-ins of $who by now, so the toolbox does not try it once more."
+        if [ "$rc" != 92 ]; then cl_share_reason "$b" "$out"; why=$CL_OUT; fi
+        text='Or is the server only just starting? Then it refuses the right one, too, for up to half a minute: press Esc at the next question, and this computer goes on trying by itself.'
+        cl_share_refusals "$mark"
+        if [ "$CL_OUT" -ge 3 ]; then text='Or was the server only just starting? Then it refuses the right one, too, for up to half a minute: wait that long and type the same password again. This computer does not try it again by itself before its next start.'; fi
+        cl_note WARN 'The server refused the password that is kept' "$why" "Was the password of $who changed there? The toolbox asks for the new one now." "$text"
+    fi
+
+    # the new password: tried from a second file, and only when it works that one takes the place of the old one
+    if ! cl_ask_secret "New password of $who on the Windows side. It is kept in a file that only root can read" || [ -z "$CL_SECRET" ]; then
+        if cl_share_already "$b" "$unc"; then return 0; fi
+        if ! cl_share_go_on "$n" "$mark"; then text=$CL_OUT; cl_share_unmake; CL_OUT=$text; fi
+        cl_note INFO 'Not connected' 'No password was typed. The one that is kept for it stays as it is.' "$CL_OUT"
+        return 0
+    fi
+    H_SECRET=$CL_SECRET
+    CL_SECRET=''
+    cl_busy "Connecting $unc..."
+    H_TYPED="$H_ROOT$login.new"
+    if ! cl_share_login "$H_TYPED" "$user" "$domain"; then
+        cl_run rm -f -- "$H_TYPED"
+        H_TYPED=''
+        if ! cl_share_go_on "$n" "$mark"; then text=$CL_OUT; cl_share_unmake; CL_OUT=$text; fi
+        cl_note FAIL 'Not connected' 'The file for the new password could not be written. The one that is kept for it stays as it is.' "$CL_OUT"
+        return 0
+    fi
+    # (somebody has typed it: so it is tried also after three refused ones)
+    cl_share_try "$mark" 1000000 "credentials=$login.new,${opts#*,}" "$what" "$where"
     rc=$CL_RC
     out=$CL_OUT
+    # (91: its service was faster, and with the password that is kept. Then the typed one is not proven, and not needed)
+    if [ "$CL_DRYRUN" = 1 ] || { [ "$rc" != 91 ] && cl_share_is_on "$what" "$where"; }; then
+        why=''
+        CL_OUT=''
+        if cl_run mv -f -- "$H_TYPED" "$H_ROOT$login"; then cl_share_spread "$mark" "$n"
+        else
+            why="The new password works, but it could not take the place of the old one (in $H_KEEP). So this computer cannot connect the shared folder after a restart: C asks for the password again then."
+            cl_run rm -f -- "$H_TYPED"
+            CL_OUT=''
+        fi
+        H_TYPED=''
+        H_SECRET=''
+        cl_share_again_worked "$b" "$unc" "$why" "$CL_OUT"
+        return 0
+    fi
     H_SECRET=''
+    text='The password that is kept for it is still the old one.'
+    cl_run rm -f -- "$H_TYPED" || text+=" The file $login.new with the one you typed could not be deleted."
+    H_TYPED=''
+    if cl_share_already "$b" "$unc"; then return 0; fi
+    if [ "$rc" = 91 ] && cl_share_taken "$where"; then return 0; fi
+    if cl_share_go_on "$n" "$mark"; then H_STAY=1; fi
+    cl_share_connect_failed "$rc" "$out" "$where" "$share" "$text $CL_OUT" "$b"
+    return 0
+}
+
+cl_share_already() {
+    # cl_share_already B UNC - 0 and a message when shared folder B is connected by now: its service has done it
+    local kind='OK'
+    cl_share_is_on "${H_B_WHAT[$1]}" "${H_B_WHERE[$1]}" || return 1
+    [ -z "$H_OFF" ] || kind='WARN'
+    cl_note "$kind" 'Connected already' "$2 is connected by now: this computer has done it by itself. It shows up as the folder ${H_B_WHERE[$1]}." ${H_OFF:+"$H_OFF"}
+    return 0
+}
+
+cl_share_taken() {
+    # cl_share_taken WHERE - 0 and a message when the place of a shared folder that is to be connected again is not free
+    local why
+    cl_share_mounts
+    cl_share_where_ok "$1" && return 1
+    # (its last sentence is about choosing another place: here the place stands already)
+    why=$CL_OUT
+    [[ $why != *'. '* ]] || why="${why%. *}."
+    cl_note WARN 'Not connected' "$why" "When that is put right, press C again. Or take this one off with D, and connect it at another place with C. $H_NONE${H_OFF:+ $H_OFF}"
+    return 0
+}
+
+cl_share_spread() {
+    # cl_share_spread MARK N - the password in H_SECRET works for the account of MARK, and number N has it. A Windows account has
+    # one password: so the other shared folders of that account get it, too, where they still have another one. Else their
+    # services would go on with that one, up to three refused sign-ins after each start. Then the count begins anew, and those
+    # that were refused try at once -> CL_OUT: a sentence about them, or ''. It begins with "But" when one could not be written
+    local b file new='' old=''
+    CL_OUT=''
+    # (a trial run has not tried the password)
+    [ "$CL_DRYRUN" != 1 ] || return 0
+    for b in "${!H_B_N[@]}"; do
+        [ "${H_B_MARK[b]}" = "$1" ] && [ "${H_B_N[b]}" != "$2" ] && [ -n "${H_B_USER[b]}" ] || continue
+        file="$H_ROOT$H_KEEP/share-${H_B_N[b]}.login"
+        # (compared by a program of its own: the toolbox reads neither password)
+        cl_read sh -c '[ "$(sed -n "/^password=/p" "$1")" = "$(sed -n "/^password=/p" "$2")" ]' _ "$H_ROOT$H_KEEP/share-$2.login" "$file" && continue
+        H_TYPED="$file.new"
+        if cl_share_login "$file.new" "${H_B_USER[b]}" "${H_B_DOMAIN[b]}" && cl_run mv -f -- "$file.new" "$file"; then new+="${new:+, }${H_B_WHERE[b]}"
+        else cl_run rm -f -- "$file.new"; old+="${old:+, }${H_B_WHERE[b]}"; fi
+        H_TYPED=''
+    done
+    if [ -n "$old" ]; then
+        cl_share_short "$old" 160
+        CL_OUT="But the new password could not be written for every shared folder of this account. The old one is still kept for: $CL_OUT. The log says why (Toolbox > What the toolbox did). D and then C sets such a one up afresh."
+        return 1
+    fi
+    if [ -e "$H_ROOT$1" ] && cl_share_count "$1" clear; then
+        for b in "${!H_B_N[@]}"; do
+            [ "${H_B_MARK[b]}" = "$1" ] && [ "${H_B_N[b]}" != "$2" ] && [[ ${H_B_STATE[b]} == @(try|refused) ]] || continue
+            cl_run systemctl restart "cyberlab-share-${H_B_N[b]}.service"
+        done
+    fi
+    CL_OUT=''
+    [ -n "$new" ] || return 0
+    cl_share_short "$new" 160
+    CL_OUT="The new password is kept for the other shared folders of this account, too: $CL_OUT."
+}
+
+cl_share_again_worked() {
+    # cl_share_again_worked B UNC [WHY [MORE]] - shared folder B is connected again: its service starts afresh (it sees the
+    # connection and ends well); then the usual message. WHY: a sentence about something that did not work, instead of "it
+    # comes back by itself". MORE: a sentence about other shared folders
+    local b=$1 last=${3:-} unit="cyberlab-share-${H_B_N[$1]}.service"
+    last+="${H_OFF:+${last:+ }$H_OFF}"
+    if ! cl_run systemctl restart "$unit"; then last="${last:+$last }Its service ($unit) did not start, so it may not come back after a restart."; fi
     if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
-    # what counts is whether it is connected now, not only what the helper program reported
-    cl_share_state "$where"
-    case $CL_OUT in
-        ours) cl_share_connect_worked "$where" "$unc" "$can" ;;
-        unknown)
-            if [ "$rc" -eq 0 ]; then cl_share_connect_worked "$where" "$unc" "$can"
-            else cl_share_connect_failed "$rc" "$out" "$where" "$share"; fi
-            ;;
-        *) cl_share_connect_failed "$rc" "$out" "$where" "$share" ;;
-    esac
+    cl_share_can "${H_B_OPTS[b]}"
+    cl_share_connect_worked "${H_B_WHERE[b]}" "$2" "$CL_OUT" "${last:-yes}" "${4:-}"
+}
+
+cl_share_go_on() {
+    # cl_share_go_on N MARK - shared folder N is still not connected: this computer goes on trying by itself, so its service is
+    # started again when it has ended. Not after three refused sign-ins: it would only say so again -> CL_OUT: a sentence
+    # about how it goes on. 1: it does not go on before the next start of this computer
+    cl_share_refusals "$2"
+    if [ "$CL_OUT" -ge 3 ]; then
+        CL_OUT="This computer does not try it again by itself before its next start, so that the account does not get locked.${H_OFF:+ $H_OFF}"
+        return 1
+    fi
+    cl_share_unit "$1"
+    if ! cl_share_tries && ! cl_run systemctl restart "cyberlab-share-$1.service"; then
+        CL_OUT="This computer does not try it by itself now: the service cyberlab-share-$1.service did not start.${H_OFF:+ $H_OFF}"
+        return 1
+    fi
+    CL_OUT="This computer goes on trying by itself.${H_OFF:+ $H_OFF}"
     return 0
 }
 
@@ -28156,6 +32022,7 @@ cl_share_connect() {
     cl_share_connect_now
     H_SECRET=''
     CL_SECRET=''
+    H_STAY=0
     return 0
 }
 
@@ -28204,16 +32071,18 @@ cl_share_disconnect_failed() {
 }
 
 cl_share_disconnect() {
-    # "Disconnect one": only Windows shared folders are offered, and only such a one is ever disconnected.
-    local i=0 j where shown unc text rc out
-    local -a items=()
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
-    if [ "${#H_WHERE[@]}" -eq 0 ]; then
+    # "Disconnect one": only Windows shared folders are offered, and only such a one is ever disconnected. Also offered: one
+    # that is set to come back and is not connected right now, and what is left of others. Afterwards it does not come back
+    # after a restart either.
+    local i=0 j b='' n=${#H_WHERE[@]} what='' where shown unc text rc=0 out='' state ran=0 unit='' gone='' again
+    local -a items=() rests=()
+    for j in "${!H_R_N[@]}"; do [ "${H_R_KIND[j]}" = 'typed' ] || rests+=("$j"); done
+    if [ $((n + ${#H_LOOSE[@]} + ${#rests[@]})) -eq 0 ]; then
         if [ "$H_LIST_OK" = 1 ]; then cl_note INFO 'Nothing to disconnect' 'No shared folder of a Windows server is connected to this computer right now.'
         else cl_note INFO 'Nothing to disconnect' 'The toolbox could not read which shared folders are connected to this computer, so it has nothing to offer here. Nothing was changed.'; fi
         return 0
     fi
-    if [ "${#H_WHERE[@]}" -gt 1 ]; then
+    if [ $((n + ${#H_LOOSE[@]} + ${#rests[@]})) -gt 1 ]; then
         for i in "${!H_WHERE[@]}"; do
             # the place comes first: it is what tells two connections of the same share apart
             cl_share_unc "${H_SRC[i]}"
@@ -28221,13 +32090,25 @@ cl_share_disconnect() {
             if [ "${#CL_OUT}" -gt 61 ]; then CL_OUT="${CL_OUT:0:58}..."; fi
             items+=("$CL_OUT")
         done
+        for b in ${H_LOOSE[@]+"${H_LOOSE[@]}"}; do
+            cl_share_unc "${H_B_WHAT[b]}"
+            cl_clean "${H_B_WHERE[b]}   ($CL_OUT)"
+            if [ "${#CL_OUT}" -gt 46 ]; then CL_OUT="${CL_OUT:0:43}..."; fi
+            items+=("$CL_OUT, not connected")
+        done
+        for j in ${rests[@]+"${rests[@]}"}; do
+            if [ "${H_R_KIND[j]}" = 'odd' ]; then items+=("share-${H_R_N[j]}.sh, changed by hand"); else items+=("what is left of number ${H_R_N[j]}"); fi
+        done
         cl_pick 'Which shared folder do you want to disconnect?' "${items[@]}" || return 0
         i=$CL_PICK
     fi
-    where=${H_WHERE[i]}
+    if [ "$i" -ge $((n + ${#H_LOOSE[@]})) ]; then cl_share_clear "${rests[i - n - ${#H_LOOSE[@]}]}"; return 0; fi
+    # b: which of those that are set to come back it is ('': none of them)
+    if [ "$i" -lt "$n" ]; then where=${H_WHERE[i]}; what=${H_SRC[i]}; b=${H_BACK[i]:-}
+    else b=${H_LOOSE[i - n]}; where=${H_B_WHERE[b]}; what=${H_B_WHAT[b]}; fi
     cl_share_short "$where" 100
     shown=$CL_OUT
-    cl_share_unc "${H_SRC[i]}"
+    cl_share_unc "$what"
     cl_share_short "$CL_OUT" 100
     unc=$CL_OUT
     # Two connected at the same place: the system only lets go of the one that was connected last (it lies over the
@@ -28245,51 +32126,89 @@ cl_share_disconnect() {
     if ! cl_share_below "$where"; then text='That folder itself stays (the toolbox only removes folders below /mnt, /media or /srv).'
     elif cl_share_far "${where%/*}"; then text='That folder itself stays: it lies inside a folder that comes from another computer, and the toolbox removes nothing there.'
     else text='That folder itself is removed afterwards when it is empty.'; fi
-    cl_confirm "Disconnect $unc?" "It shows up on this computer as the folder $shown. The files stay on the server untouched; this computer just no longer shows them. $text" 'This cannot be undone with "Toolbox > Put it back". To get it again: C on this page, with the password.' || return 0
+    again='This cannot be undone with "Toolbox > Put it back". To get it again: C on this page, with the password.'
+    if [ -z "$b" ]; then
+        cl_confirm "Disconnect $unc?" "It shows up on this computer as the folder $shown. The files stay on the server untouched; this computer just no longer shows them. $text" "$again" || return 0
+    elif [ "$i" -lt "$n" ]; then
+        cl_confirm "Disconnect $unc?" "It shows up on this computer as the folder $shown. The files stay on the server untouched; this computer just no longer shows them. $text" 'It does not come back after a restart either: the password that is kept for it is deleted from this computer.' "$again" || return 0
+    else
+        cl_confirm "Take $unc off this computer?" "It is set to come back as the folder $shown, and it is not connected right now. After this it does not come back any more, also not after a restart: the password that is kept for it is deleted from this computer. The files stay on the server untouched. $text" "$again" || return 0
+    fi
 
+    if [ -n "$b" ]; then
+        # its service may be in the middle of a try: it stops first, and then the next look counts
+        unit="cyberlab-share-${H_B_N[b]}.service"
+        cl_share_unit "${H_B_N[b]}"
+        if cl_share_tries; then ran=1; cl_run systemctl stop "$unit"; fi
+    fi
     # look once more right before: only a Windows shared folder is ever disconnected here
     cl_share_state "$where"
-    case $CL_OUT in
-        ours) ;;
+    state=$CL_OUT
+    # (one that comes back and is not connected: whatever else is connected at its place is left alone)
+    if [ -n "$b" ] && [ "$state" != 'unknown' ] && ! cl_share_is_on "$what" "$where"; then state='off'; fi
+    case $state in
+        ours | off) ;;
         free) cl_note INFO 'Already disconnected' "Nothing is connected at $shown any more. Nothing was changed."; return 0 ;;
-        unknown) cl_note FAIL 'Not disconnected' "The toolbox could not check what is connected at $shown right now, so it did not touch it. Nothing was changed."; return 0 ;;
+        unknown)
+            [ "$ran" = 0 ] || cl_run systemctl start "$unit"
+            cl_note FAIL 'Not disconnected' "The toolbox could not check what is connected at $shown right now, so it did not touch it. Nothing was changed."
+            return 0
+            ;;
         *)
-            cl_clean "$CL_OUT"
+            cl_clean "$state"
             cl_note FAIL 'Not disconnected' "What is connected at $shown now is not a Windows shared folder (the system calls its kind $CL_OUT). The toolbox does not touch that. Nothing was changed."
             return 0
             ;;
     esac
-    cl_busy "Disconnecting $unc..."
-    cl_run -t 60 umount -- "$where"
-    rc=$CL_RC
-    out=$CL_OUT
+    if [ "$state" = 'ours' ]; then
+        cl_busy "Disconnecting $unc..."
+        cl_run -t 60 umount -- "$where"
+        rc=$CL_RC
+        out=$CL_OUT
+        # what counts is whether it is still connected, not only what the system reported
+        if [ "$CL_DRYRUN" != 1 ] && [ "$rc" -ne 0 ]; then
+            cl_share_state "$where"
+            if [[ $CL_OUT == @(ours|unknown) ]]; then
+                [ "$ran" = 0 ] || cl_run systemctl start "$unit"
+                cl_share_disconnect_failed "$rc" "$out" "$where"
+                return 0
+            fi
+        fi
+    fi
+    if [ -n "$b" ]; then
+        gone='It does not come back after a restart any more, and the password that was kept for it is deleted from this computer.'
+        [ "$state" != 'off' ] || gone='The password that was kept for it is deleted from this computer.'
+        cl_share_remove "${H_B_N[b]}" || gone="But not everything that belongs to it is gone: $CL_OUT. D on this page takes away what is left."
+    elif [[ " ${H_R_KIND[*]-} " == *' odd '* ]]; then
+        # (which one it connects cannot be read from it: perhaps this one)
+        gone='But it may come back after a restart: a small program of the toolbox that somebody has changed by hand is still there. The page names it, and D takes it away.'
+    fi
     if [ "$CL_DRYRUN" = 1 ]; then
         # in a real run the folder is removed only when it is empty afterwards
         if cl_share_below "$where" && ! cl_share_far "${where%/*}"; then cl_run rmdir -- "$where"; fi
         cl_note INFO 'Trial run' 'Nothing was changed.'
         return 0
     fi
-    # what counts is whether it is still connected, not only what the system reported
     cl_share_state "$where"
     case $CL_OUT in
         ours)
-            if [ "$rc" -ne 0 ]; then cl_share_disconnect_failed "$rc" "$out" "$where"
-            else cl_note OK 'Disconnected' "$unc was disconnected from $shown." "Another shared folder is still connected at the same place, under the one that is gone now. The page lists it. The folder $shown stays."; fi
+            if [ "$state" = 'off' ]; then cl_share_gone "$unc" "$state" "$gone" "Another shared folder is connected at $shown: it stays as it is."
+            else cl_note OK 'Disconnected' "$unc was disconnected from $shown." ${gone:+"$gone"} "Another shared folder is still connected at the same place, under the one that is gone now. The page lists it. The folder $shown stays."; fi
             return 0
             ;;
         unknown)
-            if [ "$rc" -ne 0 ]; then cl_share_disconnect_failed "$rc" "$out" "$where"; return 0; fi
-            cl_note OK 'Disconnected' "$unc is no longer connected to this computer. The files on the server were not touched." "The folder $shown was left as it is."
+            cl_share_gone "$unc" "$state" "$gone" "The folder $shown was left as it is."
             return 0
             ;;
         free) ;;
         *)
-            cl_note OK 'Disconnected' "$unc is no longer connected to this computer. The files on the server were not touched." "Something else is connected at $shown now, so that folder stays."
+            cl_share_gone "$unc" "$state" "$gone" "Something else is connected at $shown now, so that folder stays."
             return 0
             ;;
     esac
     text="The folder $shown itself is still there."
-    if ! cl_share_below "$where"; then
+    if [ ! -e "$where" ]; then text=''
+    elif ! cl_share_below "$where"; then
         text="The folder $shown itself is still there (the toolbox only removes folders below /mnt, /media or /srv)."
     elif cl_share_far "${where%/*}"; then
         text="The folder $shown itself is still there: it lies inside a folder that comes from another computer, and the toolbox removes nothing there."
@@ -28299,8 +32218,34 @@ cl_share_disconnect() {
     elif [ -d "$where" ]; then
         text="The folder $shown is still there, because it has files of this computer in it."
     fi
-    cl_note OK 'Disconnected' "$unc is no longer connected to this computer. The files on the server were not touched." "$text" 'To get it again: C on this page (you will need the password again).'
+    cl_share_gone "$unc" "$state" "$gone" ${text:+"$text"} 'To get it again: C on this page (you will need the password again).'
     return 0
+}
+
+cl_share_clear() {
+    # cl_share_clear R - D for entry R of the lists H_R_*: what is left of a shared folder, or a small program that somebody has
+    # changed by hand, goes, with its service and the password. What is connected stays connected
+    local n=${H_R_N[$1]} file what='' title
+    cl_share_files "$n"
+    for file in "${H_FILES[@]}"; do if [ -e "$file" ] || [ -L "$file" ]; then what+="${what:+$'\n'}- ${file#"$H_ROOT"}"; fi; done
+    title="Take away what is left of the shared folder with the number $n?"
+    [ "${H_R_KIND[$1]}" != 'odd' ] || title="Take away the shared folder of $H_KEEP/share-$n.sh?"
+    cl_confirm "$title" "These files are deleted from this computer:"$'\n'"$what" 'No shared folder is disconnected, and the files on the servers stay as they are.' 'This cannot be undone with "Toolbox > Put it back". To get a shared folder again: C on this page, with the password.' || return 0
+    cl_busy 'Taking it away...'
+    if ! cl_share_remove "$n"; then cl_note WARN 'Not everything is gone' "This did not work: $CL_OUT." 'The page shows what is still there. The log says why (Toolbox > What the toolbox did).'
+    elif [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'
+    else cl_note OK 'Taken away' 'Its files are deleted from this computer, also the password if there was one.'; fi
+    return 0
+}
+
+cl_share_gone() {
+    # cl_share_gone UNC STATE GONE TEXT... - the last message of D. STATE: off when it was not connected at all. GONE: '' or a
+    # sentence about what was kept for the shared folder (when it begins with "But", something of it stayed)
+    local title='Disconnected' first="$1 is no longer connected to this computer." gone=$3 kind='OK'
+    if [ "$2" = 'off' ]; then title='Taken off'; first="$1 does not come back to this computer any more."; fi
+    shift 3
+    [[ $gone != 'But '* ]] || kind='WARN'
+    cl_note "$kind" "$title" "$first The files on the server were not touched." ${gone:+"$gone"} "$@"
 }
 
 cl_job_share() {
@@ -28359,9 +32304,11 @@ P_TOOLS=(
 )
 P_APT=0
 P_DNF=0
-P_SOURCE=1                                          # 0: this computer has no package source (only Red Hat can say that)
+P_OWN=0                                             # 1: neither of the two, but a package program that the toolbox can use (cl_pkg_own)
+P_SOURCE=1                                          # 0: this computer has no package source (Ubuntu's package tool does not say that)
 P_NOWHY=''                                          # why dnf could not say what waits, one sentence
 P_SKIPPED=''                                        # package sources that dnf left out, because it has no list of them
+P_HELD=''                                           # packages that somebody holds back on this computer (pacman)
 P_PKGS=()                                           # what waits, by the names of dnf: with the kind of processor
 P_DA_UNIT=''; P_DA_GET=0; P_DA_WIDE=1; P_DA_BOOT='never'     # dnf-automatic, see cl_updates_dnf_auto
 P_COUNT=''
@@ -28482,7 +32429,7 @@ cl_updates_apt_name() {
     # of this computer offer a package of exactly that name, otherwise OTHER (on newer systems "dnsutils" is only
     # another name for bind9-dnsutils, and the package tool then installs that one).
     local name=$1 other=$2
-    if [ -z "$other" ] || [ "$P_DNF" = 1 ]; then CL_OUT=$name; return 0; fi
+    if [ -z "$other" ] || [ "$P_APT" != 1 ]; then CL_OUT=$name; return 0; fi
     if cl_read apt-cache policy "$name" && [[ $CL_OUT == *'Candidate: '* ]] && [[ $CL_OUT != *'Candidate: (none)'* ]]; then CL_OUT=$name
     else CL_OUT=$other; fi
     return 0
@@ -28551,8 +32498,15 @@ cl_updates_why() {
     local rc=$1 text=$2 step=$3 said='' line names='' on=0 tool='apt-get' mark='^E: '
     P_WHY=''
     CL_OUT=''
+    if [ "$P_OWN" = 1 ]; then
+        [ "$rc" -ne 0 ] || return 0
+        P_WHY='other'
+        cl_pkg_own_why "$text" "$rc"
+        [[ $CL_OUT != *' cannot read.' ]] || CL_OUT="The package tool ($CL_PKG_OWN) stopped with an error (code $rc). Its lines say why."
+        return 0
+    fi
     if [ "$P_DNF" = 1 ]; then
-        tool='dnf'; mark='Curl error\|Status code\|^Error: '
+        tool='dnf'; mark='Curl error\|Status code\|^Error: \|^Failed to '
         cl_updates_dnf_class "$rc" "$text" "$step"
     elif [ "$rc" -eq 0 ]; then
         # reading the list ends "well" even when no server answered: only its lines tell
@@ -28590,7 +32544,7 @@ cl_updates_why() {
         source | refused) cl_dnf_why "$text" "$rc" ;;
         folder) CL_OUT='A package source of this computer is a disc or a folder on it, and dnf cannot read it now. A disc may not be in the drive, or not mounted (that is so after a restart when nothing mounts it again). Mount it, then try again.' ;;
         conflict)
-            line=$(grep -m 1 '^ Problem' <<<"$text" 2>/dev/null) || line=''
+            line=$(grep -m 1 '^ *Problem' <<<"$text" 2>/dev/null) || line=''
             cl_clean "${line:0:250}"; cl_trim "$CL_OUT"
             CL_OUT="One of the packages does not go together with what the package sources of this computer have, so the package tool stopped and installed nothing. It said:  $CL_OUT"$'\n''The lines in the log also name the ways out. Which one is right is for a person to decide.'
             ;;
@@ -28646,13 +32600,185 @@ cl_updates_unknown() {
     return 0
 }
 
-# ---- dnf: Red Hat Enterprise Linux 10 and its relatives ----------------------------------
-# The words of dnf 4.20 are from docs/facts-rhel (measured) and, for what a healthy system does not say, from its source.
+# ---- dnf: Red Hat Enterprise Linux and its relatives, Fedora -------------------------------
+# The words of dnf 4.20 are from docs/facts-rhel (measured) and, for what a healthy system does not say, from its source. Those of dnf 5
+# (Fedora) were measured: docs/facts-other/fedora-45-dnf5*.txt.
 
 cl_updates_has_dnf() {
-    # 0 where the toolbox knows how to work with dnf: version 10 of the Red Hat family. (CL_OUT of the caller stays as it is)
-    local CL_OUT=''
-    cl_need_family rhel && cl_have dnf
+    # 0 where dnf looks after the packages
+    cl_pkg_tool
+    [ "$CL_PKG" = 'dnf' ] && cl_have dnf
+}
+
+cl_updates_other() {
+    # A system whose package program the toolbox cannot use -> CL_OUT: that this page cannot do it, and what a person can do
+    cl_pkg_tool
+    CL_OUT='The toolbox does not know the package program of this system, so it cannot look after the updates here. That program can do it.'
+    [ "$CL_PKG_OWN" != 'emerge' ] || CL_OUT='The toolbox installs nothing with emerge: it builds every program from its source, and that can take hours. This installs what waits: sudo emerge --sync, and then sudo emerge --ask --update --deep --newuse @world'
+}
+
+# ---- the package program of a system with neither apt nor dnf: zypper, yum, pacman ... ------
+# The words of zypper were measured (docs/facts-other/opensuse-zypper.txt), the others are from their manuals. See cl_pkg_own.
+
+cl_updates_own_count() {
+    # cl_updates_read_counts for these -> P_COUNT ('' when it cannot be said, then P_NOWHY), P_NAMES; P_SOURCE. From the list that this computer has
+    local out rc line re
+    local -a ask=()
+    P_COUNT_BY='own'; P_LISTS='unknown'; P_LISTS_AT=''; P_LISTS_AGE=0; P_LISTS_READ=0; P_HELD=''
+    case $CL_PKG_OWN in
+        # v | repo-oss (16.1) | bash | 5.2.37-1.1 | 5.2.37-2.1 | x86_64
+        zypper) ask=(zypper --non-interactive --no-refresh list-updates); re='^v +[|][^|]*[|] +([A-Za-z0-9][A-Za-z0-9+._-]*) +[|]' ;;
+        yum) ask=(yum -q -C check-update); re='' ;;
+        # bash 5.2.037-1 -> 5.3.003-1            (with "[ignored]" behind it when somebody holds the package back)
+        pacman) ask=(pacman -Qu); re='^([A-Za-z0-9@][A-Za-z0-9@+._-]*) [^ ]+ -> [^ ]+$' ;;
+        *) P_NOWHY="The package tool ($CL_PKG_OWN) is not asked for a number here."; return 0 ;;
+    esac
+    # (on Tumbleweed the update is a new version of the whole system, and only the look-ahead knows what that brings)
+    if [ "$CL_PKG_OWN" = 'zypper' ] && [[ $CL_ID == *tumbleweed* ]]; then
+        if cl_zypper_plan update; then P_COUNT=$((CL_DNF_UP + CL_DNF_OLD + CL_DNF_NEW)); else P_NOWHY=$CL_OUT; fi
+        return 0
+    fi
+    out=$(LC_ALL=C timeout -k 1 40 "${ask[@]}" 2>&1 </dev/null); rc=$?
+    if [[ $out == *'No repositories defined.'* || $out == *'There are no enabled repos'* ]]; then cl_pkg_own_why "$out" "$rc"; P_SOURCE=0; P_NOWHY=$CL_OUT; return 0; fi
+    # (zypper says "No updates found." also when a source did not answer. yum ends with 100 when something waits, pacman with 1 when nothing does)
+    case $CL_PKG_OWN$rc in
+        zypper0) if [[ $out == *'because of the above error.'* ]]; then cl_pkg_own_why "$out" 0; P_NOWHY=$CL_OUT; return 0; fi ;;
+        yum0 | yum100 | pacman0) ;;
+        # (it warns about other things, too: an old word in its settings file)
+        pacman1) if [[ $out == *'database file for '* ]]; then P_NOWHY='This computer has no list of updates yet. U reads it and installs what waits.'; return 0; fi ;;
+        *) cl_pkg_own_why "$out" "$rc"; P_NOWHY=$CL_OUT; return 0 ;;
+    esac
+    # (yum writes its lines as dnf does)
+    if [ "$CL_PKG_OWN" = 'yum' ]; then
+        cl_updates_dnf_take "$out"$'\n'"code $rc"
+        P_COUNT_BY='own'; P_PKGS=()
+        if [ -z "$P_COUNT" ]; then cl_pkg_own_why "$out" 0; P_NOWHY=$CL_OUT; fi
+        return 0
+    fi
+    while IFS= read -r line; do
+        if [[ $line =~ $re ]]; then P_NAMES+=("${BASH_REMATCH[1]}"); elif [[ $line == *' -> '*' [ignored]' ]]; then P_HELD+="${P_HELD:+, }${line%% *}"; fi
+    done <<<"$out"
+    P_COUNT=${#P_NAMES[@]}
+    return 0
+}
+
+cl_updates_own_offer() {
+    # Which of the missing tools do the package sources of this computer not have? -> P_UNKNOWN. 1: it cannot be said, CL_OUT = why
+    local name
+    local -a ask=("${P_MISS[@]}") rest=()
+    P_UNKNOWN=()
+    while [ "${#ask[@]}" -gt 0 ]; do
+        if cl_pkg_plan "${ask[@]}" || [ -z "$CL_OUT" ]; then return 0; fi
+        [ -n "$CL_PKG_NOT" ] || return 1
+        rest=()
+        for name in "${ask[@]}"; do if [[ " $CL_PKG_NOT " == *" $name "* ]]; then P_UNKNOWN+=("$name"); else rest+=("$name"); fi; done
+        [ "${#rest[@]}" -lt "${#ask[@]}" ] || return 1
+        ask=(${rest[@]+"${rest[@]}"})
+    done
+    return 0
+}
+
+cl_updates_own_size() {
+    # -> CL_OUT: a sentence, what U would do by the list this computer has now
+    local text='' ok=1
+    case $CL_PKG_OWN in
+        zypper) cl_zypper_plan update || ok=0 ;;
+        yum) cl_dnf_plan update || ok=0 ;;
+        pacman) cl_pacman_plan update || ok=0 ;;
+        *) ok=0 ;;
+    esac
+    if [ "$ok" = 0 ]; then CL_OUT='What it brings could not be read beforehand.'; return 0; fi
+    if [ $((CL_DNF_UP + CL_DNF_OLD + CL_DNF_NEW + CL_DNF_GONE)) -eq 0 ]; then CL_OUT='By the list this computer has now there is nothing to install; a new list can change that.'; return 0; fi
+    [ "$CL_DNF_UP" = 0 ] || text="newer versions: $CL_DNF_UP"
+    [ "$CL_DNF_OLD" = 0 ] || text+="${text:+, }older versions: $CL_DNF_OLD"
+    [ "$CL_DNF_NEW" = 0 ] || text+="${text:+, }new packages: $CL_DNF_NEW"
+    # (its look-ahead does not name what goes)
+    [ "$CL_PKG_OWN$CL_DNF_NEW" = 'pacman0' ] || [ "$CL_PKG_OWN" != 'pacman' ] || text+=' (pacman can take out a package that a new one replaces)'
+    [ "$CL_DNF_GONE" = 0 ] || text+="${text:+, }packages that go: $CL_DNF_GONE${CL_DNF_OFF:+ (${CL_DNF_OFF:0:120})}"
+    if [ -n "$CL_DNF_LOAD" ]; then cl_human "$CL_DNF_LOAD"; text+=", $CL_OUT to download"; fi
+    CL_OUT="By the list this computer has now: $text."
+}
+
+cl_updates_own_report() {
+    # cl_updates_own_report BEFORE EXIT_CODE TEXT - the message after U. BEFORE: how many waited by the list that U had just read, '' when nobody counted
+    local before=$1 rc=$2 said=$3 left n text title='Updates installed' kind='OK' more=''
+    cl_busy 'Looking again at what waits...'
+    cl_updates_read
+    left=$P_COUNT
+    # (zypper: 102 and 103 say that all went well and that the computer, or zypper itself, has to be started again; 107: that a small program of a package
+    # did not work)
+    case $CL_PKG_OWN$rc in zypper102) rc=0; P_REBOOT=1 ;; zypper103) rc=0; more='One of the updates was for the package tool itself: press U once more for the others.' ;; zypper107) rc=0; kind='WARN'; more='One of the packages said that a part of its set-up did not work. The log has its lines.' ;; zypper106) rc=0 ;; esac
+    # (one source of several)
+    if [ "$rc" = 0 ] && [[ $said == *'because of the above error.'* ]]; then kind='WARN'; more+="${more:+ }One of the package sources could not be read again: what it has now is not among this. The log has its lines."; fi
+    if [ "$rc" -ne 0 ]; then
+        text=''
+        cl_updates_why "$rc" "$said" install
+        if [ -n "$before" ] && [ -n "$left" ] && [ "$before" -gt "$left" ]; then text="$((before - left)) of $before updates were installed before it stopped."; fi
+        cl_note FAIL 'The installation did not finish' "$CL_OUT" "$text" "Every line the package tool printed is in the log: $CL_LOG"
+        return 0
+    fi
+    # (a number, and the word "installed", only for what was counted)
+    if [ "${before:-0}" = 0 ] && [ "$left" = 0 ]; then title='Nothing is waiting now'; text='The list of updates was read, and what was there is installed.'
+    elif [ -n "$before" ] && [ -n "$left" ] && [ "$before" -gt "$left" ]; then n=$((before - left)); if [ "$n" -eq 1 ]; then text='1 update was installed.'; else text="$n updates were installed."; fi
+    elif [ -n "$before" ] && [ "$before" = "$left" ]; then title='Nothing was installed'; text='None of the waiting updates was installed.'; [ "$kind" != 'OK' ] || kind='INFO'
+    else title='The package tool is done'; text='Its lines in the log say what it did.'; [ "$kind" != 'OK' ] || kind='INFO'; fi
+    if [ -n "$left" ] && [ "$left" -gt 0 ]; then text+=" Still waiting: $left. The package tool keeps them back for now."; fi
+    if [ "$P_REBOOT" = 1 ]; then n='The computer now waits for a restart: the new parts only take effect after it. Press R on the page when it suits.'
+    elif [ -n "$P_REBOOT" ]; then n='No restart is needed.'
+    else n='Whether a restart is needed could not be read. When the kernel is among the updates, it takes one.'; fi
+    cl_note "$kind" "$title" "$text" "$more" "$n"
+}
+
+cl_updates_own_install() {
+    # U: reads the list again and installs everything that waits
+    local before=$P_COUNT question='Look for new updates and install them now?' size cmd rc=0 said
+    if [ -n "$before" ] && [ "$before" -gt 1 ]; then question="Install the $before updates now?"; elif [ "$before" = 1 ]; then question='Install the update now?'; fi
+    cl_busy 'Looking what the updates bring...'
+    cl_updates_own_size; size=$CL_OUT
+    cl_pkg_own update; cmd="${CL_PKG_CMD[*]}"
+    cl_confirm "$question" "The package program of this system does it: $cmd. That can take several minutes and cannot be stopped half-way." "$size" \
+        'Services that get an update may restart while it runs. Afterwards the computer itself may need a restart. This cannot be taken back with Put it back.' || return 0
+    cl_show_begin 'Installing the updates'
+    cl_updates_mark
+    if cl_pkg_own refresh; then
+        cl_pkg_own_run 300; rc=$CL_RC
+        # (zypper: one source of several did not answer, the others did)
+        if [ "$CL_PKG_OWN$rc" = 'zypper4' ]; then cl_updates_said; [[ $CL_OUT != *'Some of the repositories have not been refreshed'* ]] || rc=0; fi
+    fi
+    # (what waits by the new list. Without one nothing is installed, and pacman reads it and installs in one step: then nobody has counted)
+    if [ "$CL_DRYRUN" != 1 ]; then before=''; if [ "$rc" = 0 ] && [ "$CL_PKG_OWN" != 'pacman' ]; then cl_updates_read_counts; before=$P_COUNT; fi; fi
+    if [ "$rc" = 0 ]; then cl_pkg_own update; cl_pkg_own_run 3600; rc=$CL_RC; fi
+    if [ "$CL_DRYRUN" = 1 ]; then cl_show_end 'Trial run: nothing was installed.'; cl_note INFO 'Trial run' 'Nothing was installed and nothing was changed.'; return 0; fi
+    cl_updates_said; said=$CL_OUT
+    cl_show_end 'Done. The next screen says how it went.'
+    cl_updates_own_report "$before" "$rc" "$said"
+}
+
+cl_updates_own_refresh() {
+    # C: reads the list of updates again
+    local rc said text
+    if ! cl_pkg_own refresh; then cl_note INFO 'U does both' "With the package program of this system ($CL_PKG_OWN) the list of updates and the updates belong together: U reads the list and installs what waits." 'Nothing was changed.'; return 0; fi
+    cl_confirm 'Read the list of updates again?' 'The toolbox asks the package servers of this system what is new. That needs a way to the internet, or to a package server inside your network, and can take a few minutes.' 'Only the list is renewed. No update is installed.' || return 0
+    cl_show_begin 'Reading the list of updates again'
+    cl_updates_mark
+    cl_pkg_own_run 300; rc=$CL_RC
+    if [ "$CL_DRYRUN" = 1 ]; then cl_show_end 'Trial run: the list was not read.'; cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    cl_updates_said; said=$CL_OUT
+    cl_show_end 'Done. The next screen says how it went.'
+    if [ "$rc" -ne 0 ]; then
+        cl_pkg_own_why "$said" "$rc"
+        text='The list on this computer stays as it is.'
+        [[ $said != *'Some of the repositories have not been refreshed'* ]] || text='Some package sources did answer, so parts of the list may have been renewed. The rest stays as it was.'
+        cl_note FAIL 'The list was not read again' "$CL_OUT" "$text" "Every line the package tool printed is in the log: $CL_LOG"
+        cl_updates_read
+        return 0
+    fi
+    cl_busy 'Looking again at what waits...'
+    cl_updates_read
+    if [ -z "$P_COUNT" ]; then text="How many updates wait could not be counted. $P_NOWHY"
+    elif [ "$P_COUNT" = 0 ]; then text='No updates wait.'
+    else cl_updates_count_text; text="$CL_OUT U installs what waits."; fi
+    cl_note OK 'The list was read again' "$text"
 }
 
 cl_updates_dnf() {
@@ -28660,8 +32786,21 @@ cl_updates_dnf() {
     # (-C): in a closed lab a question to the servers takes minutes. Without the plug-in of subscription-manager, which has nothing to add
     # here and takes its time. While another dnf reads the list this one waits for it, but not longer than SECONDS (and one more, when it
     # does not end at the first signal).
-    local limit=$1
+    local limit=$1 id list gap='' dir=${CL_DNF5_CACHE:-/var/cache/libdnf5}
     shift
+    if [ "$CL_DNF5" = 1 ] && [ "$1" = 'check-update' ]; then
+        # Two things the page has to know, and dnf 5 does not say them here: that no source is switched on, and which source it leaves out
+        # because this computer has no list of it. They are said in the words of dnf 4
+        list=$(LC_ALL=C timeout -k 1 "$limit" dnf -C repolist 2>&1 </dev/null)
+        if [[ $list == *'no repositories are enabled'* ]]; then printf 'no enabled repositories\ncode 1\n'; return 0; fi
+        if [ "$EUID" = 0 ] || [ -n "${CL_DNF5_CACHE:-}" ]; then
+            while read -r id _; do
+                [[ $id =~ ^[A-Za-z0-9._:-]+$ && $id != 'repo' ]] || continue
+                compgen -G "$dir/$id-*/repodata/repomd.xml" >/dev/null || gap+="${gap:+, }$id"
+            done <<<"$list"
+        fi
+        [ -z "$gap" ] || printf 'Ignoring repositories: %s\n' "$gap"
+    fi
     LC_ALL=C timeout -k 1 "$limit" dnf -C --disableplugin=subscription-manager "$@" 2>&1 </dev/null
     printf '\ncode %s\n' "$?"
 }
@@ -28670,7 +32809,7 @@ cl_updates_dnf_take() {
     # cl_updates_dnf_take TEXT - what "cl_updates_dnf N check-update" printed -> P_COUNT, P_NAMES, P_PKGS; P_LISTS, P_LISTS_AT, P_LISTS_AGE
     # (dnf says itself when it last read the list); P_SOURCE, P_SKIPPED; P_NOWHY when P_COUNT stays empty. Never a number that is only a
     # part: an answer that was cut off, or that has no line the toolbox knows, is no answer.
-    local text=$1 line name rc='' when='' now below=0 seen=' ' gap='' none="no cache for '([A-Za-z0-9._:-]+)'"
+    local text=$1 line name rc='' when='' now below=0 seen=' ' gap='' none="no cache for (repository )?['\"]([A-Za-z0-9._:-]+)['\"]"
     # clt-alpha.noarch      1.0-2      clt            (a long name stands alone, and the rest of it in the next line, after blanks)
     local re='^([A-Za-z0-9][A-Za-z0-9+._-]*)[.](noarch|x86_64(_v[0-9])?|i[3-6]86|aarch64|ppc64le|s390x|riscv64)([[:space:]].*)?$'
     P_COUNT=''; P_SEC=''; P_COUNT_BY='dnf'; P_NAMES=(); P_PKGS=()
@@ -28680,7 +32819,7 @@ cl_updates_dnf_take() {
         case $line in
             'code '*) rc=${line#code } ;;
             # below this line stand packages that take the place of others: they are no newer version of something that is here
-            'Obsoleting Packages') below=1 ;;
+            'Obsoleting Packages' | 'Obsoleting packages') below=1 ;;
             'Last metadata expiration check: '*' ago on '*.) when=${line##* ago on }; when=${when%.} ;;
             'Ignoring repositories: '*) cl_clean "${line#*: }"; P_SKIPPED=${CL_OUT:0:120} ;;
             *)
@@ -28695,10 +32834,12 @@ cl_updates_dnf_take() {
         esac
     done <<<"$text"
     [ "$rc" != 137 ] || rc=124
+    # (dnf 4: Tue 29 Dec 2026 04:33:47 AM UTC. dnf 5: 2026-12-29 04:33:47, and that is universal time, too)
+    [[ ! $when =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:]{8}$ ]] || when+=' UTC'
     case $rc in
         0) [ "${#P_PKGS[@]}" -gt 0 ] || P_COUNT=0 ;;
         100) if [ "${#P_PKGS[@]}" -gt 0 ] || [ "$below" = 1 ]; then P_COUNT=${#P_PKGS[@]}; fi ;;
-        *) if [[ $text == *'no enabled repositories'* ]]; then P_SOURCE=0; elif [[ $text =~ $none ]]; then P_LISTS='none'; gap=${BASH_REMATCH[1]}; fi ;;
+        *) if [[ $text == *'no enabled repositories'* ]]; then P_SOURCE=0; elif [[ $text =~ $none ]]; then P_LISTS='none'; gap=${BASH_REMATCH[2]}; fi ;;
     esac
     if [ -n "$when" ] && cl_read -t 2 date -d "$when" +%s && [[ $CL_OUT =~ ^[0-9]{1,12}$ ]]; then
         P_LISTS='have'; P_LISTS_AT=$CL_OUT
@@ -28721,12 +32862,15 @@ cl_updates_dnf_notes() {
     # cl_updates_dnf_notes TEXT - what "cl_updates_dnf N updateinfo list" printed -> P_SEC: how many of the waiting packages (P_PKGS) are
     # security updates. That stands in the notes that a package source may have:
     #     RHSA-2026:9901 Important/Sec. clt-beta-1.0-2.noarch
+    # and dnf 5 writes them so:
+    #     FEDORA-2026-37b304a832 security Low curl-8.21.0-13.fc45.x86_64 2026-12-11 01:33:01
     # A source without such notes (the DVD, for one) prints nothing. So "none" is only said when every package that waits has a note;
     # otherwise P_SEC stays '': not known. P_NOTED: how many of them have a note ('': dnf gave no usable answer).
-    local kind pkg name n=0 noted=' ' sec=' ' all=" ${P_PKGS[*]-} "
+    local kind pkg more name n=0 noted=' ' sec=' ' all=" ${P_PKGS[*]-} "
     P_SEC=''; P_NOTED=''
     [[ $1 == *$'\ncode 0' ]] || return 0
-    while read -r _ kind pkg _; do
+    while read -r _ kind pkg more; do
+        if [ "$CL_DNF5" = 1 ]; then pkg=${more%% *}; [ "$kind" != 'security' ] || kind='/Sec.'; fi
         [[ $pkg =~ ^(.+)-[^-]+-[^-]+[.]([a-z0-9_]+)$ ]] || continue
         name="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
         [[ $all == *" $name "* ]] || continue
@@ -28735,6 +32879,24 @@ cl_updates_dnf_notes() {
     done <<<"$1"
     P_NOTED=$n
     if [ -z "$P_SEC" ] && [ "$n" -ge "$P_COUNT" ]; then P_SEC=0; fi
+    return 0
+}
+
+cl_updates_dnf5_log() {
+    # cl_updates_dnf_log for dnf 5: from the list that it keeps itself, the newest first and in universal time:
+    #      7 dnf -y upgrade tzdata                   2026-12-29 05:02:04 U               2
+    local line upg='' first='' now re='([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) +([A-Za-z, ]*[A-Za-z]) +[0-9]+ *$'
+    while IFS= read -r line; do
+        [[ $line =~ $re ]] || continue
+        first=${BASH_REMATCH[1]}
+        if [ -z "$upg" ] && [[ ${BASH_REMATCH[2]} == *U* ]]; then upg=$first; fi
+    done < <(LC_ALL=C timeout -k 1 20 dnf -C history list 2>/dev/null </dev/null)
+    [ -n "$first" ] || return 0
+    P_HIST=1; P_HIST_FROM=$first
+    [ -n "$upg" ] && cl_read date -d "$upg UTC" '+%s %Y-%m-%d %H:%M:%S' && [[ $CL_OUT =~ ^([0-9]+)\ (.+)$ ]] || return 0
+    P_UPG_WHEN=${BASH_REMATCH[2]}
+    printf -v now '%(%s)T' -1
+    [ "$now" -lt "${BASH_REMATCH[1]}" ] || P_UPG_AGE=$((now - BASH_REMATCH[1]))
     return 0
 }
 
@@ -28762,12 +32924,18 @@ cl_updates_dnf_log() {
 cl_updates_dnf_auto() {
     # Does this computer install updates by itself? On Red Hat that is the work of dnf-automatic, which a fresh system does not have. It has
     # four timers. dnf-automatic-install always installs; dnf-automatic does what its settings say (apply_updates); the other two only
-    # fetch, or only tell. -> P_DA_UNIT: the timer that installs, without ".timer" ('': nothing is installed); P_DA_GET 1: it only fetches
+    # fetch, or only tell. (dnf 5 has one timer, dnf5-automatic, and more places for the settings: what is read later counts.) -> P_DA_UNIT: the timer that installs, without ".timer" ('': nothing is installed); P_DA_GET 1: it only fetches
     # or tells; P_DA_WIDE 0: it installs the security updates only; P_DA_BOOT: never | when-changed | when-needed (the restart
     # afterwards). 1 when it could not be read
-    local line id='' act='' on=' ' part='' key value apply=0
+    local line id='' act='' on=' ' part='' key value apply=0 file
+    local -a more=() files=("$P_ROOT/etc/dnf/automatic.conf")
+    if [ "$CL_DNF5" = 1 ]; then
+        more=(dnf5-automatic.timer)
+        files=("$P_ROOT"/usr/share/dnf5/dnf5-plugins/automatic.conf "$P_ROOT"/usr/share/dnf5/dnf5-plugins/automatic.conf.d/*.conf \
+            "${files[0]}" "$P_ROOT"/etc/dnf/automatic.conf.d/*.conf "$P_ROOT/etc/dnf/dnf5-plugins/automatic.conf")
+    fi
     P_DA_UNIT=''; P_DA_GET=0; P_DA_WIDE=1; P_DA_BOOT='never'
-    cl_read -t 5 systemctl show -p Id -p ActiveState -- dnf-automatic-install.timer dnf-automatic.timer dnf-automatic-download.timer dnf-automatic-notifyonly.timer || return 1
+    cl_read -t 5 systemctl show -p Id -p ActiveState -- dnf-automatic-install.timer dnf-automatic.timer dnf-automatic-download.timer dnf-automatic-notifyonly.timer ${more[@]+"${more[@]}"} || return 1
     while IFS= read -r line; do
         case $line in
             Id=*) id=${line#*=} ;;
@@ -28775,7 +32943,9 @@ cl_updates_dnf_auto() {
             '') [ "$act" != 'active' ] || on+="$id "; id=''; act='' ;;
         esac
     done <<<"$CL_OUT"$'\n'
-    if [ -r "$P_ROOT/etc/dnf/automatic.conf" ]; then
+    for file in "${files[@]}"; do
+        [ -f "$file" ] && [ -r "$file" ] || continue
+        part=''
         while IFS= read -r line || [ -n "$line" ]; do
             if [[ $line =~ ^\[([^]]*)\] ]]; then part=${BASH_REMATCH[1]}; continue; fi
             [ "$part" = 'commands' ] && [[ $line =~ ^([a-z_]+)[[:space:]]*=(.*)$ ]] || continue
@@ -28789,10 +32959,10 @@ cl_updates_dnf_auto() {
                 reboot:when-changed | reboot:when-needed) P_DA_BOOT=$value ;;
                 reboot:*) P_DA_BOOT='never' ;;
             esac
-        done <"$P_ROOT/etc/dnf/automatic.conf"
-    fi 2>/dev/null
+        done <"$file"
+    done 2>/dev/null
     if [[ $on == *' dnf-automatic-install.timer '* ]]; then P_DA_UNIT='dnf-automatic-install'
-    elif [[ $on == *' dnf-automatic.timer '* ]] && [ "$apply" = 1 ]; then P_DA_UNIT='dnf-automatic'
+    elif [[ $on == *' dnf-automatic.timer '* || $on == *' dnf5-automatic.timer '* ]] && [ "$apply" = 1 ]; then P_DA_UNIT='dnf-automatic'
     elif [ "$on" != ' ' ]; then P_DA_GET=1; fi
     return 0
 }
@@ -28802,14 +32972,15 @@ cl_updates_dnf_class() {
     local rc=$1 text=$2 step=$3
     # (reading the list ends "well" when there is no package source at all)
     if [[ $text == *'no enabled repositories'* ]]; then P_WHY='source'
-    elif [ "$rc" -eq 0 ]; then P_WHY=''
-    elif [ "$rc" -eq 200 ]; then P_WHY='lock'
+    # (for dnf 5 it also ends "well" when not one of the sources answered)
+    elif [ "$rc" -eq 0 ] && ! { [ "$CL_DNF5" = 1 ] && [ "$step" = 'list' ] && [ "$P_BAD" -gt 0 ] && [ "$P_GOOD" -eq 0 ]; }; then P_WHY=''
+    elif [ "$rc" -eq 200 ] || { [ "$rc" -eq 124 ] && [[ $text == *'Waiting for a lock on the system repository'* ]]; }; then P_WHY='lock'
     elif [[ $text == *'No space left on device'* || $text == *'more space on the '* || $text == *'more space needed on the '* ]]; then P_WHY='space'
     elif [[ $text == *'not yet valid'* ]]; then P_WHY='clock'
     elif [ "$rc" -eq 124 ]; then P_WHY='time'
     elif [[ $text == *'Status code: 403'* ]]; then P_WHY='refused'
     elif [ "$step" = 'install' ] && [[ $text == *'Status code: 404'* ]]; then P_WHY='stale'
-    elif [[ $text == *$'\n Problem'* ]]; then P_WHY='conflict'
+    elif [[ $text == *$'\n Problem'* || $text == *$'\nProblem'* ]]; then P_WHY='conflict'
     elif [[ $text == *'Curl error (37)'* ]]; then P_WHY='folder'
     # no name for that server, no connection, no answer in time, or it broke off. With any other number the server did answer
     elif [[ $text =~ 'Curl error ('(5|6|7|28|35|52|56)')' ]]; then P_WHY='net'
@@ -28820,10 +32991,18 @@ cl_updates_dnf_class() {
 cl_updates_dnf_fetch() {
     # cl_updates_dnf_fetch TEXT - cl_updates_fetch for dnf -> P_GOOD (1: something came from a package source), P_BAD, P_HOSTS (the
     # sources that did not answer, by the names dnf has for them)
-    local line name
+    local line name re='^(.*[^ ]) +[0-9?]+% [|] '
     P_GOOD=0; P_BAD=0; P_HOSTS=''
     while IFS= read -r line; do
         case $line in
+            # dnf 5, a source that answered, and one that did not:
+            #  Fedora 45 - x86_64 - Updates           100% |  14.3 KiB/s |  13.6 KiB |  00m01s
+            #  clt                                    ???% |   0.0   B/s |  -1.0   B |  ?
+            *' 100% | '*'B/s | '*) P_GOOD=1 ;;
+            *' ???% | '*'B/s | '*)
+                P_BAD=$((P_BAD + 1))
+                if [ "$P_BAD" -le 3 ] && [[ $line =~ $re ]]; then cl_clean "${BASH_REMATCH[1]}"; cl_trim "$CL_OUT"; P_HOSTS+="${P_HOSTS:+, }${CL_OUT:0:60}"; fi
+                ;;
             # RHEL 10.3 DVD BaseOS                             20 MB/s |  20 kB     00:00
             *'B/s |'*) if [[ ${line##*|} =~ ^[[:space:]]*[0-9.]*[1-9] ]]; then P_GOOD=1; fi ;;
             *"Failed to download metadata for repo '"*"'"*)
@@ -28852,6 +33031,7 @@ cl_updates_read_counts() {
     # error), then the names from "apt list". The list itself is never fetched here.
     local check="$P_ROOT/usr/lib/update-notifier/apt-check" out='' line last='' name prev='' suite sec=0 odd=0
     P_COUNT=''; P_SEC=''; P_COUNT_BY=''; P_NAMES=()
+    if [ "$P_OWN" = 1 ]; then cl_updates_own_count; return 0; fi
     if [ "$P_DNF" = 1 ]; then
         out=$(cl_updates_dnf 20 check-update)
         # in the second in which a list was read (right after C) dnf leaves out the line that says when that was
@@ -28860,6 +33040,7 @@ cl_updates_read_counts() {
         if [ "${P_COUNT:-0}" -gt 0 ]; then cl_updates_dnf_notes "$(cl_updates_dnf 20 updateinfo list)"; fi
         return 0
     fi
+    [ "$P_APT" = 1 ] || return 0
     if [ -f "$check" ] && [ -x "$check" ]; then
         out=$(LC_ALL=C timeout 20 "$check" 2>&1 >/dev/null </dev/null)
         out=${out//$'\r'/}
@@ -28903,7 +33084,7 @@ cl_updates_read_lists() {
     # P_LISTS_READ=1 when the date is the exact time of the last reading (the package tool of Ubuntu leaves a mark
     # for that), 0 when it is only the date of the newest file of the list.
     local dir="$P_ROOT/var/lib/apt/lists" mark="$P_ROOT/var/lib/apt/periodic/update-success-stamp" at='' now
-    [ "$P_DNF" != 1 ] || return 0                   # dnf says it together with the count (cl_updates_dnf_take)
+    [ "$P_DNF$P_OWN" = 00 ] || return 0             # dnf says it together with the count (cl_updates_dnf_take)
     P_LISTS='unknown'; P_LISTS_AT=''; P_LISTS_AGE=0; P_LISTS_READ=0
     if [ ! -d "$dir" ]; then
         [ "$P_APT" = 1 ] && P_LISTS='none'
@@ -28935,7 +33116,7 @@ cl_updates_read_history() {
     local prog='/^Start-Date: /{d=$2" "$3; if(f=="")f=d} /^Upgrade: /{if(d!="")u=d} END{print u; print f}'
     local -a files=()
     P_HIST=0; P_HIST_FROM=''; P_UPG_WHEN=''; P_UPG_AGE=''
-    if [ "$P_DNF" = 1 ]; then cl_updates_dnf_log; return 0; fi
+    if [ "$P_DNF$CL_DNF5" = 11 ]; then cl_updates_dnf5_log; return 0; elif [ "$P_DNF" = 1 ]; then cl_updates_dnf_log; return 0; fi
     files=("$base")
     for n in 1 2 3 4 5 6 7 8 9 10 11 12; do files+=("$base.$n" "$base.$n.gz"); done
     for file in "${files[@]}"; do
@@ -28966,10 +33147,10 @@ cl_updates_read_history() {
 cl_updates_read_restart() {
     # Does the computer wait for a restart? Ubuntu and Debian leave a small file as a note when an update needs
     # one, and beside it the names of the packages that asked for it. Red Hat leaves none: there the installed
-    # packages are asked, and P_REBOOT is '' when that could not be read.
+    # packages are asked. P_REBOOT is '' when it could not be read, and on a system that nobody looked at.
     local file line seen=' '
     P_REBOOT=0; P_REBOOT_FOR=()
-    if [ "$CL_FAMILY" = 'rhel' ]; then
+    if [ "$CL_FAMILY" != 'debian' ]; then
         cl_restart_waits
         case $? in
             0) P_REBOOT=1; read -ra P_REBOOT_FOR <<<"$CL_OUT" ;;
@@ -29052,14 +33233,18 @@ cl_updates_read_tools() {
     # P_TOOLS_OK=0 when this system cannot be asked (then the page leaves the tools out)
     local entry name other what
     P_TOOLS_OK=0; P_MISS=(); P_MISS_ALT=(); P_MISS_WHAT=()
-    if [ "$P_DNF" = 1 ]; then cl_have rpm || return 0; else cl_have dpkg-query || return 0; fi
+    case $P_DNF$P_OWN$CL_PKG_OWN in
+        01pacman | 01apk | 01xbps-install) ;;
+        1* | 01*) cl_have rpm || return 0 ;;
+        *) cl_have dpkg-query || return 0 ;;
+    esac
     P_TOOLS_OK=1
     for entry in "${P_TOOLS[@]}"; do
         IFS='|' read -r name other what <<<"$entry"
-        if [ "$P_DNF" = 1 ]; then
-            # the names of Red Hat. A small system has curl-minimal, which has the same command and does not go together with curl
+        if [ "$P_DNF$P_OWN" != 00 ]; then
+            # the names of this system. A small Red Hat has curl-minimal, which has the same command and does not go together with curl
             cl_pkg_names "$name"; name=${CL_PKGS[0]}; other=''
-            [ "$name" != 'curl' ] || other='curl-minimal'
+            [ "$P_DNF$name" != '1curl' ] || other='curl-minimal'
         fi
         cl_updates_tool_there "$name" "$other" && continue
         P_MISS+=("$name")
@@ -29074,8 +33259,8 @@ cl_updates_read() {
     local text
     P_ROOT=''
     if [ "$CL_DRYRUN" = 1 ] && [ -n "$P_TESTROOT" ] && [ -d "$P_TESTROOT" ]; then P_ROOT=${P_TESTROOT%/}; fi
-    P_APT=0; P_DNF=0; P_SOURCE=1; P_NOWHY=''; P_SKIPPED=''
-    if cl_updates_has_dnf; then P_DNF=1; elif cl_have apt-get && cl_have dpkg-query; then P_APT=1; fi
+    P_APT=0; P_DNF=0; P_OWN=0; P_SOURCE=1; P_NOWHY=''; P_SKIPPED=''
+    if cl_updates_has_dnf; then P_DNF=1; elif [ "$CL_PKG" = 'apt' ] && cl_have apt-get && cl_have dpkg-query; then P_APT=1; elif cl_pkg_own update; then P_OWN=1; fi
     cl_updates_read_counts
     cl_updates_read_lists
     # without a list on this computer the package tool answers "nothing waits", and that would not be true
@@ -29142,6 +33327,8 @@ cl_updates_page() {
         cl_line INFO 'This computer has no package source yet, so it gets no updates and no new programs. The first line below says what to do.'
     elif [ -z "$P_COUNT" ]; then
         cl_line '??' 'The toolbox could not find out whether updates wait on this computer. The lines below say what it does know.'
+    elif [ "$P_OWN" = 1 ]; then
+        cl_line INFO 'No updates wait, by the list that this computer has now. The toolbox cannot tell how old that list is.'
     elif [ -z "$P_REBOOT" ]; then
         cl_line OK 'No updates wait.'
     else
@@ -29153,14 +33340,14 @@ cl_updates_page() {
         cl_line INFO "$P_NOWHY"
     elif [ "$P_LISTS" = 'none' ]; then
         cl_line WARN "${P_NOWHY:-This computer has no list of updates yet (it was never read, or somebody cleaned it away), so nobody can tell what waits. C reads it.}"
-    elif [ -z "$P_COUNT" ] && [ "$P_DNF" = 1 ]; then
+    elif [ -z "$P_COUNT" ] && [ "$P_DNF$P_OWN" != 00 ]; then
         cl_line '??' "How many updates wait is not known. $P_NOWHY"
     elif [ -z "$P_COUNT" ] && [ "$P_APT" != 1 ]; then
-        cl_line '??' "The toolbox counts updates only where the package tool apt is used (Ubuntu, Debian and their relatives), and on version 10 of Red Hat Enterprise Linux and its relatives. On this system ($CL_PRETTY) it cannot tell what waits."
+        cl_updates_other; cl_line '??' "$CL_OUT"
     elif [ -z "$P_COUNT" ]; then
         cl_line '??' 'The package tool did not say how many updates wait (no answer within 20 seconds, or an answer the toolbox does not understand).'
     elif [ "$P_COUNT" -eq 0 ]; then
-        cl_line OK 'No updates wait.'
+        if [ "$P_OWN" = 1 ]; then cl_line INFO 'No updates wait.'; else cl_line OK 'No updates wait.'; fi
         total=${#P_NAMES[@]}
         if [ "$P_COUNT_BY" = 'check' ] && [ "$total" -gt 0 ]; then
             text=''
@@ -29179,6 +33366,11 @@ cl_updates_page() {
             if [ "$total" -gt 12 ]; then cl_line '' "Packages with a newer version (the first 12 by name): $text, and more."
             else cl_line '' "Packages with a newer version: $text."; fi
         fi
+    fi
+    if [ "$P_OWN" = 1 ] && [ -n "$P_COUNT" ]; then
+        if cl_pkg_own refresh; then cl_line '' "Counted from the list of updates that this computer has now ($CL_PKG_OWN). C reads it again."
+        else cl_line '' "Counted from the list of updates that this computer has now ($CL_PKG_OWN). U reads a new one first."; fi
+        [ -z "$P_HELD" ] || cl_line INFO "Held back on this computer: ${P_HELD:0:200}. U leaves that out."
     fi
     if [ "$P_LISTS" = 'have' ]; then
         printf -v date '%(%Y-%m-%d %H:%M)T' "$P_LISTS_AT"
@@ -29237,7 +33429,7 @@ cl_updates_page() {
         for ((i = 0; i < total && i < 5; i++)); do text+="${text:+, }${P_REBOOT_FOR[i]}"; done
         [ "$total" -gt 5 ] && text+=' and more'
         cl_line WARN "This computer waits for a restart: updates that are installed only take effect after it${text:+ (asked for by: $text)}. R restarts it."
-    elif [ "$P_APT" = 1 ] || [ "$CL_FAMILY$P_REBOOT" = 'rhel0' ]; then
+    elif [ "$P_REBOOT" = 0 ]; then
         cl_line OK 'No restart is needed.'
     elif [ -z "$P_REBOOT" ]; then
         cl_line '??' 'The toolbox could not read whether this computer waits for a restart.'
@@ -29258,7 +33450,7 @@ cl_updates_page() {
             cl_line OK "All $total usual tools are installed (curl, git, unzip, tcpdump and the like)."
         else
             if [ "$P_SOURCE" = 0 ]; then cl_line INFO "Not installed of the $total usual tools: $shown. T can install them as soon as there is a package source."
-            elif [ "$P_DNF" = 1 ]; then cl_line INFO "Not installed of the $total usual tools: $shown. T installs those that the package source of this computer has."
+            elif [ "$P_DNF$P_OWN" != 00 ]; then cl_line INFO "Not installed of the $total usual tools: $shown. T installs those that the package source of this computer has."
             elif [ "$shown" -eq 1 ]; then cl_line INFO "1 of the $total usual tools is not installed. T installs it."
             elif [ "$shown" -eq "$total" ]; then cl_line INFO "None of the $total usual tools is installed. T installs them."
             else cl_line INFO "$shown of the $total usual tools are not installed. T installs them."; fi
@@ -29277,6 +33469,7 @@ cl_updates_page() {
 cl_updates_source() {
     # 0 when this computer has a package source. If not, U, C and T say so and do nothing. (Asked once more here: somebody may have
     # registered the computer since the page was made)
+    if [ "$P_APT$P_DNF$P_OWN" = 000 ]; then cl_updates_other; cl_note INFO 'Not with the toolbox' "$CL_OUT" 'Nothing was changed.'; return 1; fi
     [ "$P_SOURCE" = 0 ] || return 0
     cl_busy 'Asking the package tool what waits...'
     cl_updates_read
@@ -29315,7 +33508,8 @@ cl_updates_planned() {
         # "Upgrade  5 Packages" and "Install  1 Package" under "Transaction Summary", or "Nothing to do."
         if [[ $1 == *$'\nNothing to do.'* ]]; then CL_OUT=0; fi
         while read -r word n rest; do
-            [[ $word == 'Install' || $word == 'Upgrade' ]] && [[ $n =~ ^[0-9]{1,6}$ && $rest == Package* ]] || continue
+            # (dnf 5: "Upgrading:  5 packages" and "Installing:  1 package")
+            [[ $word == @(Install|Upgrade|Installing:|Upgrading:) ]] && [[ $n =~ ^[0-9]{1,6}$ && $rest == [Pp]ackage* ]] || continue
             CL_OUT=$((${CL_OUT:-0} + 10#$n))
         done <<<"$1"
     fi
@@ -29449,13 +33643,19 @@ cl_updates_download() {
     return 0
 }
 
+cl_updates_next_release() {
+    # -> CL_OUT: ', for example from 10.3 to 10.4', from the version of this computer ('' when that one has no minor release)
+    CL_OUT=''
+    if [[ $CL_VER =~ ^([0-9]+)[.]([0-9]+)$ ]]; then CL_OUT=", for example from $CL_VER to ${BASH_REMATCH[1]}.$((10#${BASH_REMATCH[2]} + 1))"; fi
+}
+
 cl_updates_install() {
     # U: reads the list again and installs everything that waits.
     local before by question rc1 rc2=0 said1 said2='' state
     local -a ask=()
     P_FRESH=1
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_updates_source || return 0
+    if [ "$P_OWN" = 1 ]; then cl_updates_own_install; return 0; fi
     before=$P_COUNT; by=$P_COUNT_BY
     if [ -n "$before" ] && [ "$before" -gt 1 ]; then question="Install the $before updates now?"
     elif [ "$before" = 1 ]; then question='Install the update now?'
@@ -29466,7 +33666,10 @@ cl_updates_install() {
     ask+=("$CL_OUT")
     ask+=('Services that get an update may restart while it runs. Afterwards the computer itself may need a restart.')
     if [ "$P_DNF" = 1 ]; then
-        ask+=('When the package source has the next minor release, the computer moves to it, for example from 10.3 to 10.4. On a registered computer that is the normal case.')
+        cl_updates_next_release
+        # (Fedora has none: its versions are 44, 45 ... and it stays on the one it has)
+        if [ "$CL_FEDORA" = 1 ]; then ask+=("The system stays on the same release${CL_VER:+ ($CL_VER)}.")
+        else ask+=("When the package source has the next minor release, the computer moves to it$CL_OUT. That is the normal case$([ "$CL_ID" != 'rhel' ] || printf ' on a registered computer')."); fi
         ask+=('No program is removed, but one can be replaced by its successor, and of the kernels only the newest three stay (the normal setting of dnf). This cannot be taken back with Put it back.')
         ask+=('The first installation from a package source also takes over the key with which that source signs its packages.')
     else
@@ -29555,8 +33758,8 @@ cl_updates_refresh() {
     # C: reads the list of updates again from the package servers. Installs nothing.
     local rc said
     P_FRESH=1
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_updates_source || return 0
+    if [ "$P_OWN" = 1 ]; then cl_updates_own_refresh; return 0; fi
     cl_confirm 'Read the list of updates again?' 'The toolbox asks the package servers of this system what is new. That needs a way to the internet, or to a package server inside your network, and can take a few minutes.' 'Only the list is renewed (the old one is replaced for good). No program is installed or changed.' || return 0
     cl_show_begin 'Reading the list of updates again'
     cl_updates_mark
@@ -29586,7 +33789,7 @@ cl_updates_tools_rest() {
     local text=$1 pkg
     shift
     P_REST=()
-    cl_updates_unknown "$text"
+    if [ "$P_OWN" = 1 ]; then cl_pkg_own_why "$text" 1; read -ra P_UNKNOWN <<<"$CL_PKG_NOT"; else cl_updates_unknown "$text"; fi
     [ "${#P_UNKNOWN[@]}" -gt 0 ] || return 0
     for pkg in "$@"; do
         [[ " ${P_UNKNOWN[*]} " == *" $pkg "* ]] || P_REST+=("$pkg")
@@ -29689,7 +33892,7 @@ cl_updates_plan() {
     P_PLAN_REMOVE=()
     P_PLAN_NEW=0
     # (dnf never removes a program for an installation unless it is told to)
-    if [ "$P_DNF" = 1 ]; then cl_pkg_plan "$@" || return 1; P_PLAN_NEW=$CL_DNF_NEW; return 0; fi
+    if [ "$P_DNF$P_OWN" != 00 ]; then cl_pkg_plan "$@" || return 1; P_PLAN_NEW=$CL_DNF_NEW; return 0; fi
     cl_read -t 60 apt-get -s install "$@" || { CL_OUT=''; return 1; }
     while IFS= read -r line; do
         case $line in
@@ -29765,7 +33968,6 @@ cl_updates_tools() {
     local i n rc list='' names='' size question left='' more='The list of updates is read again first when it is older than a day; nothing else is changed. Put it back cannot undo this, but the package tool can remove a tool again later.'
     local -a pkgs=()
     P_FRESH=1
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     cl_updates_source || return 0
     cl_updates_read_tools
     if [ "$P_TOOLS_OK" != 1 ]; then
@@ -29773,10 +33975,10 @@ cl_updates_tools() {
         return 0
     fi
     P_UNKNOWN=()
-    if [ "$P_DNF" = 1 ] && [ "${#P_MISS[@]}" -gt 0 ]; then
+    if [ "$P_DNF$P_OWN" != 00 ] && [ "${#P_MISS[@]}" -gt 0 ]; then
         more='The list of the package source is read again first when it is too old. The first installation from a package source also takes over the key with which that source signs its packages. Put it back cannot undo this, but the package tool can remove a tool again later.'
         cl_busy 'Asking the package tool which of them it can get...'
-        if ! cl_updates_dnf_offer; then cl_note FAIL 'Not installed' "$CL_OUT" 'Nothing was changed.'; return 0; fi
+        if [ "$P_OWN" = 1 ]; then more='Put it back cannot undo this, but the package tool can remove a tool again later.'; cl_updates_own_offer; else cl_updates_dnf_offer; fi || { cl_note FAIL 'Not installed' "$CL_OUT" 'Nothing was changed.'; return 0; }
         if [ "${#P_UNKNOWN[@]}" -gt 0 ]; then
             cl_updates_join "${P_UNKNOWN[@]}"
             left="Left out: $CL_OUT. The package source of this computer does not have it, and the toolbox adds no other source."
@@ -29835,7 +34037,6 @@ cl_updates_restart() {
     # R: restarts the computer. The toolbox ends with it.
     local why
     P_FRESH=1
-    cl_need_family debian rhel || { cl_note INFO 'Not on this system yet' "$CL_OUT"; return 0; }
     if [ "$P_REBOOT" = 1 ]; then why='This computer waits for a restart: updates that are installed only take effect after it.'
     elif [ -z "$P_REBOOT" ]; then why='The toolbox could not read whether anything on this computer waits for a restart.'
     else why='Nothing on this computer waits for a restart right now.'; fi
@@ -29950,11 +34151,22 @@ B_ASKED=0
 B_GONE=0
 B_SLOW=0
 
+cl_bundle_nm() {
+    # 0 on Red Hat and on every other system where NetworkManager runs the network and nothing else writes its settings. (Kali keeps its list)
+    [ "$CL_FAMILY" != 'rhel' ] || return 0
+    [ "$CL_FAMILY" != 'debian' ] && cl_have nmcli
+}
+
+cl_bundle_selinux() {
+    # 0 where SELinux is part of the system
+    [ "$CL_FAMILY" = 'rhel' ] || cl_have sestatus
+}
+
 cl_bundle_words() {
-    # What goes in and what never does, where that is something else on a Red Hat system
-    [ "$CL_FAMILY" = 'rhel' ] || return 0
+    # What goes in and what never does, where NetworkManager alone runs the network (Red Hat)
+    cl_bundle_nm || return 0
     B_ABOUT[2]='adapters, addresses, routes, DNS servers, the ports that listen, the zones of the firewall; of the profiles of NetworkManager only the names and sizes'
-    B_ABOUT[8]='the errors in the system log since the last start, the last messages of the kernel, what SELinux refused, the state of every service that failed'
+    if cl_bundle_selinux; then B_ABOUT[8]='the errors in the system log since the last start, the last messages of the kernel, what SELinux refused, the state of every service that failed'; fi
     B_NEVER[2]='what is written in the profiles of NetworkManager (maybe a Wi-Fi password)'
 }
 
@@ -30390,7 +34602,7 @@ cl_bundle_people() {
     while IFS=: read -r name pw uid gid gecos home shell; do
         [[ $uid =~ ^[0-9]{1,10}$ ]] || continue
         uid=$((10#$uid))
-        if [ "$uid" -eq 0 ] || { [ "$uid" -ge 1000 ] && [ "$uid" -ne 65534 ] && [ "$uid" -ne 65535 ]; }; then
+        if [ "$uid" -eq 0 ] || { [ "$uid" -ge 1000 ] && { [ "$uid" -lt "$CL_UID_END" ] || [ "$uid" -gt 65535 ]; }; }; then
             n=$((n + 1))
             if [ "$n" -gt 500 ]; then printf '%s\n' '(more than 500 accounts: the rest is left out)'; break; fi
             printf '%-24s %10s  %-30s %s\n' "$name" "$uid" "$home" "$shell"
@@ -30412,13 +34624,15 @@ cl_bundle_members() {
 }
 
 cl_bundle_get_system() {
-    local f=$1
+    local f=$1 who='who'
     cl_bundle_file "$f" /etc/os-release
     cl_bundle_cmd "$f" uname -a
     cl_bundle_cmd "$f" uptime
     cl_bundle_cmd "$f" -p cl_bundle_no_ids -n 'without the lines Machine ID and Boot ID' hostnamectl
     cl_bundle_cmd "$f" -n 'which kind of virtual machine this is; "none" with exit code 1 means: not a virtual machine' systemd-detect-virt
-    cl_bundle_cmd "$f" who -b
+    # (Ubuntu 26.04: there the who of GNU is called gnuwho, and only that one knows all of it, see cl_who)
+    if cl_have gnuwho; then who='gnuwho'; fi
+    cl_bundle_cmd "$f" "$who" -b
 }
 
 cl_bundle_get_hardware() {
@@ -30438,7 +34652,7 @@ cl_bundle_get_network() {
     cl_bundle_cmd "$f" ip addr
     cl_bundle_cmd "$f" ip route
     cl_bundle_cmd "$f" ip -6 route
-    if [ "$CL_FAMILY" = 'rhel' ]; then cl_bundle_get_network_rhel "$f"; return 0; fi
+    if cl_bundle_nm; then cl_bundle_get_network_rhel "$f"; return 0; fi
     cl_bundle_cmd "$f" resolvectl status
     cl_bundle_file "$f" /etc/hosts
     cl_bundle_cmd "$f" networkctl list
@@ -30465,6 +34679,7 @@ cl_bundle_get_network_rhel() {
         cl_bundle_cmd "$f" firewall-cmd --get-active-zones
         cl_bundle_cmd "$f" firewall-cmd --list-all-zones
     fi
+    if [ "$CL_FAMILY" != 'rhel' ] && cl_have ufw; then cl_bundle_cmd "$f" ufw status verbose; fi
     # of the profiles only the names and sizes: what is written in them is never read
     if [ -d "$dir" ]; then cl_bundle_cmd "$f" -n 'names and sizes only: what is written in these files is never collected' ls -la "$dir"
     else cl_bundle_say "$f" "ls -la $dir" "not collected: there is no folder $dir on this computer"; fi
@@ -30473,7 +34688,7 @@ cl_bundle_get_network_rhel() {
 cl_bundle_get_time() {
     local f=$1
     cl_bundle_cmd "$f" timedatectl
-    if [ "$CL_FAMILY" = 'rhel' ]; then
+    if [ "$CL_FAMILY" = 'rhel' ] || { cl_have chronyc && ! cl_unit_active systemd-timesyncd.service; }; then
         # (-n: addresses, so that nothing waits for a name server)
         cl_bundle_cmd "$f" chronyc -n tracking
         cl_bundle_cmd "$f" chronyc -n sources
@@ -30502,6 +34717,12 @@ cl_bundle_get_packages() {
         cl_bundle_file "$f" /var/log/dnf.rpm.log 150
         return 0
     fi
+    if ! cl_have dpkg-query && cl_have rpm; then
+        # (openSUSE: zypper writes down what it did)
+        cl_bundle_cmd "$f" -n 'every installed package, the newest first' rpm -qa --last
+        cl_bundle_file "$f" /var/log/zypp/history 150
+        return 0
+    fi
     cl_bundle_cmd "$f" dpkg-query -W -f '${Package} ${Version}\n'
     for path in /var/run/reboot-required*; do
         [ -f "$path" ] || continue
@@ -30513,7 +34734,7 @@ cl_bundle_get_packages() {
 }
 
 cl_bundle_get_people() {
-    local f=$1 group
+    local f=$1 group who='who'
     local -a groups=()
     cl_bundle_cmd "$f" -p cl_bundle_people -n 'the accounts for people: name, user number, home folder and shell; the password field is left out' getent passwd
     # (with a time limit like every other command here: Ctrl+C is switched off while the collectors run, so a look-up
@@ -30523,7 +34744,13 @@ cl_bundle_get_people() {
     done
     if [ "${#groups[@]}" -gt 0 ]; then cl_bundle_cmd "$f" -p cl_bundle_members -n 'who may use sudo: group and members only' getent group "${groups[@]}"
     else cl_bundle_say "$f" 'getent group sudo admin wheel' 'this computer has none of these groups'; fi
-    cl_bundle_cmd "$f" who
+    if cl_have gnuwho; then who='gnuwho'; fi
+    cl_bundle_cmd "$f" "$who"
+    if ! cl_have last && ! cl_have lastlog; then
+        cl_bundle_cmd "$f" -n 'the last 30 sign-ins and starts of a VNC desktop, the newest first, by the log: this computer has no commands "last" and "lastlog"' \
+            journalctl -q -r -n 30 -o short-iso --no-pager "${CL_SIGNINS[@]}"
+        return 0
+    fi
     cl_bundle_cmd "$f" last -n 30
     cl_bundle_cmd "$f" lastlog -u root
     cl_bundle_cmd "$f" lastlog -u 1000-
@@ -30545,7 +34772,7 @@ cl_bundle_get_errors() {
     local -a units=()
     cl_bundle_cmd "$f" journalctl -p 3 -b --no-pager -n 400
     cl_bundle_cmd "$f" journalctl -k -b --no-pager -n 200
-    if [ "$CL_FAMILY" = 'rhel' ]; then
+    if cl_bundle_selinux; then
         cl_bundle_cmd "$f" sestatus
         # (--input-logs: without a terminal ausearch would wait for lines from its standard input)
         cl_bundle_cmd "$f" -p cl_bundle_refusals -n 'what SELinux refused, the last 150 lines; <no matches> with exit code 1 means: nothing' ausearch --input-logs -i -m AVC,USER_AVC,SELINUX_ERR,USER_SELINUX_ERR
@@ -31124,10 +35351,9 @@ cl_job_about() {
     cl_kv 'Version' "$CL_VERSION ($CL_DATE)${VN_NOTE:+   $VN_NOTE}"
     cl_kv 'Started from' "${CL_SELF:-not a file}"
     cl_kv 'This computer' "$CL_PRETTY"
-    if [ "$CL_TESTED" = 1 ]; then cl_kv 'Tested here' 'yes: this version was tested in full on Ubuntu Server 24.04'
-    elif [ "$CL_TRIED" = 1 ]; then cl_kv 'Tested here' "tried: the full tests ran on Ubuntu Server 24.04. $CL_TRIED_TEXT"
-    elif cl_offered_here; then cl_kv 'Tested here' "no: tested on Ubuntu Server 24.04, tried on Kali 2026.3 and Red Hat Enterprise Linux 10.3. $CL_OUT"
-    else cl_kv 'Tested here' 'no: tested on Ubuntu Server 24.04, tried on Kali 2026.3 and Red Hat Enterprise Linux 10.3. Pages that only read should work everywhere; a job that cannot be done here says so.'; fi
+    if [ "$CL_TESTED" = 1 ]; then cl_kv 'Tested here' "yes: this version was tested in full on $CL_TESTED_LIST"
+    elif [ "$CL_TRIED" = 1 ]; then cl_kv 'Tested here' "tried: the full tests ran on $CL_TESTED_LIST. $CL_TRIED_TEXT"
+    else cl_goes_by; cl_kv 'Tested here' "not on this system: tested on $CL_TESTED_LIST, tried on $CL_TRIED_LIST. $CL_OUT"; fi
     cl_kv 'Log' "$CL_LOG"
     cl_kv 'Saved copies' "$CL_STATE_DIR/undo  (Toolbox > Put it back)"
     cl_blank
@@ -31819,11 +36045,6 @@ cl_job_update() {
 cl_menu_setup() {
     local remote='with a text window (SSH), or with a picture of a desktop (VNC). Each of these two pages says what stands in the way, can force it on, and shows whether a connection from outside arrives.'
     local vnc='Checks everything a VNC connection to this computer needs: a desktop, a VNC server, its own password, the port, the firewall, your account. F sets all of it up after showing the list; other keys start or stop your VNC server, set its password, or watch whether a connection arrives.'
-    if cl_need_family rhel && ! cl_vnc_rh; then
-        # Rocky, AlmaLinux and the others made from Red Hat 10 have no VNC server, and none is offered there (see cl_vnc_none)
-        remote='with a text window (SSH). That page says what stands in the way, can force it on, and shows whether a connection from outside arrives. The page for a desktop (VNC) says why that does not work on this system, and which other ways there are.'
-        vnc='This system has no VNC server that the toolbox could set up. The page says which other ways onto this computer there are, and whether a VNC server from somewhere else runs here.'
-    fi
     cl_menu_add main overview 1 'System overview' 'This computer on one page: what needs attention first, then system, memory, disk, network, time, remote sign-in, people and updates. It only reads and changes nothing.' cl_job_overview
     cl_menu_add main net 2 'Network and firewall' 'Everything between this computer and the others: its address and its name, why it cannot reach another computer, why a name is not found, who can reach a program that runs here, and whether data arrives.'
     cl_menu_add net network 1 'Network' 'The adapters of this computer with address, gateway and DNS servers. Give an adapter a fixed address or an automatic one, set the DNS servers, rename the computer. A change of an adapter that nobody confirms is taken back by itself.' cl_job_network
@@ -31846,7 +36067,7 @@ cl_menu_setup() {
     cl_menu_add main updates 8 'Updates and software' 'How many updates wait, how many of them are security updates, and whether the computer waits for a restart. Keys install the updates, read the list of updates again, install the usual tools (curl, git, unzip and more) or restart the computer.' cl_job_updates
     cl_menu_add main windows 9 'Windows domain, shared folder' 'Two things for a lab with Windows servers: make this computer a member of a Windows domain (Active Directory), and connect a folder that a Windows server shares.'
     cl_menu_add windows domain 1 'Windows domain' 'Is this computer a member of a Windows domain (Active Directory), and what does a join need? Join or leave, choose who of the domain may sign in here, look up a domain account.' cl_job_domain
-    cl_menu_add windows share 2 'Windows shared folder' 'Connects a folder that a Windows server shares (\\server\share, like the S: drive of the lab) so that it shows up as a folder on this computer, and disconnects it again. The password is asked each time and never stored, so a connection lasts until the next restart.' cl_job_share
+    cl_menu_add windows share 2 'Windows shared folder' 'Connects a folder that a Windows server shares (\\server\share, like the S: drive of the lab) so that it shows up as a folder on this computer, and disconnects it again. If you want, it comes back after a restart. Only then the password is kept, in a file that only root can read.' cl_job_share
     cl_menu_add main toolbox 0 'Toolbox' 'Put a change back, install the short command "cyberlab", read the log, make a support bundle, look for a newer version.'
     cl_menu_add toolbox putback 1 'Put it back' 'Before the toolbox changes a settings file it keeps a copy. Here you see what was changed and can put one of those changes back.' cl_job_putback
     cl_menu_add toolbox command 2 'The cyberlab command' 'Installs the toolbox as the command "cyberlab", so that it starts from anywhere with: sudo cyberlab' cl_job_command
@@ -31890,6 +36111,10 @@ cl_need_root() {
     if [ -n "$CL_SELF" ] && cl_have sudo; then
         printf 'The CyberLAB toolbox needs administrator rights. Starting it again with sudo...\n'
         exec sudo -- bash "$CL_SELF" "$@"
+    fi
+    if ! cl_have sudo; then
+        printf 'The CyberLAB toolbox needs administrator rights, and this computer has no sudo. Become root first (su -), then type:\n  bash %s\n' "$(cl_quote "${CL_SELF:-cyberlab-toolbox.sh}")" >&2
+        exit 1
     fi
     printf 'The CyberLAB toolbox needs administrator rights. Start it like this:\n  sudo bash cyberlab-toolbox.sh\n' >&2
     exit 1
@@ -31987,15 +36212,6 @@ cl_main() {
     if [ "$CL_TESTMODE" != 1 ] && [ "$CL_DRYRUN" != 1 ] && [ "$VN_OFF" != 1 ]; then cl_update_look; fi
     cl_status_update
     cl_guard_pending
-    if [ "$CL_TESTED" != 1 ] && [ "$CL_TESTMODE" != 1 ]; then
-        local sysnote='The pages that only read should work here too. A job that cannot be done on this system says so and changes nothing.'
-        cl_offered_here && sysnote=$CL_OUT
-        if [ "$CL_TRIED" = 1 ]; then
-            cl_note INFO "Tested on Ubuntu Server, tried on $CL_TRIED_NAME" "This version of the toolbox was tested in full on Ubuntu Server 24.04. This computer runs $CL_PRETTY." "$CL_TRIED_TEXT" 'Read each question before you say yes.'
-        else
-            cl_note INFO 'Not the tested system' "This version of the toolbox was tested on Ubuntu Server 24.04 and tried on Kali 2026.3 and Red Hat Enterprise Linux 10.3. This computer runs $CL_PRETTY." "$sysnote"
-        fi
-    fi
     while :; do
         cl_menu main 'Main menu'
         [ $? -eq 2 ] && break

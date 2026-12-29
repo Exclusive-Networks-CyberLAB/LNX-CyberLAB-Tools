@@ -13,12 +13,18 @@ How to use every part of the toolbox, one menu item at a time. The short version
 
 ## Start it
 
-The toolbox is one file, `cyberlab-toolbox.sh`. You start it on a Linux lab VM and get a menu, like the CyberLAB Toolbox on Windows. It was tested in full on Ubuntu Server 24.04; [Where it was tested](#where-it-was-tested) says what to expect on other systems. You need an account that may use `sudo`, the Linux way to run a program as administrator.
+The toolbox is one file, `cyberlab-toolbox.sh`. You start it on a Linux lab VM and get a menu, like the CyberLAB Toolbox on Windows. It was tested in full on Ubuntu 24.04 and 26.04; [Where it was tested](#where-it-was-tested) says what to expect on other systems. You need an account that may use `sudo`, the Linux way to run a program as administrator.
 
 Open a terminal on the VM and paste this line. It downloads the newest version from GitHub into the folder you are in and starts it. `sudo` may ask for your password once:
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh && sudo bash cyberlab-toolbox.sh
+```
+
+"Command 'curl' not found"? An Ubuntu Desktop comes without it. This line does the same there:
+
+```bash
+wget -qO cyberlab-toolbox.sh https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh && sudo bash cyberlab-toolbox.sh
 ```
 
 The file stays in that folder. To start it again, `sudo bash cyberlab-toolbox.sh` is enough.
@@ -36,7 +42,7 @@ sudo bash cyberlab-toolbox.sh
 sudo cyberlab
 ```
 
-The toolbox needs nothing installed to start. Where a job needs an extra program, for example for a domain join, it says which and how big, and asks before installing.
+The toolbox needs only bash 4.2 or newer, which nearly every Linux has. Where a job needs an extra program, for example for a domain join, it says which and how big, and asks before installing.
 
 Always start it from the file or with the installed command, as shown here. A network change is refused when the toolbox was not started from a file, because its safety net needs the file.
 
@@ -45,6 +51,8 @@ Always start it from the file or with the installed command, as shown here. A ne
 ![The main menu](images/main-menu.png)
 
 The left side is the menu. The box on the right says what the highlighted item does. The second line of the screen shows the name of this computer, its system and its address. You can look around safely: nothing is changed without a question first, and the question says what will be done.
+
+Where this guide says Red Hat, it means Rocky Linux as well.
 
 The number in front of an item opens it straight away. This is the main menu:
 
@@ -81,7 +89,7 @@ Pages use the same marks everywhere:
 | `[FAIL]` | This stands in the way |
 | `[ ?? ]` | The toolbox could not find out |
 
-**Typing a value.** A suggested value may already stand in the field: **Enter** takes it. **Backspace** removes a character, and **Ctrl+U** empties the field. The arrow keys do not move the cursor in a field. A password shows as stars while you type. It is never written to the log. The toolbox keeps none, except the VNC password: that one is kept scrambled in a file of your own account.
+**Typing a value.** A suggested value may already stand in the field: **Enter** takes it. **Backspace** removes a character, and **Ctrl+U** empties the field. The arrow keys do not move the cursor in a field. A password shows as stars while you type. It is never written to the log. The toolbox keeps none, with two exceptions: the VNC password, scrambled in a file of your own account, and the password of a shared folder that [comes back after a restart](#windows-shared-folder), in a file that only root can read.
 
 **Lists you can search.** In a long list, for example the time zones, type a few letters to narrow the list, then press **Enter**.
 
@@ -148,7 +156,7 @@ Shows the name of this computer and every adapter with its address, its gateway 
 
 When you type your own DNS servers, the toolbox also asks for the search domain: the domain that is added to short names, like `lab.local`. A domain that ends in `.local` has to be typed there: without it Ubuntu does not ask the DNS servers for its names.
 
-**A change of an adapter that nobody confirms is taken back by itself.** A wrong address can cut your own connection. So the toolbox first shows what it is going to do and waits for your yes. After the change it asks **"Keep them?"** Without a yes within the time shown, the old settings come back by themselves. The time is 60 seconds, or 120 seconds when you are connected through that adapter.
+**A change of an adapter that nobody confirms is taken back by itself.** A wrong address can cut your own connection. So the toolbox first shows what it is going to do and waits for your yes. After the change it asks **"Keep them?"** Without a yes within the time shown, the old settings come back by themselves. The time is 60 seconds, or 120 seconds when you are connected over SSH through that adapter.
 
 ![The question after a network change](images/network-keep.png)
 
@@ -156,7 +164,7 @@ Are you connected through the adapter you change? Then your connection ends when
 
 - If another computer already answers at the address you typed, the toolbox tells you and asks before it goes on.
 - Rename a VM before you join it to a Windows domain, not after: the domain would keep the old name. A member of a Windows domain can have a name of 15 characters at most.
-- **A** works on Ubuntu Server, on Red Hat Enterprise Linux 10 and on Kali. On a system that sets up its network in another way, the page still shows everything, and **A** says that it cannot change the network there.
+- **A** works on Ubuntu (Server and Desktop), Kali, Red Hat Enterprise Linux and Rocky Linux 9 and 10, and wherever netplan or NetworkManager runs the network. On a system that sets up its network in another way, the page still shows everything, and **A** says that it cannot change the network there.
 
 ### Connection test
 
@@ -212,7 +220,7 @@ Good to know:
 - **Ports of containers** (Docker, and Podman when root runs it) go past this firewall. The page says so and leaves them alone.
 - "Could not be judged" means just that: another firewall program is on, or the program is reached over IPv6 only. The page then does not guess.
 - Closing a port stops new connections. One that is already open runs on until it ends. If the firewall does not take the rule out, the page says so and shows the command that does it by hand.
-- The ports of SSH and VNC are opened and closed on their own pages. The page never switches the firewall on or off. If an older rule refuses or limits the port, **F** names it before it opens the port. The new rule goes above it, or takes its place when the older rule is for exactly this port, this kind (TCP or UDP) and these senders. **C** and **U** bring back a rule that had to give way.
+- The ports of SSH and VNC are opened and closed on their own pages. (On Ubuntu, Debian and Kali with firewalld instead of ufw, the port of VNC is opened here.) The page never switches the firewall on or off. If an older rule refuses or limits the port, **F** names it before it opens the port. The new rule goes above it, or takes its place when the older rule is for exactly this port, this kind (TCP or UDP) and these senders. **C** and **U** bring back a rule that had to give way.
 - Red Hat has another firewall program, firewalld. There a rule that refuses always comes first. So **F** opens nothing against such a rule: it names the rule, and you decide.
 
 ### Is the data arriving?
@@ -298,11 +306,11 @@ Good to know:
 
 ### Remote desktop (VNC)
 
-VNC shows a desktop with windows and a mouse pointer in a VNC program on your PC, for example TigerVNC Viewer or RealVNC Viewer. Ubuntu Server comes without a desktop and without a VNC server. **F** sets up both. It does the same on Red Hat Enterprise Linux 10: what is different there stands below, under "On Red Hat".
+VNC shows a desktop with windows and a mouse pointer in a VNC program on your PC, for example TigerVNC Viewer or RealVNC Viewer. Ubuntu Server comes without a desktop and without a VNC server. **F** sets up both. What is different on Ubuntu 22.04 and newer with its own desktop (GNOME), and on Red Hat and Rocky Linux, stands below.
 
 ![Remote desktop (VNC)](images/vnc.png)
 
-- **F** forces it on. It lists what it will do, with the size of the download, and asks once. It installs a small desktop (Xfce, on Red Hat IceWM) and a VNC server (TigerVNC) when they are missing, asks you for a VNC password, starts the server for your account, opens its port in the firewall and makes it start with the computer.
+- **F** forces it on. It lists what it will do, with the size of the download, and asks once. It installs a small desktop (Xfce, on Red Hat and Rocky Linux IceWM) and a VNC server (TigerVNC) when they are missing, asks you for a VNC password, starts the server for your account, opens its port in the firewall and makes it start with the computer.
 - **S** stops your VNC server, or starts it. Stopping closes the programs that are open in the VNC desktop.
 - **P** sets a new VNC password. A server that already runs may still ask for the old one: press **S** twice, stop and start.
 - **W** waits up to 60 seconds and shows every connection that arrives.
@@ -322,24 +330,35 @@ Good to know:
 - VNC is not encrypted. That is fine in a closed lab network. Across a network you do not trust, send it through SSH: type `ssh -L 5901:localhost:5901 NAME@ADDRESS` on your PC, then connect the VNC program to `localhost:5901`. The page shows the line for your VM.
 - Start the toolbox over SSH or on the console of the VM, not in a window inside the VNC desktop. Stopping the desktop would close that window, and the toolbox with it.
 - If one of the firewall's rules refuses the port, **F** names that rule before it opens the port, and **U** brings the rule back.
-- Logging out inside the VNC desktop ends the VNC server: **S** starts it again. On Kali the server goes on, but its window stays empty: press **S** twice, stop and start.
+- Logging out inside the VNC desktop ends the VNC server: **S** starts it again. On Kali the server goes on, but its window stays empty: press **S** twice, stop and start. On Ubuntu 22.04 and newer with its own desktop (GNOME) a new desktop comes by itself after a few seconds: connect again.
 - No VNC server is started without a password or for `root`.
 
-**On Ubuntu with its own desktop (GNOME).** Two things are different there, and the page says them, too:
+**On Ubuntu 22.04 and newer with its own desktop (GNOME).** The keys do the same there. This is different:
 
-- GNOME did not come up inside VNC when it was tried: the VNC window only said "Oh no! Something has gone wrong". The page shows the commands that let VNC show the small desktop Xfce. The screen of the VM keeps GNOME.
-- After a restart of the VM your VNC server runs already, and then GNOME does not let you sign in at the screen: it says "Session Already Running". Start the toolbox in a text window at the screen (`Ctrl+Alt+F3`) or over SSH, press **S** to stop the server, sign in, and press **S** again. After that both work side by side.
+- VNC shows the small desktop Xfce. GNOME did not come up in VNC when that was tried on Ubuntu 24.04, and on Ubuntu 26.04 it cannot run there at all. **F** installs Xfce when it is missing. The screen of the VM keeps GNOME and its sign-in screen.
+- You can be signed in at the screen of the VM and in VNC at the same time. For that **F** adds two lines to the sign-in file of the VNC server (`/etc/pam.d/tigervnc`). **U** takes them out again.
+- When you sign out at the screen of the VM, your VNC desktop starts again: programs that are open in it are closed.
+- While you are signed in at both, a few windows open at the screen of the VM, also when you work in VNC: the Terminal of GNOME, and the file dialogs of some programs.
+- If you have chosen a desktop for VNC yourself, in a start file or in the settings of TigerVNC, the toolbox leaves that as it is. The page names the file. Then it works as on an Ubuntu without GNOME, and after a restart you stop the server with **S** before you sign in at the screen of the VM. A desktop that you choose after **F** counts once you have pressed **U**.
 
-**On Red Hat.** The keys do the same on Red Hat Enterprise Linux 10. This is different there:
+**On Red Hat and Rocky Linux.** The keys do the same on versions 9 and 10. This is different there:
 
-- Red Hat has no VNC server in this version. So **F** installs the one of the TigerVNC project, and a small desktop (IceWM) from EPEL, the extra packages that the Fedora project makes for Red Hat. Red Hat gives no support for these two. The question says so, and nothing is installed without your yes.
-- VNC shows this small desktop (or another one that was installed already), also on a VM that has Red Hat's own desktop (GNOME): GNOME does not run inside a VNC server in this version. Both can be open at the same time.
-- On such a VM **F** also adds two lines to the sign-in file of the VNC server (`/etc/pam.d/tigervnc`), so that GNOME lets you sign in at the screen of the VM while your VNC server runs. **U** takes them out again.
-- **F** needs the internet for these two. The rest comes from the package source of the VM: see [Updates and software](#updates-and-software).
+- The small desktop (IceWM) comes from EPEL, the extra packages that the Fedora project makes for Red Hat and its relatives. Version 9 has a VNC server of its own, and **F** installs that one. Version 10 has none: there **F** installs the one of the TigerVNC project. Red Hat gives no support for what comes from EPEL or from the TigerVNC project. The question names each source, and nothing is installed without your yes.
+- **F** needs the internet for what comes from outside. The rest comes from the package source of the VM: see [Updates and software](#updates-and-software).
 - EPEL stays a package source, also after **U**. To take it away: `sudo dnf remove epel-release`
-- The VNC server gets no updates together with the system.
+- On version 9 the VNC server gets its updates together with the system. On version 10 it does not.
 - A rule of the firewall that refuses the port always comes first. **F** leaves it alone, and the page shows the command that takes it away.
-- This works on computers with a 64-bit Intel or AMD processor. On other computers, and on Rocky Linux and AlmaLinux, the toolbox sets up no VNC: there the page says so and names the ways that work.
+- The VNC server for version 10 exists for 64-bit Intel and AMD processors only. On another computer **F** says so and changes nothing.
+
+On a VM that has the desktop of the system itself (GNOME), this comes on top:
+
+- VNC shows the small desktop (or another one that was installed already), and the screen of the VM keeps GNOME. You can be signed in at both at the same time. For that **F** adds two lines to the sign-in file of the VNC server (`/etc/pam.d/tigervnc`). **U** takes them out again. On version 10 GNOME does not run inside a VNC server at all.
+- As long as you are signed in at the screen of the VM, the browser symbol in the bar of the small desktop does nothing. Open Firefox from the menu there.
+- Your VNC server gets display :2, because the desktop at the screen of the VM uses display :1. The port is 5901 all the same. A second person gets the next display and another port: the page shows it.
+- A VNC server that an older version of the toolbox set up can still have display :1. After a restart GNOME may be faster and take that one, and then VNC does not start. **F** moves the server to another display, and the port stays the same. **S** does that too, when it starts the server.
+- If you set up VNC on display :1 by hand and GNOME has taken that display, **F** and **S** start your server on another one. For that they switch the service `vncserver@:1` off. Your line in the list of TigerVNC stays, and **U** switches the service on again.
+- On version 9 GNOME can show the screen of the VM over VNC by itself, on port 5900 (**Settings > Sharing > Screen Sharing**). The toolbox leaves that alone and sets up your VNC server beside it.
+- If somebody set up VNC with GNOME by hand on version 9, it stays like that. GNOME then does not let you sign in at the screen of the VM while your VNC server runs: stop it first with **S**.
 
 **On CloudShare.** The pages SSH and VNC end with what CloudShare's help says to check in the settings of the VM: "Allow SSH" or "Allow VNC" must be on there. The toolbox cannot see or change those settings. And if any port is entered in CloudShare's [list of allowed ports](#cloudshare-the-list-of-allowed-ports), the port for SSH or VNC must be in it too.
 
@@ -351,7 +370,7 @@ Which address does this VM have, and how do I get in? This page puts the answer 
 
 - **A** shows the address on the sign-in screen, and takes it off again. When the text is out of date, for example because SSH was switched off since, the page says so, and **A** writes it again.
 - **E** writes your own line, at most 70 characters. It also stands at the end of the text after signing in, on the screen of the VM and over SSH. Empty means: no line.
-- **V** shows what the screen looks like, before you change anything or afterwards.
+- **V** shows what the screen looks like, before you change anything or afterwards, also with the lines that the system itself puts there.
 - **T** takes the help links, the news and the lines about paid support out of the text that Ubuntu shows after signing in. Hints about updates and a needed restart stay. The page lists all parts of that text.
 
 Good to know:
@@ -362,7 +381,8 @@ Good to know:
 - `NAME` in the line about SSH stands for an account of the VM. The line is there only when SSH is on.
 - It is the address in the network of the VM. From outside, the lab platform may use another one.
 - A copy of the VM shows its own name and address, but your line is copied as it is.
-- On a VM with a graphical sign-in screen, like Kali, only the text screens show the address: press `Ctrl+Alt+F2`. **T** is not offered on Kali and Red Hat, because there is nothing to take out.
+- On Ubuntu 26.04 and Kali the system can put a line of its own there, too: `Try contacting this VM's SSH server via 'ssh vsock%...' from host.` That line is meant for the computer that runs the VM. From everywhere else, use the line `To connect`.
+- On a VM with a graphical sign-in screen, like Kali or Ubuntu Desktop, only the text screens show the address: press `Ctrl+Alt+F3`. **T** is not offered on Kali and Red Hat, because there is nothing to take out.
 
 **Toolbox > Put it back** undoes each of these changes. What stands on the screen already cannot be taken back: it stays there until the screen is cleared.
 
@@ -376,7 +396,7 @@ A service is a program that runs in the background, for example a web server or 
 
 ![Services](images/services.png)
 
-Below the result stand the services that a fresh Ubuntu Server, Kali or Red Hat Enterprise Linux 10 does not have. That is usually what you or a product installed. For each one you see what it does now and whether it starts with the computer.
+Below the result stand the services that a fresh installation of your system does not have (Ubuntu, Kali, Red Hat Enterprise Linux or Rocky Linux). That is usually what you or a product installed. For each one you see what it does now and whether it starts with the computer.
 
 - **F** makes one service run. Choose it from the list. One question names every step: take a block away, switch it on, clear the error counter, start it. Then the page watches it for up to 15 seconds and tells you whether it stayed up, ended again (and why), or is still starting. Any key ends the look earlier.
 - **R** restarts one service that runs, or tries one with a fault again. Who is connected to the service loses the connection for a moment.
@@ -417,6 +437,7 @@ Good to know:
 - **`root` over SSH** is a case of its own: with the usual settings every password of `root` is refused, the right one too. Use your own account and `sudo`.
 - **Passwords stay off the page.** Of a command you see only the name of the program. A name that does not exist on this VM is not shown either ("a name that does not exist here"), because people sometimes type their password there. In the log itself all of that can be read, and a SIEM receives it.
 - **Linux does not write down who stopped a service.** The administrator command of the same moment, for example "anna used systemctl", is the hint.
+- **Ubuntu 26.04 has a new `sudo` that writes less into the log.** A wrong password is listed without the command. A try by an account that is not an administrator, or of a command that the rules of `sudo` do not allow, leaves no line there, so the page cannot show it.
 - **"The log ends here without a shutdown"** can be a power cut or a reset. A copy of a VM that was saved while it ran looks the same.
 - A copy of a VM brings the log of its template along. Old lines can belong to the template.
 - Red Hat keeps this log only until the next restart, unless somebody has changed that. The page says so. Older lines can stand in the files `/var/log/secure` and `/var/log/messages`.
@@ -507,7 +528,7 @@ A sign-in name has small letters and digits, for example `anna`. A password need
 
 The toolbox never changes `root`, the built-in account that may do everything. It never lets you lock or remove your own account or the last administrator, or take their administrator rights away. And it never gives rights to an account with an empty password.
 
-A `?` in the table means that the toolbox could not read that on this computer. On Kali this is the case for the last sign-in.
+A `?` in the table means that the toolbox could not read that on this computer. Ubuntu 26.04 and Kali keep no list of the last sign-ins, so the page takes them from the log there. Then a `?` means that the log holds no sign-in of that account: there was none, or it is older than the log.
 
 ## Disk space
 
@@ -531,11 +552,11 @@ The time, the time zone and whether a time server keeps the clock right. This ma
 
 - **Z** sets the time zone. Type a few letters, for example `syd`, and pick.
 - **S** switches synchronising on. The key is shown only while it is off or would not start again after a restart.
-- **N** uses your own time server, for example the domain controller of the lab. To take it away again, press **N** once more and leave the field empty; on Red Hat, use [Put it back](#put-it-back).
+- **N** uses your own time server, for example the domain controller of the lab. To take it away again, press **N** once more and leave the field empty; on Red Hat and Ubuntu 26.04, use [Put it back](#put-it-back).
 
-**N** works with the time service that comes with Ubuntu, and with the one of Red Hat (chrony). With another time service the toolbox says so and changes nothing.
+**N** works with the time services that come with Ubuntu, Kali and Red Hat (systemd-timesyncd and chrony). With another time service the toolbox says so and changes nothing.
 
-On a VMware VM the page also says whether VMware Tools sets this clock too. On Red Hat both together can keep the clock from being synchronised; the page then names the command that switches off the one of VMware Tools.
+On a VMware VM the page also says whether VMware Tools sets this clock too. With chrony as the time service, both together can keep the clock from being synchronised; the page then names the command that switches off the one of VMware Tools.
 
 ## Updates and software
 
@@ -543,14 +564,14 @@ How many updates wait, how many of them are security updates, and whether a rest
 
 ![Updates and software](images/updates.png)
 
-- **U** installs all updates. The question says how much has to be downloaded. It can take several minutes, and you see the output while it runs. It never moves the system to a new release.
+- **U** installs all updates. The question says how much has to be downloaded. It can take several minutes, and you see the output while it runs. It never moves the system to a new main version, for example from Ubuntu 24.04 to 26.04. On Red Hat and Rocky Linux it can bring the next minor release, for example from 10.3 to 10.4; the question says so.
 - **C** reads the list of updates again.
 - **T** installs the usual tools that are missing: curl, wget, git, vim, nano, htop, zip, unzip, jq, dig and nslookup, traceroute, tcpdump, tree, tmux, rsync and a few more. The page lists what is missing first.
 - **R** restarts the computer. Everybody who is connected is cut off, and the VM is back in about a minute.
 
 Updates and tools come from the package servers of the system. So the VM needs a way to the internet, or to a package server in your network. [Connection test](#connection-test) shows whether the internet is reachable.
 
-A Red Hat VM gets its packages only after it was registered with a Red Hat account, or when it has a package source of its own. When there is none, the page says so. The toolbox does not register a VM: that is `sudo subscription-manager register`, with your account.
+A VM with Red Hat Enterprise Linux gets its packages only after it was registered with a Red Hat account, or when it has a package source of its own. When there is none, the page says so. The toolbox does not register a VM: that is `sudo subscription-manager register`, with your account. Rocky Linux needs no registration.
 
 If the connection drops while updates are being installed, the installation still runs to its end on the VM. Sign in again and look at this page.
 
@@ -595,7 +616,7 @@ People of the domain sign in with their name and the domain, for example `anna@l
 
 A join cannot be undone with Put it back. **L** is the way back.
 
-On Red Hat a join changes the sign-in settings of the whole computer. **L** brings the old ones back. Has somebody changed these settings by hand? Then **J** says so and does not join, so that nothing of it is lost.
+On Red Hat a join changes the sign-in settings of the whole computer. **L** brings the old ones back. Has somebody changed these settings by hand? Then **J** says so and does not join, so that nothing of it is lost. It also names the command that gives these changes up; after that, **J** joins.
 
 ### Windows shared folder
 
@@ -603,14 +624,23 @@ Connects a folder that a Windows server shares (`\\server\share`, like the S: dr
 
 ![The Windows shared folder page with one folder connected](images/shared-folder.png)
 
-- **C** connects. You type the server and the share (or paste the whole `\\server\share`), a Windows account (`LAB\anna` or `anna@lab.local`) with its password, and the folder where it shows up. Then you say whether this computer may change files or only read them.
+- **C** connects. You type the server and the share (or paste the whole `\\server\share`) and a Windows account (`LAB\anna` or `anna@lab.local`). Then you say whether the shared folder comes back after a restart, and type the password and the folder where it shows up. Last, you say whether this computer may change files or only read them.
 - **D** disconnects. The files on the server stay as they are.
 
 Do you only want to copy things from there? Answer **N** at "May this computer change files there?"
 
 The server does not answer, and you want to open port 445 for it in CloudShare? Then enter all the other ports you need there too: as soon as one port is entered, all others are shut. See [CloudShare: the list of allowed ports](#cloudshare-the-list-of-allowed-ports).
 
-The password is not stored, so a connection lasts until the computer restarts. After a restart: **C** again.
+**After a restart.** Your answer to the question "Shall ... come back after a restart?" decides:
+
+- **Y**: this computer connects the shared folder by itself each time it starts, also when the server starts later. For that, the password is kept on this computer, in a file that only root can read. Every copy that is made of the VM (a template, a snapshot) holds that file, too.
+- **N**: the connection lasts until the computer restarts, and the password is not kept. After a restart: **C** again.
+
+**It did not come back, or the password was changed on the server.** The page says why it is not connected, and what helps. Press **C** and choose it in the list: the toolbox connects it again, and asks for the new password when the server refuses the old one. The new password is then kept for all shared folders of that account that come back after a restart. Is the shared folder still connected? Then **D** disconnects it, and **C** connects it with the new password.
+
+A Windows server can lock an account after several wrong passwords. So this computer stops trying after three refused sign-ins, until its next start. Each start brings three more tries: type the new password before you restart the computer. Does the server refuse the right password, too? Then the account may be locked there already: whoever runs the server can unlock it.
+
+**It should not come back any more.** **D** disconnects it and deletes the password. If it should stay connected until the next restart, use [Put it back](#put-it-back) instead.
 
 ## Toolbox
 
@@ -670,7 +700,9 @@ The look reads one public file. Nothing about this computer is sent. Add `--no-u
 
 Before the toolbox changes a settings file it keeps a copy. **Toolbox > Put it back** lists those changes, newest first, and puts the one you choose back. Examples are a network change you kept, a new computer name, the time zone and your own time server.
 
-Some things cannot be put back that way: an installed program or update, a new, removed or locked account, administrator rights of an account, a password, synchronising that was switched on, a disk that was grown, a domain join, a connected shared folder, log lines that were sent to a SIEM. For most of these the question says so, and names the way back if there is one. For example, **D** removes an account you added, **L** leaves a domain again, and **D** disconnects a shared folder.
+Some things cannot be put back that way: an installed program or update, a new, removed or locked account, administrator rights of an account, a password, synchronising that was switched on, a disk that was grown, a domain join, the connection to a shared folder, log lines that were sent to a SIEM. For most of these the question says so, and names the way back if there is one. For example, **D** removes an account you added, **L** leaves a domain again, and **D** disconnects a shared folder.
+
+A shared folder that comes back after a restart is in the list. Putting that back deletes the password that is kept for it, and the shared folder does not come back any more. If it is connected right now, it stays connected until the next restart.
 
 A network change has its own safety net. Without a yes to "Keep them?", the old settings come back by themselves. See [Network](#network).
 
@@ -713,13 +745,15 @@ With the installed command it is shorter: `sudo cyberlab --run overview`.
 
 **Which Linux.**
 
-- **Ubuntu Server 24.04**: tested in full. An Ubuntu with its own desktop (GNOME) was tried for VNC only.
-- **Kali 2026.3**: every page was tried, also what needs a network. Done there for real: joining a Windows domain, signing in with an account of the domain and leaving it again, connecting and disconnecting a shared folder of a Windows server, a connection test to another computer, reading the list of updates and installing the usual tools, sending the log to another computer, renaming the computer, every job of Users and passwords, growing a file system on a second disk, the time zone and your own time server, SSH and VNC with **F** and back again, the `cyberlab` command, a support bundle and Put it back. Not tried: installing all waiting updates.
-- **Red Hat Enterprise Linux 10.3**: every page was tried, on a VM without a desktop and on one with Red Hat's own desktop (GNOME). They were not registered with Red Hat and took their packages from the installation DVD. That includes joining a Windows domain, a shared folder on a Windows server, sending the log to another computer, making the system disk larger, and VNC with **F** and back again, with a small desktop from EPEL. Not tried: updates from Red Hat itself.
-- **Relatives of these systems** (other Ubuntu versions, Debian, Rocky Linux 10, AlmaLinux 10): the same menu, but none of it was tried there. Read each question before you say yes.
-- **Other Linux systems** (Red Hat 9 and older, Fedora, SUSE and others): the pages that only show things should work. A job that cannot be done there says so and changes nothing.
+- **Ubuntu 24.04 and 26.04, Server and Desktop**: tested in full.
+- **Kali 2026.3**: every page was tried, also what needs a network. Not tried: installing all waiting updates.
+- **Red Hat Enterprise Linux 9.0 and 10.3**: every page was tried, also what needs a network. Not tried: updates from Red Hat itself, because the VMs were not registered. Their packages came from the installation DVD.
+- **Rocky Linux 9.9 and 10.3**: every page was tried, also what needs a network.
+- **Other Linux systems**, for example Debian, other Ubuntu versions, AlmaLinux, Fedora or openSUSE: the toolbox runs there, too, but nobody has tried every page. It works with the programs that it finds, and says so when one is missing. Read each question before you say yes.
 
-On every system but Ubuntu 24.04 the toolbox says so before it shows the main menu.
+"What needs a network" means: joining a Windows domain, signing in with an account of the domain and leaving it again, a shared folder of a Windows server, sending the log to another computer, and SSH and VNC with **F** and back again. VNC beside the system's own desktop (GNOME) was tried on Ubuntu Desktop, Red Hat Enterprise Linux 10.3 and Rocky Linux 9.9.
+
+**Toolbox > About** says whether it was tested on the system that you use.
 
 **Which screen.** The toolbox was seen running in:
 
@@ -743,8 +777,7 @@ It was not seen in Windows Terminal, in PuTTY, or in the SSH window that a lab p
 - **"The CyberLAB toolbox needs administrator rights."** Started without `sudo`, the toolbox starts itself again with `sudo`, and that may ask for your password. If it cannot do that, it shows the line to type: `sudo bash cyberlab-toolbox.sh`.
 - **My connection ended after a network change.** Connect to the new address within the time shown, start the toolbox again and answer its question. If you cannot get in, wait: the old address comes back by itself.
 - **The connection dropped while updates were being installed.** The installation still runs to its end on the VM. Sign in again and look at [Updates and software](#updates-and-software).
-- **"Not on this system yet."** The toolbox cannot make changes of this kind on this Linux system. The message names the systems where it can. Nothing was changed.
-- **Updates or programs cannot be installed.** The VM needs a way to the internet, or to a package server in your network. [Connection test](#connection-test) shows whether the internet is reachable. A Red Hat VM has to be registered with Red Hat as well: see [Updates and software](#updates-and-software).
+- **Updates or programs cannot be installed.** The VM needs a way to the internet, or to a package server in your network. [Connection test](#connection-test) shows whether the internet is reachable. A VM with Red Hat Enterprise Linux has to be registered with Red Hat as well (Rocky Linux does not): see [Updates and software](#updates-and-software).
 - **A domain join fails.** The message says why. The usual reasons: the domain controller is switched off, a firewall is in the way, or the account may not add computers.
 - **SSH or `scp` to the VM is refused, or nothing answers.** Open the console of the VM, start the toolbox there and look at [Remote sign-in (SSH)](#remote-sign-in-ssh).
 - **The toolbox says that it "stopped because of an internal error".** What it did until then is in its log, the file `/var/log/cyberlab-toolbox.log`. Start the toolbox again and look at the page you were on.
