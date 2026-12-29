@@ -10,6 +10,7 @@ How to use every part of the toolbox, one menu item at a time. The short version
 - [Start one job without the menu](#start-one-job-without-the-menu)
 - [Where it was tested](#where-it-was-tested)
 - [If something goes wrong](#if-something-goes-wrong)
+- A guide of its own: [Sample files for demos](SAMPLE-FILES.md)
 
 ## Start it
 
@@ -59,25 +60,30 @@ The number in front of an item opens it straight away. This is the main menu:
 - **1** System overview
 - **2** Network and firewall, a small menu: **1** Network, **2** Connection test, **3** A name is not found, **4** Who can reach this program?, **5** Is the data arriving?
 - **3** Remote access, a small menu: **1** Remote sign-in (SSH), **2** Remote desktop (VNC), **3** Address on the sign-in screen
-- **4** Services and logs, a small menu: **1** Services, **2** What happened on this VM, **3** Send the logs to a SIEM, **4** Last check before the demo
+- **4** Services and logs, a small menu: **1** Services, **2** What happened on this VM, **3** Send the logs to a SIEM, **4** Last check before the demo, **5** Sample files for demos
 - **5** Users and passwords
 - **6** Disk space
 - **7** Time and time zone
 - **8** Updates and software
-- **9** Windows domain, shared folder, a small menu: **1** Windows domain, **2** Windows shared folder
+- **9** Windows domain, shared folder, a small menu: **1** Windows domain, **2** Windows shared folder, **3** Sample files for demos
 - **0** Toolbox, a small menu: **1** Put it back, **2** The cyberlab command, **3** What the toolbox did (the log), **4** About, **5** Support bundle, **6** Look for a newer version
+- **Q** Leave the toolbox
 
 | Key | What it does |
 | --- | --- |
 | Up / Down | Move the highlight in a menu, or scroll a page (Page Up, Page Down, Home and End work too) |
-| Enter or Right | Open the highlighted item. Enter also closes a message |
+| Left / Right | On a page: choose an action in the bottom line. In a question: choose Yes or No. In a menu, Right opens the highlighted item |
+| Enter | Do what is highlighted: open the item, start the action, give the answer. Enter also closes a message |
+| Tab | Go to the next action of a page, or change between Yes and No |
 | 0 to 9 | Open the item with that number straight away |
-| A letter | On a page: do what the bottom line says for that letter |
-| Esc or Left | Go back. Esc also gives up a question or a value you are typing, and nothing is changed then |
-| Y / N | Answer a yes/no question. "Y" is enough, no Enter needed |
-| Q | Leave the toolbox (in a menu) |
+| A letter | On a page: start the action with that letter straight away |
+| Y / N | Answer a yes/no question straight away |
+| Esc or Left | Go back, or close a message. On a page, Left goes back when the first action is highlighted. Esc also gives up a question, a list or a value you are typing, and nothing is changed then |
+| Backspace | Go back, in menus and on pages |
+| Q | In a small menu: one step back. In the main menu: leave the toolbox |
+| F1 or ? | Show the keys that work where you are. In a menu it also shows the whole text about the highlighted item |
 
-On a page, the bottom line lists the keys that do something there, for example "A set up an adapter". In the main menu, Esc asks whether you want to leave the toolbox, and Q leaves at once.
+On a page, the bottom line lists what you can do there, for example "A set up an adapter". One of these actions is highlighted: **Left** and **Right** choose another one, **Enter** starts it. Or press its letter. In the main menu, Esc asks whether you want to leave the toolbox, and Q leaves at once. While you are typing, **?** is a character like any other: use **F1** there.
 
 Pages use the same marks everywhere:
 
@@ -89,11 +95,13 @@ Pages use the same marks everywhere:
 | `[FAIL]` | This stands in the way |
 | `[ ?? ]` | The toolbox could not find out |
 
-**Typing a value.** A suggested value may already stand in the field: **Enter** takes it. **Backspace** removes a character, and **Ctrl+U** empties the field. The arrow keys do not move the cursor in a field. A password shows as stars while you type. It is never written to the log. The toolbox keeps none, with two exceptions: the VNC password, scrambled in a file of your own account, and the password of a shared folder that [comes back after a restart](#windows-shared-folder), in a file that only root can read.
+**Typing a value.** A suggested value may already stand in the field, highlighted: **Enter** takes it, and what you type replaces it. To change only a part of it, first move the cursor there with **Left**, **Right**, **Home** or **End**. **Backspace** and **Delete** remove a character, and **Ctrl+U** empties the field. If a value cannot be used, the reason appears below it and your text stays, so you can correct it. On most pages your text also stands in the field at the next try, for example after a No. A password shows as stars while you type. It is never written to the log. The toolbox keeps none, with two exceptions: the VNC password, scrambled in a file of your own account, and the password of a shared folder that [comes back after a restart](#windows-shared-folder), in a file that only root can read.
 
-**Lists you can search.** In a long list, for example the time zones, type a few letters to narrow the list, then press **Enter**.
+**Lists you can search.** In a long list, for example the time zones, type one or more words, such as `new york`: only the lines with all of them stay. Choose one with **Up** and **Down**, then press **Enter** or **Right**. **Esc** or **Left** clears what you typed, and with nothing typed it gives up the list. In a list of ports with a line for another port, just type the number and press **Enter**, whether the list has it or not.
 
-**Questions.** A long text in a question scrolls with the arrow keys, and **Y** only counts once you have seen the end of it. Keys you press before a question is on the screen are thrown away, so a key pressed twice cannot answer the next question. If a key seems to be ignored, press it again.
+**Short lists, and lists with ticks.** In a short list every line has a number: press it, or use the arrow keys and **Enter**. In a list with ticks, **Space** or **Right** ticks a line or takes the tick away again, **Left** takes it away, and **Enter** takes all ticked lines. **Esc** gives up the list.
+
+**Questions.** A question ends with two buttons, Yes and No. **Left** and **Right** choose one, **Enter** takes it. **Y** and **N** answer straight away, **Esc** gives up. No is highlighted first when a yes deletes something, cuts people off, takes rights away or goes against a warning. A long text scrolls with **Up** and **Down**, or with **Space** page by page. **Enter** says yes only when the whole question has been on the screen for about a second, and so does **Y** where No is highlighted first. Keys pressed before a question is there, a key held down and pasted text are thrown away. So nothing answers a question that you have not read yet. If a key seems to be ignored, wait a second and press it again.
 
 **The window.** You can make the window bigger or smaller at any time. If it is too small, the toolbox says so: make the window larger and it draws again. It needs at least 60 columns and 14 lines. Do the frames look wrong in your program? Start the toolbox with `--ascii` for plain border lines, or with `--plain` for simple numbered lists. Both are in [Start one job without the menu](#start-one-job-without-the-menu).
 
@@ -118,6 +126,7 @@ Pages use the same marks everywhere:
 | see who signed in, and what was changed on the VM | [What happened on this VM](#what-happened-on-this-vm) |
 | send the logs of the VM to a SIEM | [Send the logs to a SIEM](#send-the-logs-to-a-siem) |
 | be sure that nothing gets in the way of a demo | [Last check before the demo](#last-check-before-the-demo) |
+| have files with personal data for a DLP demo | [Sample files for demos](#sample-files-for-demos), with [a guide of its own](SAMPLE-FILES.md) |
 | add an account for a colleague, or set a new password | [Users and passwords](#users-and-passwords) |
 | find out what fills the disk | [Disk space](#disk-space) |
 | use the space after making the disk bigger | [Disk space](#disk-space) |
@@ -149,7 +158,7 @@ Shows the name of this computer and every adapter with its address, its gateway 
 ![The Network page](images/network.png)
 
 - **A** sets up an adapter. If the VM has more than one adapter, you choose one first. Then you choose one of:
-  - **Fixed address**: you type the address with the size of its network, like `10.0.0.11/24`, then the gateway and the DNS servers. Type `none` where there is none. `/24` means 255.255.255.0, and `/16` means 255.255.0.0.
+  - **Fixed address**: you type the address with the size of its network, like `10.0.0.11/24`, then the gateway and the DNS servers. Where there is none, the field has to be empty: **Ctrl+U** empties it (with `--plain`, type `none`). `/24` means 255.255.255.0, and `/16` means 255.255.0.0.
   - **Automatic**: the DHCP server of the network gives the address. You can still name your own DNS servers.
   - **Take the toolbox's settings for this adapter away again**: offered only for an adapter that the toolbox set up. The adapter then works the way the system had it before.
 - **H** renames the computer. A name has letters, digits and hyphens, at most 63. The name changes at once.
@@ -172,7 +181,7 @@ Answers "why can this computer not reach X?" It runs five checks in order (adapt
 
 ![Connection test](images/connection-test.png)
 
-- **T** tests one computer. Type its name or address and, if you like, one port: 22 for SSH, 3389 for Remote Desktop, 445 for shared folders, and so on. You get: is the name found, which way leads there, does it answer a ping, and is the port open, refused or silent.
+- **T** tests one computer. Type its name or address, then choose a port from the list, for example 22 for SSH, or no port at all. A port that is not in the list: type its number there and press **Enter**. You get: is the name found, which way leads there, does it answer a ping, and is the port open, refused or silent. **T** on that page starts the next test.
 - **R** runs the five checks again.
 
 The page only reads. To see whether the internet is reachable, it asks the public address `1.1.1.1` and the name `connectivity-check.ubuntu.com`.
@@ -205,10 +214,10 @@ Answers "my program runs, so why can nobody open it?" The page lists every progr
 
 ![Who can reach this program?](images/ports.png)
 
-- **P** picks a port from the list, or takes a number you type. The page of that port starts with what stands in the way on this computer: nothing waits there, the program listens only for this computer itself, or the firewall. If a web page answers at the port, you also get the address for a browser.
+- **P** picks a port: choose it in the list, or type its number there, also when the list does not have it. The page of that port starts with what stands in the way on this computer: nothing waits there, the program listens only for this computer itself, or the firewall. If a web page answers at the port, you also get the address for a browser.
 - **F** opens the picked port in the firewall. Choose your lab network (suggested) or everybody. The question shows the rule before anything happens.
 - **C** closes a port again that this page opened.
-- **K** helps with the message "address already in use": type the port, and the page names the program that holds it.
+- **K** helps with the message "address already in use": choose the port from the list, or type another one, and the page names the program that holds it.
 - **U** puts back everything this page changed.
 - **R** reads everything again.
 
@@ -225,7 +234,7 @@ Good to know:
 
 ### Is the data arriving?
 
-For the question "the other computer sends its logs to this VM, but nothing shows up". Choose **2** in the main menu, then **5**. First you pick the port: 514 or 6514 (the usual ports for logs), one of the ports on which this computer waits for others, or any other port.
+For the question "the other computer sends its logs to this VM, but nothing shows up". Choose **2** in the main menu, then **5**. First you pick the port: 514 or 6514 (the usual ports for logs), one of the ports on which this computer waits for others, or any other port: type its number in the list.
 
 The page then shows which program listens on the port and what this computer's own firewall would do. Press **W** and let the other computer send something. The first line gives the result:
 
@@ -240,7 +249,7 @@ The page then shows which program listens on the port and what this computer's o
 ![Is the data arriving?](images/watch.png)
 
 - **W** watches the port for 60 seconds and counts what comes in, by UDP and TCP. Any key stops it.
-- **F** lets senders that were seen through the firewall. It appears only when the firewall program (ufw, on Red Hat firewalld) is on and refuses one of them. You type the numbers of the senders, and one question names every address before anything changes. Each sender gets one rule, for this port and this kind (UDP or TCP) only.
+- **F** lets senders that were seen through the firewall. It appears only when the firewall program (ufw, on Red Hat firewalld) is on and refuses one of them. Are there several? Then tick them in the list with **Space** and press **Enter**. One question names every address before anything changes. Each sender gets one rule, for this port and this kind (UDP or TCP) only.
 - **P** takes another port.
 - **U** takes the firewall rules of this page for this port away again. A rule that had to give way comes back. A connection that is open already goes on until it ends.
 
@@ -393,6 +402,8 @@ Good to know:
 
 What runs in the background on this VM, and what it writes down. Choose **4** in the main menu, then the number of the page.
 
+**5** opens the same page as **3** in the menu **Windows domain, shared folder**: [Sample files for demos](#sample-files-for-demos).
+
 ### Services
 
 A service is a program that runs in the background, for example a web server or an agent. This page shows which services are switched on but do not run, and why. When all is well, it says so in one line.
@@ -430,7 +441,7 @@ What this VM has written into its log, in plain lines, newest first: sign-ins an
 The first line counts what was recorded and names the newest event. "Nothing recorded" means that nothing of these kinds stands in the log. It does not mean that nothing happened.
 
 - **T** chooses the time: the last 15 minutes, today, or the last 7 days.
-- **N** narrows the list. Type the whole name of an account, a service or an address (`10.0.0.1` does not find `10.0.0.12`), or one of the kinds: `sign-in`, `refused`, `admin`, `service`, `account`, `memory`, `computer`. Press **N** again and leave the field empty to see everything.
+- **N** narrows the list. Choose one kind, for example the refused sign-ins, or the last line to type the whole name of an account, a service or an address (`10.0.0.1` does not find `10.0.0.12`). The first line shows everything again.
 - **W** watches for 60 seconds. Press it, do the step of your demo, and see what comes into the log. Any key stops.
 - **H** says where a SIEM finds each kind of event on this VM: the journal or a file, the name of the program, and the words to search for. It also says what this VM does not record, for example which files were opened or what was typed in an administrator shell (`sudo -i`), and which package would record that.
 
@@ -488,6 +499,7 @@ What this computer will do by itself next, what is not running, and a few short 
 
 The first line says how many things there are to look at, and the most important one. When nothing is in the way, it says so. Every problem names the page that deals with it, or the command.
 
+- **O** shows the lines to look at as a list. Choose one, and the page that deals with it opens. **O** is there only while there is something to look at.
 - **N** opens [Updates and software](#updates-and-software). **U** there installs all waiting updates after a question that also says how much has to be downloaded. When you come back, everything is read again.
 
 **What this computer does by itself next**
@@ -580,7 +592,7 @@ If the connection drops while updates are being installed, the installation stil
 
 ## Windows domain, shared folder
 
-Two pages for a lab with Windows servers. Choose **9** in the main menu, then **1** or **2**.
+Three pages for a lab with Windows servers. Choose **9** in the main menu, then **1**, **2** or **3**.
 
 ### Windows domain
 
@@ -647,6 +659,19 @@ A Windows server can lock an account after several wrong passwords. So this comp
 
 **It should not come back any more.** **D** disconnects it and deletes the password. If it should stay connected until the next restart, use [Put it back](#put-it-back) instead.
 
+### Sample files for demos
+
+Fills a new folder with hundreds of realistic files of a made-up company, so that a data-protection (DLP) product has something to find: contracts, payslips, invoices, scans, photos, mails, lists and logs in 28 types of files. More than half of them hold personal data of made-up people, with 970 kinds of numbers from 129 countries. The rest is ordinary paperwork.
+
+![A set of sample files is ready](images/sample-files.png)
+
+- **C** makes a set. You choose the place, how many files and the country of the company. The place can also be a [shared folder of a Windows server](#windows-shared-folder), when it is connected.
+- **D** deletes a set again: only files that the toolbox made and nobody has changed. [Put it back](#put-it-back) does the same.
+
+You find the page twice, in the menus **Services and logs** and **Windows domain, shared folder**. Without the menu: `sudo cyberlab --run samples`.
+
+**[Sample files for demos: the guide](SAMPLE-FILES.md)** has everything else: what is in a set, how to know what your product should find, which files to use for which demo, and which numbers there are for which country.
+
 ## Toolbox
 
 | Line | What it does |
@@ -709,6 +734,8 @@ Some things cannot be put back that way: an installed program or update, a new, 
 
 A shared folder that comes back after a restart is in the list. Putting that back deletes the password that is kept for it, and the shared folder does not come back any more. If it is connected right now, it stays connected until the next restart.
 
+A set of [sample files](#sample-files-for-demos) is in the list, too. Putting it back deletes the files that nobody has changed.
+
 A network change has its own safety net. Without a yes to "Keep them?", the old settings come back by themselves. See [Network](#network).
 
 Everything the toolbox did is written down: **Toolbox > What the toolbox did (the log)**.
@@ -727,12 +754,12 @@ sudo bash cyberlab-toolbox.sh --run network
 | System overview | `overview` |
 | Network and firewall | `network`, `nettest`, `names`, `ports`, `watch` |
 | Remote access | `ssh`, `vnc`, `screen` |
-| Services and logs | `services`, `events`, `siem`, `lastcheck` |
+| Services and logs | `services`, `events`, `siem`, `lastcheck`, `samples` |
 | Users and passwords | `users` |
 | Disk space | `disk` |
 | Time and time zone | `time` |
 | Updates and software | `updates` |
-| Windows domain, shared folder | `domain`, `share` |
+| Windows domain, shared folder | `domain`, `share`, `samples` |
 | Toolbox | `putback`, `command`, `log`, `about`, `bundle`, `update` |
 
 | Option | What it does |
@@ -778,7 +805,7 @@ It was not seen in Windows Terminal, in PuTTY, or in the SSH window that a lab p
 - **"Window too small."** Make the window larger. The toolbox needs at least 60 columns and 14 lines, and it draws again by itself.
 - **The frames or the colours look wrong.** Start the toolbox with `--ascii` or `--plain`. See [Start one job without the menu](#start-one-job-without-the-menu).
 - **A table is cut off on the right.** Make the window wider. The pages are made for 80 columns or more.
-- **A key seems to be ignored.** Keys pressed before a question is on the screen are thrown away on purpose. Press the key again.
+- **A key seems to be ignored.** Enter says yes only when the question has been on the screen for about a second. Keys pressed before that are thrown away on purpose. Press the key again.
 - **"The CyberLAB toolbox needs administrator rights."** Started without `sudo`, the toolbox starts itself again with `sudo`, and that may ask for your password. If it cannot do that, it shows the line to type: `sudo bash cyberlab-toolbox.sh`.
 - **My connection ended after a network change.** Connect to the new address within the time shown, start the toolbox again and answer its question. If you cannot get in, wait: the old address comes back by itself.
 - **The connection dropped while updates were being installed.** The installation still runs to its end on the VM. Sign in again and look at [Updates and software](#updates-and-software).
