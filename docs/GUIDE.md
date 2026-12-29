@@ -220,8 +220,8 @@ Good to know:
 - **Ports of containers** (Docker, and Podman when root runs it) go past this firewall. The page says so and leaves them alone.
 - "Could not be judged" means just that: another firewall program is on, or the program is reached over IPv6 only. The page then does not guess.
 - Closing a port stops new connections. One that is already open runs on until it ends. If the firewall does not take the rule out, the page says so and shows the command that does it by hand.
-- The ports of SSH and VNC are opened and closed on their own pages. (On Ubuntu, Debian and Kali with firewalld instead of ufw, the port of VNC is opened here.) The page never switches the firewall on or off. If an older rule refuses or limits the port, **F** names it before it opens the port. The new rule goes above it, or takes its place when the older rule is for exactly this port, this kind (TCP or UDP) and these senders. **C** and **U** bring back a rule that had to give way.
-- Red Hat has another firewall program, firewalld. There a rule that refuses always comes first. So **F** opens nothing against such a rule: it names the rule, and you decide.
+- The ports of SSH and VNC are opened and closed on their own pages. (On Ubuntu, Debian and Kali with the firewall firewalld instead of ufw, the port of VNC can be opened here, too, for example for the lab network only.) The page never switches the firewall on or off. If an older rule refuses or limits the port, **F** names it before it opens the port. The new rule goes above it, or takes its place when the older rule is for exactly this port, this kind (TCP or UDP) and these senders. **C** and **U** bring back a rule that had to give way.
+- Red Hat has another firewall program, firewalld. An Ubuntu, Debian or Kali can have it, too. There a rule that refuses always comes first. So **F** opens nothing against such a rule: it names the rule, and you decide.
 
 ### Is the data arriving?
 
@@ -330,6 +330,9 @@ Good to know:
 - VNC is not encrypted. That is fine in a closed lab network. Across a network you do not trust, send it through SSH: type `ssh -L 5901:localhost:5901 NAME@ADDRESS` on your PC, then connect the VNC program to `localhost:5901`. The page shows the line for your VM.
 - Start the toolbox over SSH or on the console of the VM, not in a window inside the VNC desktop. Stopping the desktop would close that window, and the toolbox with it.
 - If one of the firewall's rules refuses the port, **F** names that rule before it opens the port, and **U** brings the rule back.
+- On an Ubuntu, Debian or Kali with the firewall firewalld instead of ufw, a rule that refuses the port always comes first. **F** leaves it alone, and the page shows the command that takes it away.
+- If ufw and firewalld are both switched on, the page says so, and **F** leaves the firewall alone. Switch one of the two off, then press **F** again.
+- A port that was open before **F** stays open after **U**.
 - Logging out inside the VNC desktop ends the VNC server: **S** starts it again. On Kali the server goes on, but its window stays empty: press **S** twice, stop and start. On Ubuntu 22.04 and newer with its own desktop (GNOME) a new desktop comes by itself after a few seconds: connect again.
 - No VNC server is started without a password or for `root`.
 
@@ -592,7 +595,9 @@ To join the lab's domain:
 3. Say yes to what is missing: the programs for a join, the time from the domain controller when the clocks are more than five minutes apart, or a new name for this computer when it has more than 15 characters. J asks only for what this computer needs, and then goes on.
 4. Type a domain account that may add computers, like `Administrator`, and its password.
 5. Read the summary and press **Y**.
-6. Should people of the domain sign in over SSH with their password? Then sign-in with a password must be switched on: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh).
+6. People of the domain sign in over SSH with their password. Does SSH on this computer accept no passwords? Then J offers to switch that on. You can also do it later, or switch it off again: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh).
+
+Is this VM a copy of another one? Then give it a name of its own before the join: **H** on the page [Network](#network). The domain knows only one computer by each name, so the second one would take the place of the first. **J** tells you when that has happened.
 
 Good to know about the DNS server:
 
@@ -610,7 +615,7 @@ Once the computer is a member:
 - **P** sets who of the domain may sign in here: everybody, one group, or nobody.
 - **A** gives administrator rights (sudo) to one group of the domain, like Domain Admins. They type their own password for sudo. The same key takes it away again.
 - **T** looks up a domain account: does this computer know it, and which groups is it in.
-- **L** leaves the domain. You are asked whether the computer account in the domain is deleted too.
+- **L** leaves the domain and tidies up after the join. You are asked whether the computer account in the domain is deleted too. If **J** has switched on sign-in with a password over SSH, that stays on: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh) switches it off.
 
 People of the domain sign in with their name and the domain, for example `anna@lab.local`. Over SSH the address of the VM comes after that: `ssh anna@lab.local@10.0.0.11`. Their home folder is made at the first sign-in. The accounts of this computer keep working as before.
 
@@ -766,7 +771,7 @@ With the installed command it is shorter: `sudo cyberlab --run overview`.
 | --- | --- |
 | ![The toolbox in a terminal on a desktop](images/desktop-terminal.png) | ![The toolbox on the console screen of the VM](images/console.png) |
 
-It was not seen in Windows Terminal, in PuTTY, or in the SSH window that a lab platform offers in the browser. It was not tried on a VM in CloudShare yet. If the screen looks wrong in your program, start the toolbox with `--ascii` or `--plain`.
+It was not seen in Windows Terminal, in PuTTY, or in the SSH window that a lab platform offers in the browser. If the screen looks wrong in your program, start the toolbox with `--ascii` or `--plain`.
 
 ## If something goes wrong
 

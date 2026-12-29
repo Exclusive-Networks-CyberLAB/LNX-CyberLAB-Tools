@@ -6,7 +6,7 @@
 #  #        #   #   # #     #  #  #     #   # #   #
 #   ####    #   ####  ##### #   # ##### #   # ####
 #
-#  CyberLAB Toolbox for Linux v1.5.0 (2026-12-29)
+#  CyberLAB Toolbox for Linux v1.5.1 (2026-12-30)
 #  The everyday set-up jobs for Linux lab VMs in one tool.
 #
 #  Start it:   sudo bash cyberlab-toolbox.sh
@@ -33,12 +33,13 @@ fi
 # Started as "sh file" on a system where sh is bash, bash works in its strict (POSIX) mode, in which parts of
 # this file do not work. Normal mode from here on (bash reads the file command by command).
 set +o posix
-set -u
+# (Before 4.4, bash calls an empty list "not set" and would end the toolbox in the middle of a page.)
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] || [ "${BASH_VERSINFO[1]}" -ge 4 ]; then set -u; fi
 umask 022
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.5.0'
-CL_DATE='2026-12-29'
+CL_VERSION='1.5.1'
+CL_DATE='2026-12-30'
 
 # ======================================================================================
 # 10-core.sh - the pieces every job uses: the log, running commands, which system this is,
@@ -8199,7 +8200,8 @@ cl_watch_choose() {
             case "$port ${CL_L_PROG[i]}" in '22 '* | *' sshd') last[$port]=1 ;; esac
         done
     fi
-    while read -r _ port; do [ -n "$port" ] && order+=("$port"); done < <(for port in ${who[@]+"${!who[@]}"}; do case $port in 514 | 6514) ;; *) printf '%s %s\n' "${last[$port]}" "$port" ;; esac; done | sort -k1,1n -k2,2n)
+    # (the brackets in front of the two patterns: without them bash 4.2 takes the first closing one for the end of <( ) and does not start at all)
+    while read -r _ port; do [ -n "$port" ] && order+=("$port"); done < <(for port in ${who[@]+"${!who[@]}"}; do case $port in (514 | 6514) ;; (*) printf '%s %s\n' "${last[$port]}" "$port" ;; esac; done | sort -k1,1n -k2,2n)
     for i in ${order[@]+"${!order[@]}"}; do
         # at most 12, and SSH as the last of them (a container can publish thousands of ports)
         if [ "$n" -ge 12 ] || { [ "$n" = 11 ] && [ "$i" -lt $((${#order[@]} - 1)) ]; }; then left=$((left + 1)); continue; fi
@@ -8383,7 +8385,7 @@ cl_job_watch() {
 # What it changes: one rule of ufw for each opened port, one record for each rule (tag "ports", see 36-firewall.sh). On Red Hat the same
 # through the door for both firewalls (38-firewalld.sh): one entry in the zone of the adapter, now and for the next start.
 # Never: the firewall on or off, rules made by hand, a zone of firewalld that stands for certain senders, Docker, the ports of SSH and
-# VNC (their own pages; the one of VNC leaves firewalld alone on Ubuntu and Debian, so there this page opens that port, too).
+# VNC (their own pages. On Ubuntu and Debian with firewalld the port of VNC can be opened here, too: for one network only, for example).
 #
 # Globals, filled by cl_ports_read:
 #   PT_LIST    1 when the list of programs could be read
@@ -8536,8 +8538,8 @@ cl_ports_own_page() {
 }
 
 cl_ports_elsewhere() {
-    # cl_ports_elsewhere I - cl_ports_own_page, and that page also opens and closes the port: the one of VNC does not change firewalld where apt brings the
-    # programs
+    # cl_ports_elsewhere I - cl_ports_own_page, and only that page opens and closes the port. With firewalld where apt brings the programs both do it for the port of
+    # VNC: this page could do it there before the one of VNC did, and what it has opened it also closes
     cl_ports_own_page "$1" && { [ "$PT_NAME" != 'firewalld' ] || [[ $CL_OUT != *'(VNC)' ]] || cl_vnc_rh; }
 }
 
@@ -9392,7 +9394,17 @@ cl_ports_close() {
     cl_ports_records "$@"
     if [ "${#PT_DIRS[@]}" = 0 ]; then
         text=''; [ $# = 0 ] || text=" for port $1"
-        cl_note INFO 'Nothing to close' "The toolbox has no note of a rule$text that this page made and that is still to be taken out." 'C takes out only rules that this page made. A rule of somebody else stays as it is.'
+        whom='C takes out only rules that this page made. A rule of somebody else stays as it is.'
+        # (firewalld: F of the VNC page has opened it. That VNC server need not run now, so PROTO can be empty)
+        if [ $# -gt 0 ] && [ "${2:-tcp}" = 'tcp' ] && cl_vnc_noted '' fwd_port "$1"; then
+            whom="Port $1 was opened on the page: Remote access > Remote desktop (VNC). U there closes it, and puts back everything else that F set up there."
+            # (U there is only for what it has set up for the person who presses it. root itself puts back all of it)
+            if [ "$CL_PERSON" != 'root' ] && cl_vnc_record_for "$V_NOTED" && [ "$CL_OUT" != "$CL_PERSON" ]; then
+                cl_clean "${CL_OUT:0:40}"
+                whom="Port $1 was opened for $CL_OUT on the page: Remote access > Remote desktop (VNC). Toolbox > Put it back closes it, together with what F set up there at the same time."
+            fi
+        fi
+        cl_note INFO 'Nothing to close' "The toolbox has no note of a rule$text that this page made and that is still to be taken out." "$whom"
         return 0
     fi
     if [ "${#PT_DIRS[@]}" -gt 1 ]; then cl_pick 'Which one should be closed?' "${PT_TEXTS[@]}" || return 0; n=$CL_PICK; fi
@@ -10732,6 +10744,7 @@ cl_job_names() {
 # port, the firewall, the settings as they count for this person, the account, its keys.
 #   F force it on (one list, one question, then every repair)   P password sign-in on/off
 #   R restart   T try my password   W wait for a connection   U put back what this page changed
+# After a join the page Windows domain offers to switch password sign-in on, with the function of P (cl_ssh_password on).
 #
 # Never done here, also not by F: a change of the line for root (PermitRootLogin; where it already says
 # "yes", the question of F and P says what that means), empty passwords, StrictModes off, a firewall /
@@ -10832,6 +10845,7 @@ S_SAY_TEXT=''
 S_SAY_RANK=0
 S_DONE=()
 S_FAILED=()
+S_NO=()
 
 # ---- small helpers --------------------------------------------------------------------
 
@@ -11189,9 +11203,9 @@ cl_ssh_read_own() {
 }
 
 cl_ssh_read_cfg() {
-    # The settings as the service really uses them for the person who started the toolbox -> S_CFG (names in small
-    # letters, whatever the service prints), S_CFG_READ, S_PORTS
-    local out key value port from
+    # cl_ssh_read_cfg [ACCOUNT] - the settings as the service really uses them for this account, without one for the
+    # person who started the toolbox -> S_CFG (names in small letters, whatever the service prints), S_CFG_READ, S_PORTS
+    local out key value port from who=${1:-$CL_PERSON}
     S_CFG=(); S_CFG_READ=0; S_PORTS=()
     # the service's own folder is missing while a service that is started at the first connection has not run yet;
     # without it the program refuses to print its settings. This empty folder (the service makes the same one
@@ -11200,11 +11214,11 @@ cl_ssh_read_cfg() {
     if [ "$CL_FAMILY" = 'debian' ] && [ -z "$S_ROOT" ] && [ ! -d /run/sshd ] && [ "$(id -u 2>/dev/null)" = 0 ]; then cl_run mkdir -p -m 0755 /run/sshd; fi
     from=${S_PEER:-}
     if [ -z "$from" ] && [ "${#S_ADDRS4[@]}" -gt 0 ]; then from=${S_ADDRS4[0]#* }; fi
-    out=$(LC_ALL=C timeout 10 "$S_SSHD" -T -C "user=$CL_PERSON,host=${from:-localhost},addr=${from:-127.0.0.1}" 2>/dev/null </dev/null) || out=''
+    out=$(LC_ALL=C timeout 10 "$S_SSHD" -T -C "user=$who,host=${from:-localhost},addr=${from:-127.0.0.1}" 2>/dev/null </dev/null) || out=''
     S_CFG_WHY=''
     if [ -z "$out" ]; then
         # why it printed nothing (asked once more, for the message only)
-        case $(LC_ALL=C timeout 10 "$S_SSHD" -T -C "user=$CL_PERSON,host=${from:-localhost},addr=${from:-127.0.0.1}" 2>&1 >/dev/null </dev/null) in
+        case $(LC_ALL=C timeout 10 "$S_SSHD" -T -C "user=$who,host=${from:-localhost},addr=${from:-127.0.0.1}" 2>&1 >/dev/null </dev/null) in
             *'Missing privilege separation directory'*) S_CFG_WHY='rundir' ;;
         esac
     fi
@@ -12178,6 +12192,20 @@ cl_ssh_read() {
     cl_ssh_read_misc
     cl_ssh_read_person
     return 0
+}
+
+cl_ssh_look() {
+    # For other pages: only the program, its units and the settings as cl_ssh_read reads them, without the test connection and the firewall
+    # -> S_SSHD, S_UNIT, S_SOCKET, S_CFG, S_CFG_READ
+    S_SSHD=''; S_CFG=(); S_CFG_READ=0
+    S_SSHD=$(command -v sshd 2>/dev/null) || S_SSHD=''
+    if [ -z "$S_SSHD" ] && [ -x /usr/sbin/sshd ]; then S_SSHD=/usr/sbin/sshd; fi
+    cl_ssh_find_units
+    [ -n "$S_SSHD" ] || return 0
+    cl_person
+    cl_ssh_read_session
+    cl_ssh_read_own
+    cl_ssh_read_cfg
 }
 
 # ---- the service's log in plain words -----------------------------------------------------------
@@ -13265,31 +13293,47 @@ cl_ssh_summary() {
 
 # ---- P, R, U ------------------------------------------------------------------------------------
 
-cl_ssh_password() {
-    # Password sign-in on or off, with one settings file of the toolbox's own that comes first. Switching it OFF
-    # from inside an SSH session can lock the person out, so that runs under the guard: without a yes in time the
-    # old setting comes back by itself.
-    local now=${S_CFG[passwordauthentication]:-} want text dir guard='' rc
-    if [ -z "$S_SSHD" ]; then cl_note INFO 'SSH is not installed' 'Install it first: F on the page.'; return 0; fi
-    if [ "$S_CONF_OK" != 1 ]; then cl_note FAIL 'The settings have a mistake' 'The toolbox does not change SSH settings while they have a mistake. The page names the mistake.'; return 0; fi
-    if [ "$S_CFG_READ" != 1 ]; then cl_note INFO 'Not changed' 'The toolbox could not read the settings of the SSH service just now (see the page), so it does not change them.'; return 0; fi
-    want='yes'
-    [ "$now" = 'yes' ] && want='no'
+cl_ssh_password_way() {
+    # cl_ssh_password_way yes|no - can the toolbox switch sign-in with a password on (yes) or off (no) here? Judged by what cl_ssh_read has found.
+    # 1: it cannot, and S_NO says why (the kind, the title and the texts for cl_note)
+    local want=$1 text
+    S_NO=()
+    if [ -z "$S_SSHD" ]; then S_NO=(INFO 'SSH is not installed' 'Install it first: F on the page.'); return 1; fi
+    if [ "$S_CONF_OK" != 1 ]; then S_NO=(FAIL 'The settings have a mistake' 'The toolbox does not change SSH settings while they have a mistake. The page names the mistake.'); return 1; fi
+    if [ "$S_CFG_READ" != 1 ]; then S_NO=(INFO 'Not changed' 'The toolbox could not read the settings of the SSH service just now (see the page), so it does not change them.'); return 1; fi
     if [ "$S_INCLUDE" != 1 ]; then
-        cl_note INFO 'Not changed' "The main SSH settings file ($S_MAIN) on this computer does not read extra files from /etc/ssh/sshd_config.d, so the toolbox has no safe place for its own setting. Nothing was changed." \
-            "By hand: write the line PasswordAuthentication $want at the top of that file (the first line counts), and take the new setting over with: sudo systemctl restart ${S_UNIT%.service}"
-        return 0
+        S_NO=(INFO 'Not changed' "The main SSH settings file ($S_MAIN) on this computer does not read extra files from /etc/ssh/sshd_config.d, so the toolbox has no safe place for its own setting. Nothing was changed."
+            "By hand: write the line PasswordAuthentication $want at the top of that file (the first line counts), and take the new setting over with: sudo systemctl restart ${S_UNIT%.service}")
+        return 1
     fi
     if cl_ssh_no_port "$S_SSHD"; then
         text=$CL_OUT
         cl_ssh_port_way
-        cl_note INFO 'Not changed' "To read a new setting the service has to open its port again: $text. Nothing was changed." "Allow the port first, then press P again: $CL_OUT"
-        return 0
+        S_NO=(INFO 'Not changed' "To read a new setting the service has to open its port again: $text. Nothing was changed." "Allow the port first, then press P again: $CL_OUT")
+        return 1
     fi
     if ! cl_ssh_can_set passwordauthentication "$want"; then
-        cl_note INFO 'Not changed' "The toolbox cannot switch sign-in with a password here: $CL_OUT." 'Nothing was changed. Change that line yourself, then press R.'
-        return 0
+        S_NO=(INFO 'Not changed' "The toolbox cannot switch sign-in with a password here: $CL_OUT." 'Nothing was changed. Change that line yourself, then press R.')
+        return 1
     fi
+    return 0
+}
+
+cl_ssh_password() {
+    # Password sign-in on or off, with one settings file of the toolbox's own that comes first. Switching it OFF
+    # from inside an SSH session can lock the person out, so that runs under the guard: without a yes in time the
+    # old setting comes back by itself.
+    # cl_ssh_password on [WHY] - for another page, right after cl_ssh_read: only on, never off. The sentence WHY comes first in the question, and that
+    # page says itself what worked. -> 0: it is on. 1: the answer was no. 2: nothing was changed. 3: the line is written, but something else decides
+    # (after 2 and 3 a message has said why)
+    local only=${1:-} why=${2:-} now=${S_CFG[passwordauthentication]:-} want text dir guard='' where='' rc
+    want='yes'
+    [ "$now" = 'yes' ] && want='no'
+    if [ "$only" = 'on' ]; then
+        where=' on the page Remote sign-in (SSH)'
+        [ "$want" = 'yes' ] || return 0
+    fi
+    if ! cl_ssh_password_way "$want"; then cl_note "${S_NO[@]}"; return 2; fi
     if [ "$now" = 'yes' ]; then
         want='no'
         text='Switch sign-in with a password OFF?'
@@ -13304,7 +13348,7 @@ cl_ssh_password() {
     else
         want='yes'
         cl_ssh_root_note
-        cl_confirm 'Switch sign-in with a password ON?' 'After that everybody who can reach this computer on the SSH port can try account names and passwords. That is normal in a closed lab network. Give the accounts good passwords, and do not do it on a computer the internet can reach.' "$CL_OUT" || return 0
+        cl_confirm 'Switch sign-in with a password ON?' ${why:+"$why"} 'After that everybody who can reach this computer on the SSH port can try account names and passwords. That is normal in a closed lab network. Give the accounts good passwords, and do not do it on a computer the internet can reach.' "$CL_OUT" || return 1
     fi
     text='off'
     [ "$want" = 'yes' ] && text='on'
@@ -13314,12 +13358,12 @@ cl_ssh_password() {
 # To take it away: in the CyberLAB toolbox, Toolbox > Put it back.
 $CL_OUT" "$guard"; then
         cl_note FAIL 'Not changed' "Sign-in with a password was not switched $text: $CL_OUT."
-        return 0
+        return 2
     fi
     dir=$CL_OUT
     cl_run systemctl try-reload-or-restart "${S_UNIT:-ssh.service}"
     S_PROBE_AT=-1000
-    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 2; fi
     if [ -n "$guard" ]; then
         cl_confirm_timed "$guard" 'Sign-in with a password is off now. Keep it like this?' 'Before you answer: open a second SSH connection to this computer and see that you still get in. If you do not get in, answer N or do nothing.' 'Without a yes the old setting comes back by itself.'
         rc=$?
@@ -13350,10 +13394,11 @@ $CL_OUT" "$guard"; then
         text="The toolbox wrote its file, but for your account the service still says: sign-in with a password = ${S_CFG[passwordauthentication]:-unknown}."
         if [ -n "$S_SET_FILE" ] && [ "$S_SET_FILE" != "$S_DROPIN" ]; then text+=" Another settings file is read first and wins: $S_SET_FILE (line $S_SET_NO, \"PasswordAuthentication $S_SET_VAL\")."
         elif [ -n "$S_SET_MATCH" ]; then text+=" A rule for certain people or addresses decides instead: $S_SET_MATCH."; fi
-        if [ -n "$S_SET_FILE" ] && [ "$S_SET_FILE" != "$S_DROPIN" ]; then cl_note WARN 'The setting did not take' "$text" 'The toolbox does not change files of other people: change that line there, then press R.'
-        else cl_note WARN 'The setting did not take' "$text" 'Press R (restart) and look at the page again.'; fi
-        return 0
+        if [ -n "$S_SET_FILE" ] && [ "$S_SET_FILE" != "$S_DROPIN" ]; then cl_note WARN 'The setting did not take' "$text" "The toolbox does not change files of other people: change that line there, then press R$where."
+        else cl_note WARN 'The setting did not take' "$text" "Press R (restart)$where and look at the page again."; fi
+        return 3
     fi
+    if [ "$only" = 'on' ]; then return 0; fi
     if [ "$want" = 'yes' ]; then
         case $S_P_KIND in
             hash) cl_note OK 'Password sign-in is on' 'People can now sign in over SSH with their account name and password.' ;;
@@ -15118,11 +15163,27 @@ cl_vnc_read_firewall() {
     # Does this computer's own firewall let the VNC port in?  V_FW: none | ufw | firewalld | other (rules the
     # toolbox does not read) | unknown (could not be read). V_FW_OPEN only counts for ufw and firewalld.
     # V_FW_DENY=1: a rule that refuses the port comes first (V_FW_RULE shows it).
-    local port=$V_PORT out word
-    local -a words=()
+    local port=$V_PORT out
     V_FW='none'; V_FW_OPEN=1; V_FW_NOTE=''; V_FW_DENY=0; V_FW_RULE=''; V_FW_ZONES=''
-    if cl_vnc_rh; then
-        # through the door of 38-firewalld.sh, like the SSH page there. V_FW_OPEN 2: open for a part of the network, because a rule names only
+    if ! cl_vnc_rh && cl_have ufw; then
+        if ! cl_read ufw status verbose; then V_FW='unknown'; return 0; fi
+        out=$CL_OUT
+        if [[ $out == *'Status: active'* ]]; then
+            # (firewalld at work, too: then neither of them is judged alone, and the door below says so)
+            if ! cl_fwd_on; then
+                V_FW='ufw'
+                cl_ufw_read "$port" "$out"
+                V_FW_OPEN=$CL_UFW_OPEN; V_FW_NOTE=$CL_UFW_NOTE
+                # open for some addresses only looks like a choice somebody made: the page says so and leaves it
+                if [ "$V_FW_OPEN" = 2 ]; then V_FW_OPEN=1; V_FW_NOTE="only from $V_FW_NOTE"
+                elif [ "$V_FW_OPEN" = 0 ]; then V_FW_DENY=$CL_UFW_TOP; V_FW_RULE=$CL_UFW_RULE; fi
+                return 0
+            fi
+        elif [[ $out != *'Status: inactive'* ]]; then V_FW='unknown'; return 0
+        fi
+    fi
+    if cl_vnc_rh || cl_have firewall-cmd; then
+        # through the door of 38-firewalld.sh, like the SSH page. V_FW_OPEN 2: open for a part of the network, because a rule names only
         # some senders (somebody's choice) or because two zones do not say the same (none). unknown: V_FW_NOTE says why, V_FW_RULE is
         # then a special rule that cannot be judged
         cl_fw_look
@@ -15134,31 +15195,6 @@ cl_vnc_read_firewall() {
             return 0
         fi
         case $CL_FW in both | unread) V_FW='unknown'; V_FW_NOTE=$CL_FW_SAY; return 0 ;; esac
-    elif cl_have ufw; then
-        if ! cl_read ufw status verbose; then V_FW='unknown'; return 0; fi
-        out=$CL_OUT
-        if [[ $out == *'Status: active'* ]]; then
-            V_FW='ufw'
-            cl_ufw_read "$port" "$out"
-            V_FW_OPEN=$CL_UFW_OPEN; V_FW_NOTE=$CL_UFW_NOTE
-            # open for some addresses only looks like a choice somebody made: the page says so and leaves it
-            if [ "$V_FW_OPEN" = 2 ]; then V_FW_OPEN=1; V_FW_NOTE="only from $V_FW_NOTE"
-            elif [ "$V_FW_OPEN" = 0 ]; then V_FW_DENY=$CL_UFW_TOP; V_FW_RULE=$CL_UFW_RULE; fi
-            return 0
-        elif [[ $out != *'Status: inactive'* ]]; then V_FW='unknown'; return 0
-        fi
-    fi
-    if ! cl_vnc_rh && cl_fwd_on; then
-        V_FW='firewalld'; V_FW_OPEN=0
-        if cl_read firewall-cmd --list-ports; then
-            read -ra words <<<"${CL_OUT//$'\n'/ }"
-            for word in ${words[@]+"${words[@]}"}; do
-                if cl_port_in "$port" "$word"; then V_FW_OPEN=1; fi
-            done
-        else V_FW='unknown'; fi
-        # firewalld's ready-made entry "vnc-server" stands for the ports 5900 to 5903
-        if cl_read firewall-cmd --list-services && [[ " $CL_OUT " == *' vnc-server '* ]] && [ "$port" -ge 5900 ] && [ "$port" -le 5903 ]; then V_FW_OPEN=1; fi
-        return 0
     fi
     # neither of the two: are there rules of another kind that refuse something?
     cl_rules_read
@@ -15520,8 +15556,8 @@ cl_vnc_conf_plan() {
 }
 
 cl_vnc_fw_part() {
-    # 0 when the firewall lets the port in for some senders only because a rule names them: a choice, and not a fault (Red Hat; the same rule as
-    # on the SSH page)
+    # 0 when the firewall lets the port in for some senders only because a rule names them: a choice, and not a fault (the same rule as on the SSH
+    # page. For ufw where apt brings the programs cl_vnc_read_firewall has said so already)
     [ "$V_FW_OPEN" = 2 ] && { [ "$V_FW" = 'ufw' ] || [[ $V_FW_NOTE == 'a rule of the zone '* ]]; }
 }
 
@@ -15679,8 +15715,8 @@ cl_vnc_judge() {
                 if [ "$V_FW_DENY" = 1 ]; then V_PROBLEMS+=("The firewall of this computer ($V_FW) has a rule that refuses port $V_PORT ($V_FW_RULE).")
                 elif [ "$V_FW_OPEN" = 2 ]; then V_PROBLEMS+=("The firewall of this computer ($V_FW) lets port $V_PORT in for only a part of the network: $V_FW_NOTE.")
                 else V_PROBLEMS+=("The firewall of this computer ($V_FW) is on and does not let port $V_PORT in."); fi
-                # firewalld: only through the door (Red Hat), and not past a rule that refuses: it comes before all others there
-                if [ "$V_FW" = 'ufw' ] || { [ "$rh" = 1 ] && [ "$V_FW_DENY" != 1 ]; }; then fw=$V_FW; else V_HAND=$((V_HAND + 1)); fi
+                # firewalld: not past a rule that refuses, it comes before all others there
+                if [ "$V_FW" = 'ufw' ] || [ "$V_FW_DENY" != 1 ]; then fw=$V_FW; else V_HAND=$((V_HAND + 1)); fi
             fi
             ;;
         other | unknown) V_UNREAD=$((V_UNREAD + 1)) ;;
@@ -15923,14 +15959,17 @@ cl_vnc_tries() {
 # ---- the page -------------------------------------------------------------------------------
 
 cl_vnc_fwd_line() {
-    # cl_vnc_fwd_line PORT - the line about firewalld on Red Hat, when it does not let the port in
-    local port=$1 zone='' fw='The firewall of this computer (firewalld)'
+    # cl_vnc_fwd_line PORT - the line about firewalld, when it does not let the port in
+    local port=$1 zone='' fw='The firewall of this computer (firewalld)' how=' F opens that one port; the firewall stays on.' other=''
+    # (F does nothing for root itself, for an account without a home folder, and beside a line of TigerVNC's settings that binds everybody: no promise then. Outside Red Hat
+    # another page can open the port of a server that runs)
+    if ! cl_vnc_rh && ! cl_vnc_fix firewalld; then how=''; [ -z "$V_MY_PORT" ] || other=' "Who can reach this program?" (in Network and firewall) can open the port: P there, then F.'; fi
     if [ "$V_FW_DENY" = 1 ]; then
         # such a rule comes before everything that lets a port in, so opening the port would not help
         for zone in $V_FW_ZONES; do [[ ${CL_FWD_TEXT[$zone]:-} != *"$V_FW_RULE"* ]] || break; done
         cl_line FAIL "$fw has a rule in the zone $zone that refuses port $port: $V_FW_RULE. Somebody may have wanted that, so the toolbox does not take it away. To take it away yourself: sudo firewall-cmd --zone=$zone --remove-rich-rule='$V_FW_RULE' and then the same line once more with --permanent (or the rule is back after the next start)."
-    elif [ "$V_FW_OPEN" = 2 ]; then cl_line FAIL "$fw lets port $port in for only a part of the network: $V_FW_NOTE. F opens that one port; the firewall stays on."
-    else cl_line FAIL "$fw is on and does not let port $port in${V_FW_ZONES:+ (zone $V_FW_ZONES)}. F opens that one port; the firewall stays on."; fi
+    elif [ "$V_FW_OPEN" = 2 ]; then cl_line FAIL "$fw lets port $port in for only a part of the network: $V_FW_NOTE.$how"
+    else cl_line FAIL "$fw is on and does not let port $port in${V_FW_ZONES:+ (zone $V_FW_ZONES)}.$how$other"; fi
 }
 
 cl_vnc_page() {
@@ -16154,10 +16193,9 @@ cl_vnc_page() {
         ufw | firewalld)
             if [ "$V_FW_OPEN" = 1 ]; then cl_line OK "The firewall of this computer ($V_FW) lets port $port in${V_FW_NOTE:+ ($V_FW_NOTE)}."
             elif cl_vnc_fw_part; then cl_line INFO "The firewall of this computer ($V_FW) lets port $port in for only a part of the network: $V_FW_NOTE${V_FW_RULE:+ ($V_FW_RULE)}. That looks like a choice somebody made, so it does not count as a fault."
-            elif [ "$V_FW" = 'firewalld' ] && [ "$rh" = 1 ]; then cl_vnc_fwd_line "$port"
-            elif [ "$V_FW" = 'ufw' ] && [ "$V_FW_DENY" = 1 ]; then cl_line FAIL "The firewall of this computer (ufw) has a rule that refuses port $port ($V_FW_RULE). F opens the port all the same, after its question; U brings that rule back."
-            elif [ "$V_FW" = 'ufw' ]; then cl_line FAIL "The firewall of this computer (ufw) is on and does not let port $port in. F opens that one port; the firewall stays on."
-            else cl_line FAIL "The firewall of this computer (firewalld) is on and does not let port $port in. This page does not change firewalld on this system. \"Who can reach this program?\" (in Network and firewall) can open the port: P there, then F."; fi
+            elif [ "$V_FW" = 'firewalld' ]; then cl_vnc_fwd_line "$port"
+            elif [ "$V_FW_DENY" = 1 ]; then cl_line FAIL "The firewall of this computer (ufw) has a rule that refuses port $port ($V_FW_RULE). F opens the port all the same, after its question; U brings that rule back."
+            else cl_line FAIL "The firewall of this computer (ufw) is on and does not let port $port in. F opens that one port; the firewall stays on."; fi
             ;;
         other)
             text='ufw or firewalld'
@@ -16467,17 +16505,20 @@ cl_vnc_side_share() {
     # the computer, the server itself, the open PORT. So each of them leaves with the last record that names it. And it says what cl_vnc_side_move is going to take away: "moved NAME 1lua",
     # for display :1 the line in the list, the service (switched on) and its small file. "1s" and "1u" (Red Hat): only the service gives way (V_ONE_ON), which somebody else has switched on
     # (s) or an older record of the toolbox (u)
-    local n unit text='' key value fw='ufw'
+    local n unit text='' key value fw kinds='fwd_port ufw'
     [ "$V_SEAT" = 1 ] || return 0
-    if cl_vnc_rh && [ "$V_FW" != 'ufw' ]; then fw='fwd_port'; fi
+    case $V_FW in ufw) kinds='ufw' ;; firewalld) kinds='fwd_port' ;; esac
     cl_vnc_service "$1"; unit=$CL_OUT
     if [ "$enter" != 1 ] && [[ $V_OURS == *" $1 "* ]]; then cl_undo_note list "$1 $V_AS"; fi
     if ! cl_undo_get "$CL_UNDO_DIR" unit && cl_unit_enabled "$unit" && { cl_vnc_noted '' unit "$unit $V_AS" || cl_vnc_noted '' unit "$unit"; }; then cl_undo_note unit "$unit $V_AS"; fi
     if ! cl_undo_get "$CL_UNDO_DIR" stop && cl_vnc_noted '' stop "unit $1 $V_AS"; then cl_undo_note stop "unit $1 $V_AS"; fi
-    if ! cl_undo_get "$CL_UNDO_DIR" "$fw" && cl_vnc_noted '' "$fw" "$2"; then
+    # (the port: what was opened in the firewall that is at work now, and when none is, in either of them. A record names it for one of them only: cl_fw_close closes no more than that)
+    for fw in $kinds; do
+        if cl_fw_record "$CL_UNDO_DIR"; then break; fi
+        cl_vnc_noted '' "$fw" "$2" || continue
         # (with everything that brings an older rule back; firewalld: with the zones)
         while IFS=$'\t' read -r key value; do case $key in ufw* | fwd_*) cl_undo_note "$key" "$value" ;; esac; done <"$V_NOTED/notes.tsv"
-    fi
+    done
     for n in ${V_SPARE[@]+"${V_SPARE[@]}"}; do
         text+=" ${n}l"
         cl_vnc_service "$n"; if cl_unit_enabled "$CL_OUT"; then text+='u'; fi
@@ -16763,6 +16804,11 @@ cl_vnc_record_for() {
     what=${BASH_REMATCH[1]% (there was none before)}
     if [[ $what =~ ^(.+)\ on\ port\ [0-9]+$ ]]; then what=${BASH_REMATCH[1]}; fi
     CL_OUT=$what
+}
+
+cl_vnc_we_opened() {
+    # cl_vnc_we_opened NOTE PORT - 0 when a change of this page for this person has opened PORT, so that U closes it. NOTE: ufw, or fwd_port for firewalld
+    cl_vnc_noted '' "$1" "$2" && cl_vnc_record_for "$V_NOTED" && [ "$CL_OUT" = "$V_AS" ]
 }
 
 cl_vnc_unit_theirs() {
@@ -17315,8 +17361,11 @@ cl_vnc_force() {
     if [ "$V_SIDE" = 1 ]; then kind='unit'; fi
     if [ "$V_SEAT" = 1 ] && cl_vnc_fix restart; then disp=$V_NEW_DISP
     elif cl_vnc_fix restart || { [ -n "$V_MY_PORT" ] && ! cl_vnc_fix start; }; then disp=$V_MY_DISP; else disp=$V_NEW_DISP; fi
+    # firewalld: a server that goes on as it is keeps its port, and that is the one the page names. It can belong to another display (x11vnc -display :0 -rfbport 5901) or to none
+    port=''
+    if [ "$V_FW" = 'firewalld' ] && [ -n "$V_MY_PORT" ] && ! cl_vnc_fix start && ! cl_vnc_fix restart; then port=$V_MY_PORT; disp=${disp:-0}; fi
     if [[ ! $disp =~ ^[0-9]{1,2}$ ]]; then cl_note FAIL 'Not changed' 'The displays :1 to :9 (ports 5901 to 5909) are all in use on this computer, so there is no room for another VNC server. Nothing was changed.'; return 0; fi
-    port=$((5900 + disp))
+    port=${port:-$((5900 + disp))}
     ! cl_vnc_by_unit || port=$V_PORT                # (a line in the settings can name another port than the usual one)
     cl_vnc_spare "$disp"
     if cl_vnc_fix restart && cl_vnc_inside "$V_MY_DISP"; then
@@ -17425,10 +17474,16 @@ cl_vnc_force() {
         esac
     done
     if [ -n "$do_start" ] || cl_vnc_fix boot; then cl_vnc_know; [ -z "$CL_OUT" ] || plan+=("   $CL_OUT"); fi
+    # (F opens nothing in firewalld when the port is open already, and nothing with both firewalls on or with an unreadable one (V_FW_NOTE). Then U closes none, unless an older change of
+    # this page for the same person has opened it: U takes that one back, too. One that has opened it in ufw counts only while ufw is on: else the port stays as firewalld has it)
+    text=' the port is closed again,'
+    if { [ "$V_FW" = 'firewalld' ] && ! cl_vnc_fix firewalld; } || { [ "$V_FW" = 'unknown' ] && [ -n "$V_FW_NOTE" ]; }; then
+        cl_vnc_we_opened fwd_port "$port" || { [ "$CL_FW" = 'both' ] && cl_vnc_we_opened ufw "$port"; } || text=''
+    fi
     cl_vnc_tunnel_line "$port"
     cl_confirm 'Set up VNC on this computer now?' 'This is what the toolbox will do:' "${plan[@]}" "Good to know: VNC itself is not encrypted. In a closed lab network, or through the lab platform's own connection, that is how it is used. Across an open network use an SSH tunnel instead. On your PC:
     $CL_OUT
-and then the VNC program to localhost:$port." 'U on this page puts back what the toolbox changes here: its files are taken away, the port is closed again, the server it started is stopped. Installed programs stay.' || return 0
+and then the VNC program to localhost:$port." "U on this page puts back what the toolbox changes here: its files are taken away,$text the server it started is stopped. Installed programs stay." || return 0
 
     # ---- the password first: giving up here changes nothing ----
     if cl_vnc_fix password; then
@@ -17602,6 +17657,9 @@ and then the VNC program to localhost:$port." 'U on this page puts back what the
         if [ "$fw" = 2 ]; then did+=("Port $port is open in the firewall of this computer (firewalld) already.")
         elif cl_fw_open "$port" 'VNC (CyberLAB toolbox)' tcp any; then did+=("Port $port was opened in the firewall of this computer (firewalld).")
         else failed+=("Port $port could not be opened in the firewall (firewalld).${CL_OUT:+ It said: ${CL_OUT:0:200}}"); fi
+    elif [ "$V_FW$V_FW_OPEN" = 'firewalld1' ] && [ "$port" = "$V_PORT" ] && { [ -n "$do_start" ] || cl_vnc_fix boot; }; then
+        # (it was open before: then no record names it, and U leaves it open. A small repair does not speak of it)
+        did+=("Port $port is open in the firewall of this computer (firewalld) already.")
     fi
     if cl_vnc_fix boot; then
         if [ -z "$V_B_UNIT" ]; then failed+=("Start with the computer was not set up: $boot_why.")
@@ -17863,7 +17921,8 @@ cl_vnc_putback() {
     # U: puts back what this page changed for the person (the records of the tag "vnc"), newest first. The VNC of somebody else stays: ending
     # it would close the desktop of a colleague (Toolbox > Put it back takes back every change). Only root itself, who has no VNC of its own
     # here, puts back all of it, and what was set up for an account that is gone goes along with everybody's.
-    local i text='' warn='' ok=0 bad='' stops=0 ends=0 inside=0 kind disp name stay list='' own='' its='the VNC server' who theirs=''
+    local i text='' warn='' ok=0 bad='' stops=0 ends=0 inside=0 kind disp name stay list='' own='' its='the VNC server' who theirs='' opened=0
+    local shut=' the port it opened in the firewall is closed again (the other rules of the firewall stay),'
     local -a dirs=()
     cl_undo_list
     for i in "${!CL_U_DIR[@]}"; do
@@ -17878,6 +17937,8 @@ cl_vnc_putback() {
         fi
         dirs+=("${CL_U_DIR[i]}")
         text+="${text:+$'\n'}- ${CL_U_WHEN[i]}  ${CL_U_TEXT[i]}"
+        # (a rule in ufw closes nothing when it goes while firewalld is the firewall and lets the port in)
+        if cl_undo_get "${CL_U_DIR[i]}" fwd_port || { { [ "$V_FW" != 'firewalld' ] || [ "$V_FW_OPEN" = 0 ]; } && cl_fw_record "${CL_U_DIR[i]}"; }; then opened=1; fi
         if cl_undo_get "${CL_U_DIR[i]}" stop && [ -n "$CL_OUT" ]; then
             stops=1
             read -r kind disp name <<<"$CL_OUT"
@@ -17899,7 +17960,9 @@ cl_vnc_putback() {
     [ "$ends" = 1 ] && warn='The VNC server that the toolbox started is stopped: everybody who is connected is cut off, the programs open in that VNC desktop are closed, and work in them that is not saved is lost.'
     [ "$inside" = 1 ] && warn='You are working in a window of the VNC desktop that the toolbox started. The toolbox does not stop that desktop from inside it (it would end the toolbox in the middle): everything else is put back, and the VNC server keeps running until you stop it with S, from the console of the VM or over SSH.'
     cl_vnc_stays; stay="What stays: programs that were installed, and a VNC password that took the place of an older one.${CL_OUT:+ $CL_OUT}"
-    cl_confirm 'Put back what this page changed?' "$text" 'The files the toolbox wrote are taken away or get their old content, the port it opened in the firewall is closed again (the other rules of the firewall stay), and '"$its"' no longer starts with the computer. What somebody changed in those files since then is lost too.'"$list$own" "$warn" "$stay" ${theirs:+"What this page set up for $theirs stays, too. To put that back: Toolbox > Put it back."} || return 0
+    # (as in the question of F: a port that is open in firewalld stays open when this page has not opened it there)
+    if [ "$opened" = 0 ]; then case $V_FW in firewalld) shut='' ;; unknown) [ -z "$V_FW_NOTE" ] || shut='' ;; esac; fi
+    cl_confirm 'Put back what this page changed?' "$text" "The files the toolbox wrote are taken away or get their old content,$shut and $its"' no longer starts with the computer. What somebody changed in those files since then is lost too.'"$list$own" "$warn" "$stay" ${theirs:+"What this page set up for $theirs stays, too. To put that back: Toolbox > Put it back."} || return 0
     cl_busy 'Putting it back...'
     V_GONE=''
     for i in "${!dirs[@]}"; do
@@ -17942,9 +18005,23 @@ cl_vnc_gate_back() {
 }
 
 cl_vnc_port_kept() {
-    # cl_vnc_port_kept RECORD_DIR PORT - put back: 0 when this port in the firewall stays open, because another record needs it as well and one of the two set VNC up beside GNOME
-    cl_vnc_noted "$1" ufw "$2" || cl_vnc_noted "$1" fwd_port "$2" || return 1
-    [ "$V_SEAT" = 1 ] || cl_undo_get "$V_NOTED" desktop
+    # cl_vnc_port_kept RECORD_DIR PORT - put back: 0 when this port in the firewall stays open, because another record needs it as well and one of the two set VNC up beside GNOME.
+    # That one has to name it for the same firewall, and with firewalld in the same zones, now and for the next start: what only this record has opened is closed with it
+    local i dir CL_OUT=''
+    local -a CL_U_DIR=() CL_U_TEXT=() CL_U_TAG=() CL_U_WHEN=()
+    if ! cl_undo_get "$1" fwd_port; then
+        cl_vnc_noted "$1" ufw "$2" || return 1
+        [ "$V_SEAT" = 1 ] || cl_undo_get "$V_NOTED" desktop
+        return
+    fi
+    cl_undo_list
+    for i in ${CL_U_DIR[@]+"${!CL_U_DIR[@]}"}; do
+        dir=${CL_U_DIR[i]}
+        [ "${CL_U_TAG[i]}" = 'vnc' ] && [ "$dir" != "$1" ] && [[ $V_GONE != *"|$dir|"* ]] && cl_undo_get "$dir" fwd_port && [ "$CL_OUT" = "$2" ] || continue
+        [ "$V_SEAT" = 1 ] || cl_undo_get "$dir" desktop || continue
+        grep -E '^fwd_(now|start)' "$1/notes.tsv" | grep -Fvxq -f "$dir/notes.tsv" || return 0
+    done
+    return 1
 }
 
 cl_vnc_shown() {
@@ -19952,6 +20029,11 @@ cl_job_network() {
 # A computer that does not find the domain is no reason to stop a join: J asks for the address of the
 # domain controller, makes that one the DNS server for the domain, after a question, and goes on. The same
 # for a computer name that is too long, and for a clock that is wrong.
+#
+# People of the domain sign in over SSH with their password. When nobody gets in like that here, J offers to switch
+# it on after the join, with the function of P on the page about SSH. L never switches it off again: it says that it is on.
+# L tidies up after the join tool: the empty settings file of the sign-in service (sssd) goes, and the service is switched
+# on again where it was on before J.
 # ======================================================================================
 
 J_DOMAIN=''
@@ -19984,6 +20066,7 @@ J_WHOLE=''          # Ubuntu: DNS servers that somebody has set for the whole co
 J_LINKS=0           # ... whether the ones of the adapters stay in use beside it
 J_ALL=0             # 1: all names are asked at the server that J sets, not only the ones of the domain
 J_DNS_FILE='/etc/systemd/resolved.conf.d/zz-cyberlab-domain.conf'
+J_SSH=''            # on, off or '': see cl_domain_ssh
 
 cl_sntp_offset() {
     # cl_sntp_offset HOST -> CL_OUT, how many seconds that computer's clock is ahead of this one (negative: behind).
@@ -20008,8 +20091,10 @@ cl_domain_is_name() {
 }
 
 cl_domain_is_account() {
-    # 0 when TEXT can be a Windows account name (no domain part): 1 to 64 of letters digits . _ - $ and space
-    [[ ${1:-} =~ ^[A-Za-z0-9._$-][A-Za-z0-9._\ $-]{0,63}$ ]]
+    # 0 when TEXT can be the name of a Windows account or group (no domain part): 1 to 64 of letters digits . _ - $ and space, no - in front
+    # (the pattern lies in a variable: written into the line itself, $- would be the options of the shell, and svc-join was refused)
+    local form='^[A-Za-z0-9._$][A-Za-z0-9._ $-]{0,63}$'
+    [[ ${1:-} =~ $form ]]
 }
 
 cl_domain_authselect() {
@@ -20617,11 +20702,10 @@ cl_domain_page() {
         else cl_line WARN 'No home folder is made for a domain account at its first sign-in: the sign-in settings (PAM) of this computer have no part for that (pam_mkhomedir).'; fi
         if [ -f "$J_SUDO_FILE" ]; then cl_line INFO "A group of the domain has administrator rights here (sudo): $(sed -n 's/^%\(.*\) ALL=(.*/\1/p' "$J_SUDO_FILE" | head -n 1 | tr -d '\\')"; fi
         # over SSH a domain account signs in with its password: say whether that is switched on
-        name=''
-        if [ "$(id -u 2>/dev/null)" = 0 ] && cl_have sshd; then name=$(LC_ALL=C timeout 8 sshd -T 2>/dev/null | awk 'tolower($1) == "passwordauthentication" {print tolower($2); exit}'); fi
-        case $name in
-            yes) cl_line OK 'Sign-in with a password over SSH is on, so domain accounts can sign in over SSH.' ;;
-            no) cl_line INFO 'Sign-in with a password over SSH is off, so domain accounts cannot sign in over SSH yet. Switch it on: Remote sign-in (SSH) > P.' ;;
+        cl_domain_ssh "$J_DOMAIN"
+        case $J_SSH in
+            on) cl_line OK 'Sign-in with a password over SSH is on, so domain accounts can sign in over SSH.' ;;
+            off) cl_line INFO 'Sign-in with a password over SSH is off, so domain accounts cannot sign in over SSH yet. Switch it on: Remote sign-in (SSH) > P.' ;;
             *) cl_line '' 'Over SSH a domain account signs in with its password, so sign-in with a password must be on: Remote sign-in (SSH) > P.' ;;
         esac
     else
@@ -20679,6 +20763,8 @@ cl_domain_fail_text() {
             CL_OUT='The password of that account has run out. Change it on a Windows computer of the domain first.' ;;
         *'Clock skew too great'*)
             CL_OUT='The clock of this computer and the clock of the domain controller differ by more than five minutes. Set the time first: Time and time zone.' ;;
+        *'Found computer account for '*'Insufficient permissions'* | *'Found computer account for '*'Access denied'* | *'Found computer account for '*'insufficient access'*)
+            CL_OUT='The domain knows a computer with the name of this one already, and that account may not take its place. Use an account that may, for example an administrator of the domain.' ;;
         *'Insufficient permissions'* | *'Access denied'* | *'insufficient access'*)
             CL_OUT='That account may not add computers to the domain. Use an account that may, for example an administrator of the domain.' ;;
         *'No such realm found'* | *'Cannot resolve'* | *"Couldn't lookup"* | *'Name or service not known'*)
@@ -20794,6 +20880,151 @@ cl_domain_restore_sockets() {
         cl_run rm -f -- "$CL_STATE_DIR/domain-sockets"
     fi
     cl_run systemctl reset-failed 'sssd*.service' 'sssd*.socket'
+    return 0
+}
+
+# ---- people of the domain and SSH: they sign in with their password -----------------------------------------------------------
+
+cl_domain_ssh() {
+    # cl_domain_ssh DOMAIN [all] - do people of the domain get in here over SSH with their password? -> J_SSH: on; off: nobody does; '' when that cannot be
+    # said: no SSH service that runs or is switched on, its settings could not be read, or they ask for more than the password of any account. The page and J
+    # both go by this. all: everything that the page about SSH knows is read (cl_ssh_password needs that)
+    local unit there=0 mine
+    J_SSH=''
+    if [ "${2:-}" = 'all' ]; then cl_ssh_read; else cl_ssh_look; fi
+    for unit in "$S_UNIT" "$S_SOCKET"; do
+        if [ -n "$unit" ] && { cl_unit_active "$unit" || cl_unit_enabled "$unit"; }; then there=1; fi
+    done
+    [ "$there" = 1 ] && [ "$S_CFG_READ" = 1 ] || return 0
+    # A part of the settings can count for certain accounts only (Match): what counts here is an account of the domain. It is off for everybody only when the
+    # person who started the toolbox does not get in with a password either (P on the page about SSH goes by that person)
+    cl_domain_ssh_way "$CL_PERSON"
+    mine=$J_SSH
+    cl_domain_ssh_way "anna@$1"
+    if [ "$J_SSH" = 'off' ] && [ "$mine" != 'off' ]; then J_SSH=''; fi
+    return 0
+}
+
+cl_domain_ssh_way() {
+    # cl_domain_ssh_way ACCOUNT - do the settings of SSH let this account in with nothing but its password? -> J_SSH: on, off, '' when that cannot be said
+    # (read into variables of its own: what cl_ssh_read has found stays as it is)
+    local S_CFG_READ=0 S_CFG_WHY=''
+    local -a S_PORTS=()
+    local -A S_CFG=()
+    J_SSH=''
+    cl_ssh_read_cfg "$1"
+    # (the password of a domain account is checked by the sign-in rules of the system. Two proofs at every sign-in, or a list of the accounts that may
+    # sign in: then a password alone is not enough for them)
+    if [ "${S_CFG[usepam]:-yes}" = 'no' ] || [ "${S_CFG[authenticationmethods]:-any}" != 'any' ] || [ -n "${S_CFG[allowusers]:-}${S_CFG[allowgroups]:-}" ]; then return 0; fi
+    case ${S_CFG[passwordauthentication]:-} in yes) J_SSH='on' ;; no) J_SSH='off' ;; esac
+    # (the second way to ask for a password: the service sends a question, and the person types the answer)
+    if [ "${S_CFG[kbdinteractiveauthentication]:-no}" = 'yes' ]; then J_SSH='on'; fi
+    return 0
+}
+
+cl_domain_ssh_trouble() {
+    # 0 when cl_ssh_read has found something on this computer that keeps people out of SSH now, or after the next start: a closed firewall, a service that does
+    # not run. (What is wrong with the account of the person who started the toolbox says nothing about people of the domain)
+    local i
+    for i in "${!S_ROW_SEC[@]}"; do if [ "${S_ROW_SEC[i]}${S_ROW_TAG[i]}" = 'cFAIL' ]; then return 0; fi; done
+    return 1
+}
+
+cl_domain_ssh_offer() {
+    # cl_domain_ssh_offer DOMAIN - after a join that worked, while nobody gets in over SSH with a password: offers to switch that on, and says how people sign in then
+    local addr='' i kind='OK' more=''
+    # (a note from an earlier membership counts no more: it is off now)
+    if [ -e "$CL_STATE_DIR/domain-ssh" ]; then cl_run rm -f -- "$CL_STATE_DIR/domain-ssh"; fi
+    cl_ssh_password on 'People of the domain sign in over SSH with their password, and at the moment SSH on this computer accepts no passwords.'
+    case $? in
+        0) ;;
+        1) cl_note INFO 'Not changed' 'Sign-in with a password over SSH stays off: Remote sign-in (SSH) > P switches it on.'; return 0 ;;
+        3) cl_write_file "$CL_STATE_DIR/domain-ssh" 0600 'on'; return 0 ;;
+        *) return 0 ;;
+    esac
+    # (for L: it was J that switched it on)
+    cl_write_file "$CL_STATE_DIR/domain-ssh" 0600 'on'
+    # the address of this computer in the network of the domain controller; else the first one that leads to other computers; else its name
+    if [ -n "${J_DCANY:-$J_FOUND}" ]; then cl_nettest_route "${J_DCANY:-$J_FOUND}"; addr=$T_SRC; fi
+    for i in ${S_ADDRS4[@]+"${S_ADDRS4[@]}"}; do if [ -z "$addr" ] && ! cl_inner_dev "${i%% *}"; then addr=${i#* }; fi; done
+    [ -n "$addr" ] || addr=$(hostname 2>/dev/null)
+    [ "${S_PORTS[0]:-22}" = 22 ] || addr+=" -p ${S_PORTS[0]}"
+    if cl_domain_ssh_trouble; then kind='WARN'; more='Something else can still keep people out: the page Remote sign-in (SSH) names it.'; fi
+    cl_domain_ssh_way "anna@$1"
+    if [ "$J_SSH" != 'on' ]; then
+        cl_note WARN 'Password sign-in is on' 'Sign-in with a password over SSH is on now, but a rule for certain accounts in the settings of SSH (Match) still keeps people of the domain out.' 'Remote sign-in (SSH) > P switches it off again.'
+        return 0
+    fi
+    cl_note "$kind" 'Password sign-in is on' "Sign-in with a password over SSH is on now. People of the domain sign in like this, for example the account anna:"$'\n'"ssh anna@$1@$addr" ${more:+"$more"} 'Remote sign-in (SSH) > P switches it off again.'
+    return 0
+}
+
+cl_domain_ssh_left() {
+    # After leaving -> CL_OUT: a sentence when J has switched on sign-in with a password over SSH, and it is still on through the settings file of the toolbox;
+    # else ''. L does not switch it off: local accounts can use it by now, and somebody could be shut out
+    local file="$CL_STATE_DIR/domain-ssh"
+    CL_OUT=''
+    [ -e "$file" ] || return 0
+    cl_ssh_dropin_now
+    # (as long as it is on, the note stays: after a second membership it was still J that switched it on)
+    if ! grep -Eiq '^[[:space:]]*PasswordAuthentication[[:space:]=]+yes' <<<"$CL_OUT"; then cl_run rm -f -- "$file"; CL_OUT=''; return 0; fi
+    cl_ssh_look
+    CL_OUT=''
+    if [ -n "$S_SSHD" ] && [ "${S_CFG[passwordauthentication]:-yes}" = 'yes' ]; then CL_OUT='J had switched on sign-in with a password over SSH, and it is still on: Remote sign-in (SSH) > P switches it off.'; fi
+    return 0
+}
+
+# ---- after leaving: the join tool leaves an empty settings file behind, and the sign-in service switched off ------------------
+
+cl_domain_sssd_empty() {
+    # 0 when /etc/sssd/sssd.conf is nothing but the rest that "realm leave" leaves there: one part [sssd] with no domain in it, and beside that only the two
+    # lines that the join tool writes by itself. Comments and empty lines do not count. A link is somebody's own work
+    local file="$J_ROOT/etc/sssd/sssd.conf" text own='((config_file_version=2|services=nss,pam);)*' all
+    all="^\\[sssd\\];${own}domains=;${own}\$"
+    [ -f "$file" ] && [ ! -L "$file" ] || return 1
+    text=$(LC_ALL=C sed -e 's/[[:space:]]//g' -e '/^[#;]/d' -e '/^$/d' -- "$file" 2>/dev/null | tr '\n' ';')
+    # (the last line can be without a line break)
+    [[ ${text%;}';' =~ $all ]]
+}
+
+cl_domain_sssd_tidy() {
+    # Takes that rest away: before the join there was no such file. -> CL_OUT: what there is to say, '' when it is gone or was not there. 1 when it could not
+    # be deleted. No copy goes to "Put it back": it must never come over the settings of a later join
+    local file="$J_ROOT/etc/sssd/sssd.conf"
+    CL_OUT=''
+    [ -e "$file" ] || [ -L "$file" ] || return 0
+    if ! cl_domain_sssd_empty; then CL_OUT='The settings file /etc/sssd/sssd.conf stays: it is not just the empty rest that the join tool leaves behind.'; return 0; fi
+    if cl_run rm -f -- "$file"; then CL_OUT=''; return 0; fi
+    cl_clean "$CL_OUT"
+    CL_OUT="The empty settings file that the join tool has left behind could not be deleted${CL_OUT:+: $CL_OUT}. This does it: sudo rm /etc/sssd/sssd.conf"
+    return 1
+}
+
+cl_domain_sssd_on() {
+    # The sign-in service was switched on before the join: switched on again. Not with a settings file that names no domain: with one the system starts the
+    # service at every start of the computer, and it has nothing to work with. Without one the system passes it over
+    local file="$J_ROOT/etc/sssd/sssd.conf"
+    if [ -e "$file" ] && ! grep -Eqs '^[[:space:]]*domains[[:space:]]*=[[:space:]]*[^[:space:]]' "$file"; then return 0; fi
+    cl_unit_exists sssd.service && ! cl_unit_enabled sssd.service || return 0
+    cl_run systemctl enable sssd.service || return 0
+    # (started at once: the system sees now that there are no settings, and passes it over as it did before the join. Without this the service would count as
+    # "switched on, but somebody has stopped it" until the next start of the computer, and Services, Overview and Last check would name it)
+    if cl_run systemctl start sssd.service || [ -e "$file" ]; then return 0; fi
+    # an older one does not know that rule: it tries to run without settings and fails. Then it stays off, as the join tool has left it
+    cl_log WARN 'the sign-in service (sssd) of this system does not pass over a start without settings: it stays switched off'
+    cl_run systemctl disable sssd.service
+    cl_run systemctl reset-failed 'sssd*.service' 'sssd*.socket'
+    return 0
+}
+
+cl_domain_sssd_back() {
+    # A system without authselect: J has noted in a small file whether the sign-in service was switched on. No file: it was off, or the computer was joined
+    # with an older version of the toolbox. Then it stays as the join tool has left it
+    local file="$CL_STATE_DIR/domain-sssd" was=''
+    [ -e "$file" ] || return 0
+    IFS= read -r was <"$file"
+    if [ "$was" = 'sssd on' ]; then cl_domain_sssd_on; fi
+    cl_run rm -f -- "$file"
     return 0
 }
 
@@ -20992,17 +21223,14 @@ cl_domain_signin_back() {
         what="authselect: $old"
     fi
     if [ "$odd" = 'oddjobd off' ] && cl_unit_enabled oddjobd.service; then cl_run systemctl disable --now oddjobd.service; fi
-    # (without a settings file the system passes this service over when it starts. The join tool leaves one behind that names no domain any more, and
-    # with that one the service would be started and have nothing to work with: then it stays off)
-    if [ "$svc" = 'sssd on' ] && { [ ! -e "$J_ROOT/etc/sssd/sssd.conf" ] || grep -Eqs '^[[:space:]]*domains[[:space:]]*=[[:space:]]*[^[:space:]]' "$J_ROOT/etc/sssd/sssd.conf"; } &&
-        cl_unit_exists sssd.service && ! cl_unit_enabled sssd.service; then cl_run systemctl enable sssd.service; fi
+    if [ "$svc" = 'sssd on' ]; then cl_domain_sssd_on; fi
     cl_run rm -f -- "$file"
     CL_OUT="The sign-in settings of this computer are the ones from before the join again ($what)."
     return 0
 }
 
 cl_domain_join() {
-    local domain account password addr name text why signin='' copy='' off='' title='Not joined'
+    local domain account password addr name text why signin='' copy='' off='' had=0 offer=0 known='' title='Not joined'
     J_STAYS=''; J_DNS=''
     if [ -n "$J_DOMAIN" ]; then cl_note INFO 'Already a member' "This computer is a member of $J_DOMAIN. To join another domain, leave this one first (L)."; return 0; fi
     if [ "${#J_MISSING[@]}" -gt 0 ] && ! cl_pkg_can "${J_MISSING[@]}"; then
@@ -21081,7 +21309,15 @@ cl_domain_join() {
 - every account of the domain can then sign in here, as name@$domain (P changes that afterwards)
 - each of them gets a home folder at the first sign-in
 - the local accounts of this computer keep working as before$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then password=''; cl_domain_stopped; return 0; fi
-    if [ -n "$signin" ]; then
+    # the settings file of the sign-in service: L deletes the empty rest of it, a join that does not work only when there was no such file before
+    if [ -e "$J_ROOT/etc/sssd/sssd.conf" ] || [ -L "$J_ROOT/etc/sssd/sssd.conf" ]; then had=1; fi
+    [ "$CL_DRYRUN" = 1 ] || mkdir -p -m 0700 -- "$CL_STATE_DIR" 2>/dev/null
+    if [ -z "$signin" ]; then
+        # (a system without authselect: here L only has to know whether the sign-in service was switched on. A note that cannot be written stops no join: then
+        # the service stays off after L)
+        if cl_unit_enabled sssd.service; then cl_write_file "$CL_STATE_DIR/domain-sssd" 0600 'sssd on'
+        elif [ -e "$CL_STATE_DIR/domain-sssd" ]; then cl_run rm -f -- "$CL_STATE_DIR/domain-sssd"; fi
+    else
         # what L brings back: the profile or the copy of the files, and whether the service that makes home folders was on
         if [ "$signin" = 'no profile' ]; then
             if ! cl_domain_signin_keep; then
@@ -21095,7 +21331,6 @@ cl_domain_join() {
         why="oddjobd $why"; [ -z "$copy" ] || why+=$'\n'$copy
         # (where the system came with the sign-in service switched on: leaving switches it off, and L switches it on again)
         if cl_unit_enabled sssd.service; then [ -n "$copy" ] || why+=$'\n'; why+=$'\nsssd on'; fi
-        [ "$CL_DRYRUN" = 1 ] || mkdir -p -m 0700 -- "$CL_STATE_DIR" 2>/dev/null
         if ! cl_write_file "$CL_STATE_DIR/domain-signin" 0600 "$signin"$'\n'"$why"; then
             password=''
             [ -z "$copy" ] || cl_run authselect backup-remove "$copy"
@@ -21109,15 +21344,19 @@ cl_domain_join() {
     cl_run_in "$password" realm join --verbose --user="$account" "$domain"
     password=''
     text=$CL_OUT; why=$CL_RC
+    [[ $text != *'Found computer account for '* ]] || known="The domain knew a computer called ${name^^} already, and this one has taken its place. If that is another VM with the same name, it is no member any more: give one of the two another name, and join that one again."
     cl_domain_realmd off
     CL_OUT=$text; CL_RC=$why
     if [ "$CL_RC" -ne 0 ]; then
         cl_log WARN "join output: $(printf '%s' "$CL_OUT" | tail -n 12 | tr '\n' '|')"
         why=''
-        if [ -n "$signin" ]; then
-            # the sign-in settings are the last step of a join there: when that one fails, the computer is a member already
-            if [ -n "$(LC_ALL=C timeout 10 realm list --name-only 2>/dev/null)" ]; then title='Joined, but not every step worked'; why='This computer is a member of the domain now. L (leave the domain) takes that back.'
-            else cl_domain_signin_back || why=$CL_OUT; fi
+        # the sign-in service and the sign-in settings are the last steps of a join: when one of them fails, the computer is a member already
+        if [ -n "$(LC_ALL=C timeout 10 realm list --name-only 2>/dev/null)" ]; then title='Joined, but not every step worked'; why='This computer is a member of the domain now. L (leave the domain) takes that back.'
+        else
+            # (what this join has made is tidied up as after L)
+            if [ "$had" = 0 ] && [ -e "$J_ROOT/etc/sssd/sssd.conf" ]; then cl_domain_restore_sockets; cl_domain_sssd_tidy; why=$CL_OUT; fi
+            if [ -z "$signin" ]; then cl_domain_sssd_back
+            elif ! cl_domain_signin_back; then why+="${why:+ }$CL_OUT"; fi
         fi
         cl_domain_fail_text "$text"
         [ "$title" = 'Not joined' ] || J_STAYS=''
@@ -21138,17 +21377,27 @@ cl_domain_join() {
     done
     cl_domain_controllers "$domain"
     if [ -n "$text" ]; then
-        cl_note OK 'Joined' "This computer is now a member of $domain." "Checked: it can look up $account@$domain." "People sign in as name@$domain. Over SSH that needs sign-in with a password: Remote sign-in (SSH) > P." ${off:+"$off"}
+        cl_busy 'Looking at the settings of SSH...'
+        cl_domain_ssh "$domain" all
+        text="People sign in as name@$domain. Over SSH that needs sign-in with a password: Remote sign-in (SSH) > P."
+        case $J_SSH in
+            on) text="People sign in as name@$domain. They can sign in over SSH, too: sign-in with a password is on there."
+                if cl_domain_ssh_trouble; then text="People sign in as name@$domain. Sign-in with a password over SSH is on, but something else can still keep people out there: the page Remote sign-in (SSH) names it."; fi ;;
+            # (where the toolbox cannot switch it on, the sentence stays, and P says why)
+            off) if cl_ssh_password_way yes; then offer=1; text="People sign in as name@$domain."; fi ;;
+        esac
+        cl_note OK 'Joined' "This computer is now a member of $domain." "Checked: it can look up $account@$domain." "$text" ${known:+"$known"} ${off:+"$off"}
+        [ "$offer" = 0 ] || cl_domain_ssh_offer "$domain"
         # the look-up can work now and fail later when DNS gives an address of the domain controller that cannot be
         # reached from here: offer the fix right away
         if [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then cl_domain_pin; fi
         return 0
     fi
     if [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then
-        cl_note WARN 'Joined, but the domain does not answer look-ups' "This computer is now a member of $domain, but it cannot look up $account@$domain. The likely reason: DNS gives more than one address for the domain controller $J_DCNAME, and $J_DCBAD cannot be reached from here." ${off:+"$off"}
+        cl_note WARN 'Joined, but the domain does not answer look-ups' "This computer is now a member of $domain, but it cannot look up $account@$domain. The likely reason: DNS gives more than one address for the domain controller $J_DCNAME, and $J_DCBAD cannot be reached from here." ${known:+"$known"} ${off:+"$off"}
         cl_domain_pin
     else
-        cl_note WARN 'Joined, but the look-up did not answer yet' "This computer is now a member of $domain, but it could not look up $account@$domain yet. Give it a minute and try T (look up an account)." ${off:+"$off"}
+        cl_note WARN 'Joined, but the look-up did not answer yet' "This computer is now a member of $domain, but it could not look up $account@$domain yet. Give it a minute and try T (look up an account)." ${known:+"$known"} ${off:+"$off"}
     fi
     return 0
 }
@@ -21174,7 +21423,7 @@ cl_domain_krb_back() {
 }
 
 cl_domain_leave() {
-    local account password out rc name kept=0 why kind='OK' signin='' dns='' clock=''
+    local account password out rc name kept=0 why kind='OK' signin='' dns='' clock='' left='' ssh=''
     if [ -z "$J_DOMAIN" ]; then cl_note INFO 'Not a member' 'This computer is not a member of a domain.'; return 0; fi
     if cl_domain_authselect; then
         if [ -s "$CL_STATE_DIR/domain-signin" ]; then
@@ -21188,7 +21437,8 @@ cl_domain_leave() {
         0) dns="The DNS server that J has set for $J_DOMAIN ($CL_OUT) goes back as well." ;;
         2) dns='The DNS settings were changed after the join, so they stay as they are.' ;;
     esac
-    cl_confirm "Leave the domain $J_DOMAIN?" 'After that no account of the domain can sign in here any more. Their home folders and files stay on this computer. The local accounts keep working.' ${signin:+"$signin"} ${dns:+"$dns"} 'This cannot be undone with "Put it back". J (join) is the way back.' || return 0
+    # (16 lines fit into the window of an 80 x 24 screen, also with the lines about the sign-in settings of a Red Hat and the DNS server)
+    cl_confirm "Leave the domain $J_DOMAIN?" 'After that no account of the domain can sign in here any more. Their home folders and files stay on this computer. The local accounts keep working. An empty settings file that the join tool leaves behind (/etc/sssd/sssd.conf) is deleted.' ${signin:+"$signin"} ${dns:+"$dns"} '"Put it back" cannot undo this. J (join) is the way back.' || return 0
     if cl_confirm 'Also delete the account of this computer in the domain?' 'Yes needs an account of the domain that may do that. No leaves the computer account in the domain (an administrator can delete it there later). Esc stops here, and the computer stays in the domain.'; then
         cl_ask 'An account of the domain that may remove computers (without the domain in front)' 'Administrator' cl_domain_is_account 'Type the account name only, like Administrator.' || return 0
         account=$CL_ANSWER
@@ -21245,20 +21495,24 @@ cl_domain_leave() {
     fi
     if [ -f "$J_SUDO_FILE" ]; then cl_run rm -f -- "$J_SUDO_FILE"; fi
     cl_domain_restore_sockets
-    if cl_domain_authselect; then cl_domain_signin_back || kind='WARN'; signin=$CL_OUT; fi
+    # (first the file, then the service: with the file it would be started for no domain)
+    cl_domain_sssd_tidy || kind='WARN'
+    left=$CL_OUT
+    if cl_domain_authselect; then cl_domain_signin_back || kind='WARN'; signin=$CL_OUT; else cl_domain_sssd_back; fi
     cl_domain_krb_back "$J_DOMAIN"
     # the saved sign-in settings of that membership must not come back later
     cl_undo_forget domain
     [ -z "$dns" ] || { cl_domain_dns_back || kind='WARN'; dns=$CL_OUT; }
+    cl_domain_ssh_left; ssh=$CL_OUT
     [ "$CL_DRYRUN" = 1 ] && { cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; }
     cl_time_own
     [ -z "$CL_OUT" ] || clock="It still takes its time from $CL_OUT, as set in the toolbox. If that computer will not be there any more: Toolbox > Put it back brings back the time servers from before."
     if [ "$kept" = 1 ]; then
         name=$(hostname 2>/dev/null)
         name=${name%%.*}
-        cl_note WARN 'Left, but the computer account is still in the domain' "This computer is no longer a member of $J_DOMAIN. Its account in the domain (${name^^}) could not be deleted: $why." 'An administrator of the domain can delete it there (Active Directory Users and Computers > Computers). If it stays, a later join of this computer uses it again.' ${signin:+"$signin"} ${dns:+"$dns"} ${clock:+"$clock"}
+        cl_note WARN 'Left, but the computer account is still in the domain' "This computer is no longer a member of $J_DOMAIN. Its account in the domain (${name^^}) could not be deleted: $why." 'An administrator of the domain can delete it there (Active Directory Users and Computers > Computers). If it stays, a later join of this computer uses it again.' ${signin:+"$signin"} ${left:+"$left"} ${dns:+"$dns"} ${ssh:+"$ssh"} ${clock:+"$clock"}
     else
-        cl_note "$kind" 'Left the domain' "This computer is no longer a member of $J_DOMAIN." ${signin:+"$signin"} ${dns:+"$dns"} ${clock:+"$clock"}
+        cl_note "$kind" 'Left the domain' "This computer is no longer a member of $J_DOMAIN." ${signin:+"$signin"} ${left:+"$left"} ${dns:+"$dns"} ${ssh:+"$ssh"} ${clock:+"$clock"}
     fi
     return 0
 }
