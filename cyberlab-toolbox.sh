@@ -6,7 +6,7 @@
 #  #        #   #   # #     #  #  #     #   # #   #
 #   ####    #   ####  ##### #   # ##### #   # ####
 #
-#  CyberLAB Toolbox for Linux v1.6.1 (2026-12-30)
+#  CyberLAB Toolbox for Linux v1.6.2 (2026-12-30)
 #  The everyday set-up jobs for Linux lab VMs in one tool.
 #
 #  Start it:   sudo bash cyberlab-toolbox.sh
@@ -38,7 +38,7 @@ if [ "${BASH_VERSINFO[0]}" -gt 4 ] || [ "${BASH_VERSINFO[1]}" -ge 4 ]; then set 
 umask 022
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.6.1'
+CL_VERSION='1.6.2'
 CL_DATE='2026-12-30'
 
 # ======================================================================================
@@ -4153,6 +4153,53 @@ cl_pkg_plan() {
     fi
     CL_OUT=$text
     return 0
+}
+
+cl_pkg_list_now() {
+    # cl_pkg_list_now WHY PACKAGE... - for a page whose cl_pkg_plan gave 1 with an empty CL_OUT: apt does not know these packages, on a new computer mostly because its list of packages was
+    # never read. Offers to read the list there and then, and asks the package tool once more, so that no page sends anybody to "Updates and software" for it. WHY: the first line of the
+    # question, what is needed and what for. -> 0: CL_OUT is the answer of cl_pkg_plan. 1: the person said no. 2: these packages cannot be had now, CL_OUT says why
+    local why=$1 rc said state name part=''
+    local -a gone=()
+    shift
+    cl_pkg_tool
+    if [ "$CL_PKG" != 'apt' ]; then CL_OUT='The package tool of this computer could not say what it would install.'; return 2; fi
+    cl_confirm 'Read the list of packages now?' "$why" 'The list of packages on this computer is missing or too old: they are not on it. The toolbox can read it from the package servers now and then go on here. That needs a way to the internet and can take a few minutes. It installs nothing.' || return 1
+    cl_show_begin 'Reading the list of packages'
+    cl_updates_mark
+    cl_apt -t 300 update
+    rc=$CL_RC
+    if [ "$CL_DRYRUN" = 1 ]; then
+        cl_show_end 'Trial run: the list was not read.'
+        CL_OUT='This is a trial run: the list of packages was not read.'
+        return 2
+    fi
+    cl_updates_said; said=$CL_OUT
+    cl_updates_list_state "$rc" "$said"; state=$CL_OUT
+    if [ "$state" = 'fail' ]; then cl_show_end 'The list was NOT read. The next screen says why.'; else cl_show_end 'The list was read. The toolbox goes on where it was.'; fi
+    cl_busy 'Asking the package tool again...'
+    if cl_pkg_plan "$@"; then return 0; fi
+    if [ "$state" = 'fail' ]; then
+        CL_OUT="The list of packages could not be read. ${P_REASON:-The package tool did not say why.}"
+        if [ "$P_WHY" = 'net' ] && [ -n "$P_HOSTS" ]; then CL_OUT+=" No answer from: $P_HOSTS."; fi
+        return 2
+    fi
+    [ "$state" = 'ok' ] || part=" Not every package source answered${P_HOSTS:+ (trouble with: $P_HOSTS)}."
+    for name in "$@"; do
+        case $name in -*) continue ;; esac
+        if cl_read apt-cache policy "$name" && [[ $CL_OUT =~ Candidate:\ ([^[:space:]]+) ]] && [ "${BASH_REMATCH[1]}" != '(none)' ]; then continue; fi
+        gone+=("$name")
+    done
+    if [ "${#gone[@]}" -gt 0 ]; then
+        CL_OUT="The list was read, but the package sources of this computer do not have: ${gone[*]}.$part"
+        if [ "$CL_ID" = 'ubuntu' ]; then CL_OUT+=' On Ubuntu such packages come from the part of the sources called universe. This command switches it on: sudo add-apt-repository universe'; fi
+        return 2
+    fi
+    # they are on offer, so something else is in the way. The package tool names it (a look-ahead, like the one in cl_pkg_plan)
+    said=$(LC_ALL=C timeout 60 apt-get -s install "$@" 2>&1 >/dev/null </dev/null | grep '^E: ' | head -n 2)
+    cl_clean "${said//$'\n'/ }"
+    CL_OUT="The list was read, but the package tool still cannot install them.$part${CL_OUT:+ It says: ${CL_OUT:0:300}}"
+    return 2
 }
 
 cl_apt() {
@@ -18727,8 +18774,13 @@ cl_vnc_force() {
                 fi
                 cl_busy 'Asking the package tool how big that is...'
                 if ! cl_pkg_plan --no-install-recommends "${pkgs[@]}"; then
-                    cl_note FAIL 'Not changed' "VNC needs programs that are not on this computer: $text." 'The package tool of this computer cannot offer them right now: its list of packages is missing or out of date, or this computer has no way to the package servers (normal in a closed lab network).' 'With a way to the internet: read the list again under Updates and software (key C), then press F here again. Nothing was changed.'
-                    return 0
+                    # (a new computer has no list of packages yet: the toolbox offers to read it here)
+                    cl_pkg_list_now "VNC needs programs that are not on this computer: $text." --no-install-recommends "${pkgs[@]}"
+                    case $? in
+                        0) ;;
+                        1) return 0 ;;
+                        *) cl_note FAIL 'Not changed' "VNC needs programs that are not on this computer: $text." "$CL_OUT" 'No program was installed or changed.'; return 0 ;;
+                    esac
                 fi
                 size=$CL_OUT
                 cl_busy 'Trying whether the package servers answer...'

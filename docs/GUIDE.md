@@ -285,7 +285,7 @@ So leave the list empty, or enter every port that this VM needs, with commas, fo
 | 445 | Folders that this VM shares with your other VMs |
 | 443, 80 | Web pages |
 
-From the internet, a port also has to be one that CloudShare opens in your region, whatever this list says. CloudShare's help page "Inbound Access with Port Filtering" has these ports for each region. When the port you need is not among them, use another port or ask CloudShare's support. Port 445 is not open in any region, so a shared folder of a VM cannot be opened from your own PC over the internet.
+From the internet, a port also has to be one that CloudShare opens in your region, whatever this list says. CloudShare's help page "Inbound Access with Port Filtering" has these ports for each region. When the port you need is not among them, use another port or ask CloudShare's support. Port 445 is not open in any region, so a shared folder of a VM cannot be opened from your own PC over the internet, unless CloudShare's support opens it.
 
 A connection worked before, and stopped after somebody opened another port in CloudShare? This list is the reason: add the port of that connection, or empty the list.
 
@@ -319,7 +319,7 @@ VNC shows a desktop with windows and a mouse pointer in a VNC program on your PC
 
 ![Remote desktop (VNC)](images/vnc.png)
 
-- **F** forces it on. It lists what it will do, with the size of the download, and asks once. It installs a small desktop (Xfce, on Red Hat and Rocky Linux IceWM) and a VNC server (TigerVNC) when they are missing, asks you for a VNC password, starts the server for your account, opens its port in the firewall and makes it start with the computer.
+- **F** forces it on. It lists what it will do, with the size of the download, and asks once. It installs a small desktop (Xfce, on Red Hat and Rocky Linux IceWM) and a VNC server (TigerVNC) when they are missing, asks you for a VNC password, starts the server for your account, opens its port in the firewall and makes it start with the computer. A new VM often has no list of packages yet: then **F** offers to read it first, and goes on from there.
 - **S** stops your VNC server, or starts it. Stopping closes the programs that are open in the VNC desktop.
 - **P** sets a new VNC password. A server that already runs may still ask for the old one: press **S** twice, stop and start.
 - **W** waits up to 60 seconds and shows every connection that arrives.
