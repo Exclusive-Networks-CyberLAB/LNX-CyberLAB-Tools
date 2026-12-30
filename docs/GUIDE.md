@@ -272,20 +272,20 @@ They speak for this computer only. When everything is `[ OK ]` and you still get
 
 CloudShare has a list of allowed ports for each network adapter of a VM. The toolbox cannot see it, and nothing inside the VM shows it. You find it in CloudShare under **Edit Networks** > the adapter > **Advanced Mode** > **More Details**, in the fields **Allowed TCP Ports** and **Allowed UDP Ports**.
 
-- **The list is empty:** it shuts nothing.
-- **One port is in the list**, for example 445: from then on **only** the ports in the list get in. All others are shut, also SSH and VNC.
+- **The list is empty (allow all):** it shuts nothing, and you do not have to enter anything, not even port 445 for shared folders between VMs in the same network.
+- **One port is in the list**, for example 445: from then on, connections from outside get in **only** on the ports in the list. SSH and VNC stop too, until their ports are in it.
 
-So before you add a port there, think of all the others this VM needs, and enter them together, with commas, for example `22, 445`. Then press **Save Changes**. The usual ones:
+So leave the list empty, or enter every port that this VM needs, with commas, for example `22, 443`. Then press **Save Changes**. Can the internet reach the VM (**Inbound Access: Public IP**)? Then CloudShare's help recommends the second: only the ports you need. The usual ones:
 
 | Port | What for |
 | --- | --- |
 | 22 | SSH |
 | 5901 | VNC |
 | 3389 | Remote Desktop to a Windows VM |
-| 445 | Shared folders |
+| 445 | Folders that this VM shares with your other VMs |
 | 443, 80 | Web pages |
 
-From the internet, a port also has to be one that CloudShare opens in your region, whatever this list says. CloudShare's help page "Inbound Access with Port Filtering" has these ports for each region. When yours is not among them, use another port or ask CloudShare's support.
+From the internet, a port also has to be one that CloudShare opens in your region, whatever this list says. CloudShare's help page "Inbound Access with Port Filtering" has these ports for each region. When the port you need is not among them, use another port or ask CloudShare's support. Port 445 is not open in any region, so a shared folder of a VM cannot be opened from your own PC over the internet.
 
 A connection worked before, and stopped after somebody opened another port in CloudShare? This list is the reason: add the port of that connection, or empty the list.
 
@@ -646,7 +646,7 @@ Connects a folder that a Windows server shares (`\\server\share`, like the S: dr
 
 Do you only want to copy things from there? Answer **N** at "May this computer change files there?"
 
-The server does not answer, and you want to open port 445 for it in CloudShare? Then enter all the other ports you need there too: as soon as one port is entered, all others are shut. See [CloudShare: the list of allowed ports](#cloudshare-the-list-of-allowed-ports).
+The server does not answer? Check its address and its firewall: on Windows, the rule "File and Printer Sharing" must be allowed. On CloudShare, leave the server's list of allowed ports empty: then port 445 gets through between VMs in the same network. Are there ports in it already? Then add 445. Never enter 445 alone: Remote Desktop to the server then stops, until 3389 is in the list too. See [CloudShare: the list of allowed ports](#cloudshare-the-list-of-allowed-ports).
 
 **After a restart.** Your answer to the question "Shall ... come back after a restart?" decides:
 

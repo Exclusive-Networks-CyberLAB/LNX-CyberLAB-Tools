@@ -11,7 +11,7 @@ blocks, labels or protects sensitive data (DLP), to fill a file share, or to giv
 | Types of files | 28: Word, Excel, PowerPoint, PDF, scans, photos, mails, contacts, calendars, exports, logs and more |
 | Personal data | 970 kinds of numbers from 129 countries. Every set has all of them, also a small one |
 | Languages | English, with forms in German, French, Spanish, Italian, Portuguese, Polish, Japanese and more |
-| How long it takes | Mostly less than 10 seconds. A large set takes about half a minute. In a shared folder it takes longer |
+| How long it takes | Mostly less than 15 seconds. A large set takes half a minute to a minute. In a shared folder it takes longer |
 | What it needs | Python 3, which nearly every Linux has. No internet and no Office |
 
 You find the page in the menus **Services and logs** and **Windows domain, shared folder**. `sudo cyberlab --run samples` opens it

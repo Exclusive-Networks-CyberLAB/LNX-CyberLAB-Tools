@@ -6,7 +6,7 @@
 #  #        #   #   # #     #  #  #     #   # #   #
 #   ####    #   ####  ##### #   # ##### #   # ####
 #
-#  CyberLAB Toolbox for Linux v1.6.0 (2026-12-30)
+#  CyberLAB Toolbox for Linux v1.6.1 (2026-12-30)
 #  The everyday set-up jobs for Linux lab VMs in one tool.
 #
 #  Start it:   sudo bash cyberlab-toolbox.sh
@@ -38,7 +38,7 @@ if [ "${BASH_VERSINFO[0]}" -gt 4 ] || [ "${BASH_VERSINFO[1]}" -ge 4 ]; then set 
 umask 022
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.6.0'
+CL_VERSION='1.6.1'
 CL_DATE='2026-12-30'
 
 # ======================================================================================
@@ -5164,12 +5164,12 @@ cl_cloud_ports() {
     # cl_cloud_ports PORT PROTO [NAME] -> CL_OUT: what the list of allowed ports in CloudShare does. It stands in front of this computer, and
     # nothing in here can see it. PROTO tcp, udp or '' (not known); NAME = what people call the thing at PORT ("SSH").
     # From CloudShare's help ("Inbound Access with Port Filtering", read on 29 December 2026). A port for file sharing was added there, and all
-    # other connections stopped: that is what happens most.
-    local port=$1 field='"Allowed TCP Ports"' first=445 what='shared folders'
-    case $2 in udp) field='"Allowed UDP Ports"' ;; tcp) ;; *) field='"Allowed TCP Ports" and "Allowed UDP Ports"' ;; esac
-    if [ "$port" = 445 ]; then first=3389; what='Remote Desktop'; fi
-    if [ "$2" = udp ]; then first=53; what='DNS'; [ "$port" != 53 ] || { first=123; what='the time'; }; fi
-    CL_OUT="The list of allowed ports in CloudShare: Edit Networks > the adapter > Advanced Mode > More Details > $field. While it is empty, it shuts nothing. As soon as ONE port is entered there, for example $first for $what, ONLY the ports in the list get in: all others are shut${3:+, $3 too}. So enter every port you need, with commas ($first, $port), and press Save Changes. From the internet, a port also has to be one that CloudShare opens in your region: its help page \"Inbound Access with Port Filtering\" lists them."
+    # other connections stopped: that is what happens most. The entry was not needed: with an empty list, 445 gets through between two VMs (tried on
+    # CloudShare on 30 December 2026). Whether a list with other ports shuts 445 between VMs is not known, so no text says it.
+    local port=$1 field='"Allowed TCP Ports"' other=443 share=', not even 445 for shared folders between VMs in the same network' own=''
+    case $2 in udp) field='"Allowed UDP Ports"'; other=53; share='' ;; tcp) ;; *) field='"Allowed TCP Ports" and "Allowed UDP Ports"' ;; esac
+    case $2:$port in udp:53) other=123 ;; udp:*) ;; *:443) other=22 ;; *:445) other=3389; own=' (445 is not one of them)' ;; esac
+    CL_OUT="The list of allowed ports in CloudShare: Edit Networks > the adapter > Advanced Mode > More Details > $field. While it is empty, it shuts nothing, and nothing has to be entered$share. As soon as ONE port is entered there, ONLY the ports in the list get in from outside: all others are shut${3:+, $3 too}. So leave it empty, or enter every port you need, with commas ($port, $other), and press Save Changes. From the internet, a port also has to be one that CloudShare opens in your region: its help page \"Inbound Access with Port Filtering\" lists them$own."
 }
 
 # ======================================================================================
@@ -13715,9 +13715,9 @@ cl_ssh_page() {
     cl_ssh_tries
 
     cl_head 'If this is a CloudShare machine'
-    cl_line '' "CloudShare's help says (the toolbox cannot see or change any of it):"
     cl_cloud_ports "$port" tcp SSH
-    cl_line '' "- $CL_OUT"
+    cl_line '' "$CL_OUT"
+    cl_line '' "CloudShare's help says (the toolbox cannot see or change any of it):"
     cl_line '' '- In the settings of the VM, "Allow SSH" must be ON. For a SaaS VM it is off and cannot be switched on.'
     if [ "$port" = 22 ]; then cl_line '' '- It names port 22 for SSH. This computer uses port 22.'
     else cl_line '' "- It names port 22 for SSH. This computer uses port $port, so CloudShare's own SSH connection may not find it."; fi
@@ -17602,7 +17602,7 @@ cl_vnc_page() {
         cl_vnc_5901_way
         cl_line WARN "Your VNC server uses port $port, not 5901. CloudShare's help names 5901 only.${CL_OUT:+ $CL_OUT}"
     fi
-    cl_line '' 'The toolbox cannot see or change the settings in CloudShare. This is taken from its help pages; it was not tried from here.'
+    cl_line '' 'The toolbox cannot see or change the settings in CloudShare. What this page says about VNC there comes from its help pages; it was not tried from here.'
     cl_blank
     cl_line '' 'Never done by this page: a VNC server without a password or for root, an extra port (X11) left open for other computers, the firewall switched off, a password shown or written to the log. The VNC password is kept in one place only: your own password file.'
 }
@@ -32720,7 +32720,7 @@ cl_share_reach() {
         *'Connection refused'*) CL_OUT="$name is there, but it refuses connections on port 445, the port of Windows file sharing. So file sharing is not switched on at that computer - or it is not the file server." ;;
         *'Network is unreachable'*) CL_OUT="This computer has no way to reach $name: the address is in another network, and this computer has no gateway that leads there. Look at Network and firewall > Network." ;;
         *'No route to host'*) CL_OUT="No computer answers at $name. The address is wrong, or that computer is switched off or not connected to this network." ;;
-        *) CL_OUT="$name does not answer on port 445, the port of Windows file sharing (waited 4 seconds). Either the address is wrong, or a firewall is in the way - often the firewall of the server itself: on Windows the rule \"File and Printer Sharing\" must be allowed. Careful on CloudShare: as soon as 445 is entered under \"Allowed TCP Ports\" (Edit Networks), ONLY the ports in that list get in. Then enter all the others you need there too, for example 3389 for Remote Desktop." ;;
+        *) CL_OUT="$name does not answer on port 445, the port of Windows file sharing. Either the address is wrong, or a firewall is in the way, often the server's own: on Windows the rule \"File and Printer Sharing\" must be allowed. On CloudShare, leave the server's list \"Allowed TCP Ports\" (Edit Networks) empty: then 445 gets through between VMs in the same network. Are there ports in it already? Then add 445. Never enter 445 alone: that shuts all others, Remote Desktop too." ;;
     esac
     return 1
 }
