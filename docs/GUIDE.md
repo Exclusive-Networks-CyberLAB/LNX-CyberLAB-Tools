@@ -16,16 +16,10 @@ How to use every part of the toolbox, one menu item at a time. The short version
 
 The toolbox is one file, `cyberlab-toolbox.sh`. You start it on a Linux lab VM and get a menu, like the CyberLAB Toolbox on Windows. It was tested in full on Ubuntu 24.04 and 26.04; [Where it was tested](#where-it-was-tested) says what to expect on other systems. You need an account that may use `sudo`, the Linux way to run a program as administrator.
 
-Open a terminal on the VM and paste this line. It downloads the newest version from GitHub into the folder you are in and starts it. `sudo` may ask for your password once:
+Open a terminal on the VM and paste this line, the same one on every Linux. It downloads the newest version from GitHub into the folder you are in and starts it. `sudo` may ask for your password once:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh && sudo bash cyberlab-toolbox.sh
-```
-
-"Command 'curl' not found"? An Ubuntu Desktop comes without it. This line does the same there:
-
-```bash
-wget -qO cyberlab-toolbox.sh https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh && sudo bash cyberlab-toolbox.sh
+U=https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh; if command -v curl >/dev/null; then curl -fsSLO $U; else wget -nv -O cyberlab-toolbox.sh $U; fi && sudo bash cyberlab-toolbox.sh
 ```
 
 The file stays in that folder. To start it again, `sudo bash cyberlab-toolbox.sh` is enough.
@@ -33,7 +27,7 @@ The file stays in that folder. To start it again, `sudo bash cyberlab-toolbox.sh
 **Security software blocks this line or reports it?** It can look malicious, because malware also downloads a script and runs it in one go. Then do it in two steps: download the file, then start it. For the download, use the first line below, or open [cyberlab-toolbox.sh](https://github.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/blob/main/cyberlab-toolbox.sh) in the browser and click **Download raw file**. The second line starts it, in the folder where the file is:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh
+U=https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh; if command -v curl >/dev/null; then curl -fsSLO $U; else wget -nv -O cyberlab-toolbox.sh $U; fi
 sudo bash cyberlab-toolbox.sh
 ```
 
@@ -59,7 +53,7 @@ The number in front of an item opens it straight away. This is the main menu:
 
 - **1** System overview
 - **2** Network and firewall, a small menu: **1** Network, **2** Connection test, **3** A name is not found, **4** Who can reach this program?, **5** Is the data arriving?
-- **3** Remote access, a small menu: **1** Remote sign-in (SSH), **2** Remote desktop (VNC), **3** Address on the sign-in screen
+- **3** Remote access, a small menu: **1** Remote sign-in (SSH), **2** Remote desktop (RDP), **3** Remote desktop (VNC), **4** Address on the sign-in screen
 - **4** Services and logs, a small menu: **1** Services, **2** What happened on this VM, **3** Send the logs to a SIEM, **4** Last check before the demo, **5** Sample files for demos
 - **5** Users and passwords
 - **6** Disk space
@@ -113,7 +107,8 @@ Pages use the same marks everywhere:
 | give the VM a fixed address | [Network](#network) |
 | rename the VM | [Network](#network) |
 | reach the VM with SSH, or find out why that fails | [Remote sign-in (SSH)](#remote-sign-in-ssh) |
-| get a desktop of the VM on my PC | [Remote desktop (VNC)](#remote-desktop-vnc) |
+| get a desktop of the VM in CloudShare, or on my PC | [Remote desktop (RDP)](#remote-desktop-rdp) |
+| get a desktop with a VNC program of my own | [Remote desktop (VNC)](#remote-desktop-vnc) |
 | open a port in CloudShare without shutting all the others | [CloudShare: the list of allowed ports](#cloudshare-the-list-of-allowed-ports) |
 | see the address of the VM on its screen, without signing in | [Address on the sign-in screen](#address-on-the-sign-in-screen) |
 | find out why the VM cannot reach another computer | [Connection test](#connection-test) |
@@ -229,7 +224,7 @@ Good to know:
 - **Ports of containers** (Docker, and Podman when root runs it) go past this firewall. The page says so and leaves them alone.
 - "Could not be judged" means just that: another firewall program is on, or the program is reached over IPv6 only. The page then does not guess.
 - Closing a port stops new connections. One that is already open runs on until it ends. If the firewall does not take the rule out, the page says so and shows the command that does it by hand.
-- The ports of SSH and VNC are opened and closed on their own pages. (On Ubuntu, Debian and Kali with the firewall firewalld instead of ufw, the port of VNC can be opened here, too, for example for the lab network only.) The page never switches the firewall on or off. If an older rule refuses or limits the port, **F** names it before it opens the port. The new rule goes above it, or takes its place when the older rule is for exactly this port, this kind (TCP or UDP) and these senders. **C** and **U** bring back a rule that had to give way.
+- The ports of SSH and VNC are opened and closed on their own pages. (On Ubuntu, Debian and Kali with the firewall firewalld instead of ufw, the port of VNC can be opened here, too.) The port of RDP can be opened here as well, for example for the lab network only. The page that opened it also closes it. This page never switches the firewall on or off. If an older rule refuses or limits the port, **F** names it before it opens the port. The new rule goes above it, or takes its place when the older rule is for exactly this port, this kind (TCP or UDP) and these senders. **C** and **U** bring back a rule that had to give way.
 - Red Hat has another firewall program, firewalld. An Ubuntu, Debian or Kali can have it, too. There a rule that refuses always comes first. So **F** opens nothing against such a rule: it names the rule, and you decide.
 
 ### Is the data arriving?
@@ -264,7 +259,14 @@ Good to know:
 
 ## Remote access
 
-Getting onto this VM from another computer. Choose **3** in the main menu, then **1** for SSH (a command line over the network), **2** for VNC (a desktop over the network) or **3** for the address on the sign-in screen. The first two answer the question "why can nobody get into this VM?": each checks everything this computer needs, and **F** repairs it in one go.
+Getting onto this VM from another computer. Choose **3** in the main menu, then:
+
+- **1** for SSH: a command line over the network
+- **2** for RDP: a desktop over the network, in CloudShare or from a Windows PC
+- **3** for VNC: a desktop over the network, for a VNC program of your own
+- **4** for the address on the sign-in screen
+
+The first three answer the question "why can nobody get into this VM?": each checks everything this computer needs, and **F** repairs it in one go.
 
 They speak for this computer only. When everything is `[ OK ]` and you still get no connection, the cause is outside: the address, the network, or the settings of the lab platform. **W** shows whether your try arrives here at all.
 
@@ -273,15 +275,15 @@ They speak for this computer only. When everything is `[ OK ]` and you still get
 CloudShare has a list of allowed ports for each network adapter of a VM. The toolbox cannot see it, and nothing inside the VM shows it. You find it in CloudShare under **Edit Networks** > the adapter > **Advanced Mode** > **More Details**, in the fields **Allowed TCP Ports** and **Allowed UDP Ports**.
 
 - **The list is empty (allow all):** it shuts nothing, and you do not have to enter anything, not even port 445 for shared folders between VMs in the same network.
-- **One port is in the list**, for example 445: from then on, connections from outside get in **only** on the ports in the list. SSH and VNC stop too, until their ports are in it.
+- **One port is in the list**, for example 445: from then on, connections from outside get in **only** on the ports in the list. SSH and RDP stop too, until their ports are in it.
 
-So leave the list empty, or enter every port that this VM needs, with commas, for example `22, 443`. Then press **Save Changes**. Can the internet reach the VM (**Inbound Access: Public IP**)? Then CloudShare's help recommends the second: only the ports you need. The usual ones:
+So leave the list empty, or enter every port that this VM needs, with commas, for example `22, 3389`. Then press **Save Changes**. Can the internet reach the VM (**Inbound Access: Public IP**)? Then CloudShare's help recommends the second: only the ports you need. The usual ones:
 
 | Port | What for |
 | --- | --- |
+| 3389 | RDP, the remote desktop, to a Linux or a Windows VM |
 | 22 | SSH |
-| 5901 | VNC |
-| 3389 | Remote Desktop to a Windows VM |
+| 5901 | VNC, with a VNC program of your own |
 | 445 | Folders that this VM shares with your other VMs |
 | 443, 80 | Web pages |
 
@@ -312,10 +314,62 @@ Good to know:
 - The page never opens a sign-in for `root`. Use your own account and `sudo`. If the settings of this computer already let `root` in, **P** and **F** say so before they switch passwords on.
 - An account whose password is kept in a Windows domain shows as `[ ?? ]`: this computer cannot check it.
 - The firewall is never switched off, and SSH never moves to another port.
+- In CloudShare, "Allow SSH" must be on in the settings of the VM. The end of the page lists what has to fit there.
+
+### Remote desktop (RDP)
+
+RDP is the remote desktop that Windows uses. It is also the way to a desktop in CloudShare: choose RDP as the connection type of the Linux VM. Everybody who signs in gets a desktop of their own, with the name and the password of their Linux account. **F** sets it up.
+
+![Remote desktop (RDP)](images/rdp.png)
+
+- **F** forces it on. It lists what it will do, with the size of the download, and asks once. It installs the RDP service (xrdp) and a small desktop (Xfce, on Red Hat and Rocky Linux IceWM) when they are missing, starts the service, opens its port 3389 in the firewall of this computer and makes it start with the computer. Has your account no password? Then **F** asks you for one. A new VM often has no list of packages yet: then **F** offers to read it first, and goes on from there.
+- **T** tries your password: one real sign-in from this computer to itself, up to the desktop. So you know whether name and password are right, apart from the network. The desktop that opens for the test is closed again.
+- **W** waits one minute and shows every connection that arrives, in plain words: it speaks RDP, signed in, wrong password. Connect from CloudShare or from the other computer while it waits.
+- **R** restarts the RDP service. RDP desktops that are open are closed for that, and work in them that is not saved is lost. The question names whose they are.
+- **U** puts back what this page changed. A service that **F** switched on is switched off again. RDP desktops that are open can be closed for that: then the question says so. Installed programs stay, and so does a new password.
+
+| When F is done | The desktop you get over RDP |
+| --- | --- |
+| ![RDP is on: the address to connect to](images/rdp-on.png) | ![The desktop you get over RDP](images/rdp-desktop.png) |
+
+**In CloudShare**, these settings have to fit. The end of the page lists them with the values of this VM:
+
+- In the settings of the VM, "Allow RDP" is on. Then choose **RDP** as the connection type.
+- The user name and the password that CloudShare has for the VM are the ones of the Linux account (**Edit environment > Edit users & access**). If you change the password on the VM, change it there, too.
+- Under **Edit Networks** > the adapter > **More Details**, "Internal IP" is the address that the VM really has, and "Inbound Access" is not "No Access".
+- If any port is entered in the [list of allowed ports](#cloudshare-the-list-of-allowed-ports), 3389 is in it too.
+
+No desktop comes up in CloudShare? Press **W** on the console of the VM and connect once more. Then you see whether the connection gets as far as the VM, and what happens to it. (RDP from CloudShare's viewer was not tried from beginning to end yet.)
+
+**From a Windows PC or another VM**, start Remote Desktop Connection and type the address that the page shows. It asks about the certificate, because the VM made it itself. That is normal here: go on with **Yes**.
+
+A window **Login to ...** asks for the user name and the password when your program has not sent them along. Type the ones of the Linux account, and leave **Session** at **Xorg**.
+
+Good to know:
+
+- What you see is a desktop of its own, not the picture on the screen of the VM.
+- The desktop stays open when you close the RDP window. The next sign-in comes back to it. To end it, log out inside it.
+- Start the toolbox on the console of the VM or over SSH, not in a window inside the RDP desktop. **R**, and mostly **F** and **U** too, would close that desktop. Then they refuse to run there.
+- Some programs insist on a sign-in before the desktop opens (NLA). The RDP service on the VM does not have that: switch NLA off in the settings of that program.
+- **F** never lets `root` in. If the settings of an RDP service that was there before let `root` in, the page says so.
+- If you have chosen a desktop for RDP yourself, for example in a file `~/startwm.sh` or `~/.xsession`, the toolbox leaves that as it is. The page names the file.
+- If one of the firewall's rules refuses the port, **F** names that rule before it opens the port, and **U** brings the rule back. With the firewall firewalld (Red Hat and Rocky Linux have it) such a rule always comes first, so there **F** leaves it alone.
+- RDP and VNC can run side by side.
+
+**On a VM with its own desktop (GNOME)**, for example Ubuntu Desktop, RDP shows the small desktop. The screen of the VM keeps GNOME and its sign-in screen.
+
+- You can be signed in at the screen of the VM and over RDP at the same time. On Ubuntu Desktop, signing out at the screen closes your RDP desktop, too.
+- GNOME has a remote desktop of its own (**Settings > System > Remote Desktop**), and it uses the same port. If "Remote Login" is on there, **F** switches it off, after a question, and **U** switches it on again. If somebody shares their own desktop there ("Desktop Sharing"), switch that off at the screen first, then press **F**.
+
+**On Red Hat and Rocky Linux 9**, the RDP service and the small desktop (IceWM) come from EPEL, the extra packages that the Fedora project makes for Red Hat and its relatives. The question says so, and nothing is installed without your yes. Red Hat gives no support for them. EPEL stays a package source, also after **U**. To take it away: `sudo dnf remove epel-release`
+
+**On Red Hat and Rocky Linux 10** there is no RDP service that the toolbox could install. The page says so, and names what works instead.
 
 ### Remote desktop (VNC)
 
-VNC shows a desktop with windows and a mouse pointer in a VNC program on your PC, for example TigerVNC Viewer or RealVNC Viewer. Ubuntu Server comes without a desktop and without a VNC server. **F** sets up both. What is different on Ubuntu 22.04 and newer with its own desktop (GNOME), and on Red Hat and Rocky Linux, stands below.
+VNC is for a VNC program of your own, on your PC or on another VM. CloudShare's viewer no longer supports VNC: there, take [RDP](#remote-desktop-rdp).
+
+It shows a desktop with windows and a mouse pointer. A good free program for the other side is TigerVNC Viewer ([tigervnc.org](https://tigervnc.org)). Ubuntu Server comes without a desktop and without a VNC server. **F** sets up both. What is different on Ubuntu 22.04 and newer with its own desktop (GNOME), and on Red Hat and Rocky Linux, stands below.
 
 ![Remote desktop (VNC)](images/vnc.png)
 
@@ -372,7 +426,7 @@ On a VM that has the desktop of the system itself (GNOME), this comes on top:
 - On version 9 GNOME can show the screen of the VM over VNC by itself, on port 5900 (**Settings > Sharing > Screen Sharing**). The toolbox leaves that alone and sets up your VNC server beside it.
 - If somebody set up VNC with GNOME by hand on version 9, it stays like that. GNOME then does not let you sign in at the screen of the VM while your VNC server runs: stop it first with **S**.
 
-**On CloudShare.** The pages SSH and VNC end with what CloudShare's help says to check in the settings of the VM: "Allow SSH" or "Allow VNC" must be on there. The toolbox cannot see or change those settings. And if any port is entered in CloudShare's [list of allowed ports](#cloudshare-the-list-of-allowed-ports), the port for SSH or VNC must be in it too.
+**On CloudShare.** Its viewer no longer supports VNC, but a VNC program on another VM of the same environment connects to this one. For a VNC program outside of CloudShare, the port must be in CloudShare's [list of allowed ports](#cloudshare-the-list-of-allowed-ports), if any port is entered there.
 
 ### Address on the sign-in screen
 
@@ -425,7 +479,7 @@ Good to know:
 - "Somebody stopped it" is a warning, not an error: the service did not end by itself.
 - A service that runs may still not do its work. The page only sees that its program runs.
 - **F** never stops or switches off another service and never opens the firewall. [Connection test](#connection-test) shows whether a port can be reached from here.
-- **F** and **R** leave SSH, VNC, the network, DNS, sign-in, the clock, the firewall, AppArmor and SELinux, the system log, the disks and the parts of Linux itself alone. A fault of theirs is still shown, with the page of the toolbox that deals with it when there is one.
+- **F** and **R** leave SSH, VNC, RDP, the network, DNS, sign-in, the clock, the firewall, AppArmor and SELinux, the system log, the disks and the parts of Linux itself alone. A fault of theirs is still shown, with the page of the toolbox that deals with it when there is one.
 - The restart of a service that was running cannot be put back, and neither can what a service did while it ran.
 - Kali leaves network services off on purpose. **F** reminds you of that before it switches one on.
 - On Red Hat, SELinux (a part of the system that limits what each program may do) can keep a service away from its files or its port. The page then names the command that repairs exactly that. SELinux stays on.
@@ -434,7 +488,7 @@ Good to know:
 
 ### What happened on this VM
 
-What this VM has written into its log, in plain lines, newest first: sign-ins and refused sign-ins (at the screen, over SSH, in the web console Cockpit), commands that were run as administrator, services that stopped, started, failed or start again and again, new, removed and changed accounts, programs that Linux ended because the memory ran out, and starts and stops of the computer. The page only reads. It changes nothing, and it never clears the log.
+What this VM has written into its log, in plain lines, newest first: sign-ins and refused sign-ins (at the screen, over SSH or RDP, in the web console Cockpit), commands that were run as administrator, services that stopped, started, failed or start again and again, new, removed and changed accounts, programs that Linux ended because the memory ran out, and starts and stops of the computer. The page only reads. It changes nothing, and it never clears the log.
 
 ![What happened on this VM](images/events.png)
 
@@ -736,6 +790,8 @@ A shared folder that comes back after a restart is in the list. Putting that bac
 
 A set of [sample files](#sample-files-for-demos) is in the list, too. Putting it back deletes the files that nobody has changed.
 
+What **F** set up for [RDP](#remote-desktop-rdp) or [VNC](#remote-desktop-vnc) is in the list as well. Putting it back can close desktops that are open: then the question says so. The installed programs stay.
+
 A network change has its own safety net. Without a yes to "Keep them?", the old settings come back by themselves. See [Network](#network).
 
 Everything the toolbox did is written down: **Toolbox > What the toolbox did (the log)**.
@@ -753,7 +809,7 @@ sudo bash cyberlab-toolbox.sh --run network
 | --- | --- |
 | System overview | `overview` |
 | Network and firewall | `network`, `nettest`, `names`, `ports`, `watch` |
-| Remote access | `ssh`, `vnc`, `screen` |
+| Remote access | `ssh`, `rdp`, `vnc`, `screen` |
 | Services and logs | `services`, `events`, `siem`, `lastcheck`, `samples` |
 | Users and passwords | `users` |
 | Disk space | `disk` |
@@ -779,11 +835,13 @@ With the installed command it is shorter: `sudo cyberlab --run overview`.
 
 - **Ubuntu 24.04 and 26.04, Server and Desktop**: tested in full.
 - **Kali 2026.3**: every page was tried, also what needs a network. Not tried: installing all waiting updates.
-- **Red Hat Enterprise Linux 9.0 and 10.3**: every page was tried, also what needs a network. Not tried: updates from Red Hat itself, because the VMs were not registered. Their packages came from the installation DVD.
+- **Red Hat Enterprise Linux 9.0 and 10.3**: every page was tried, also what needs a network. Not tried: updates from Red Hat itself, because the VMs were not registered. Their packages came from the installation DVD. So RDP was not set up there either: its package needs a newer version 9 than 9.0.
 - **Rocky Linux 9.9 and 10.3**: every page was tried, also what needs a network.
 - **Other Linux systems**, for example Debian, other Ubuntu versions, AlmaLinux, Fedora or openSUSE: the toolbox runs there, too, but nobody has tried every page. It works with the programs that it finds, and says so when one is missing. Read each question before you say yes.
 
-"What needs a network" means: joining a Windows domain, signing in with an account of the domain and leaving it again, a shared folder of a Windows server, sending the log to another computer, and SSH and VNC with **F** and back again. VNC beside the system's own desktop (GNOME) was tried on Ubuntu Desktop, Red Hat Enterprise Linux 10.3 and Rocky Linux 9.9.
+"What needs a network" means: joining a Windows domain, signing in with an account of the domain and leaving it again, a shared folder of a Windows server, sending the log to another computer, and SSH, RDP and VNC with **F** and back again. RDP was tried on Ubuntu, Kali and Rocky Linux 9.9, with real sign-ins from another VM, on Ubuntu also with Remote Desktop Connection of Windows. RDP and VNC beside the system's own desktop (GNOME) were tried on Ubuntu Desktop and Rocky Linux 9.9, VNC also on Red Hat Enterprise Linux 10.3.
+
+**In CloudShare.** VNC from one VM of an environment to another was tried with TigerVNC Viewer, on Ubuntu 26.04 and Rocky Linux 9. RDP from CloudShare's viewer was not tried from beginning to end yet: only that its connection reaches the VM.
 
 **Toolbox > About** says whether it was tested on the system that you use.
 
@@ -811,6 +869,7 @@ It was not seen in Windows Terminal, in PuTTY, or in the SSH window that a lab p
 - **The connection dropped while updates were being installed.** The installation still runs to its end on the VM. Sign in again and look at [Updates and software](#updates-and-software).
 - **Updates or programs cannot be installed.** The VM needs a way to the internet, or to a package server in your network. [Connection test](#connection-test) shows whether the internet is reachable. A VM with Red Hat Enterprise Linux has to be registered with Red Hat as well (Rocky Linux does not): see [Updates and software](#updates-and-software).
 - **A domain join fails.** The message says why. The usual reasons: the domain controller is switched off, a firewall is in the way, or the account may not add computers.
+- **No desktop of the VM in CloudShare, or Remote Desktop Connection does not get in.** Open the console of the VM or SSH, start the toolbox there and look at [Remote desktop (RDP)](#remote-desktop-rdp). **W** shows whether your try arrives at the VM at all.
 - **SSH or `scp` to the VM is refused, or nothing answers.** Open the console of the VM, start the toolbox there and look at [Remote sign-in (SSH)](#remote-sign-in-ssh).
 - **The toolbox says that it "stopped because of an internal error".** What it did until then is in its log, the file `/var/log/cyberlab-toolbox.log`. Start the toolbox again and look at the page you were on.
 - **An error you do not understand.** The message says what happened and often what you can do. The details are in the log: **Toolbox > What the toolbox did (the log)**. Passwords you type are never written to it.

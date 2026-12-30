@@ -6,7 +6,7 @@
 #  #        #   #   # #     #  #  #     #   # #   #
 #   ####    #   ####  ##### #   # ##### #   # ####
 #
-#  CyberLAB Toolbox for Linux v1.6.2 (2026-12-30)
+#  CyberLAB Toolbox for Linux v1.7.0 (2026-12-30)
 #  The everyday set-up jobs for Linux lab VMs in one tool.
 #
 #  Start it:   sudo bash cyberlab-toolbox.sh
@@ -36,9 +36,11 @@ set +o posix
 # (Before 4.4, bash calls an empty list "not set" and would end the toolbox in the middle of a page.)
 if [ "${BASH_VERSINFO[0]}" -gt 4 ] || [ "${BASH_VERSINFO[1]}" -ge 4 ]; then set -u; fi
 umask 022
+# (a terminal width that somebody has exported: ps and systemctl would cut their lines off there, and the toolbox reads them)
+export -n COLUMNS LINES 2>/dev/null
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.6.2'
+CL_VERSION='1.7.0'
 CL_DATE='2026-12-30'
 
 # ======================================================================================
@@ -376,13 +378,13 @@ cl_detect_system() {
     # Every page was tried on the systems of CL_TRIED_LIST, for real; the text of each one names what was not
     if [ "$CL_ID" = 'kali' ]; then
         CL_TRIED=1; CL_TRIED_NAME='Kali'
-        CL_TRIED_TEXT='On Kali every page was tried too (Kali 2026.3), also joining a Windows domain and a shared folder. Not tried there: installing all waiting updates.'
+        CL_TRIED_TEXT='On Kali every page was tried too (Kali 2026.3), also joining a Windows domain, a shared folder and RDP. Not tried there: installing all waiting updates.'
     elif [ "$CL_ID" = 'rocky' ] && [[ $CL_VER =~ ^(9|10)([.]|$) ]]; then
         CL_TRIED=1; CL_TRIED_NAME='Rocky Linux'
-        CL_TRIED_TEXT='On Rocky Linux every page was tried too (Rocky Linux 9.9 and 10.3), also joining a Windows domain, a shared folder, and VNC with a small desktop from EPEL.'
+        CL_TRIED_TEXT='On Rocky Linux every page was tried too (Rocky Linux 9.9 and 10.3), also joining a Windows domain, a shared folder, and VNC and (on 9.9) RDP with a small desktop from EPEL.'
     elif [ "$CL_ID" = 'rhel' ] && [[ $CL_VER =~ ^(9|10)([.]|$) ]]; then
         CL_TRIED=1; CL_TRIED_NAME='Red Hat'
-        CL_TRIED_TEXT='On Red Hat every page was tried too (Red Hat Enterprise Linux 9.0 and 10.3), also joining a Windows domain, a shared folder, and VNC with a small desktop from EPEL. Not tried there: updates from Red Hat itself, because the test computers were not registered.'
+        CL_TRIED_TEXT='On Red Hat every page was tried too (Red Hat Enterprise Linux 9.0 and 10.3), also joining a Windows domain, a shared folder, and VNC with a small desktop from EPEL. Not tried there: updates from Red Hat itself, because the test computers were not registered, and RDP on version 9, whose package needs a newer system than 9.0.'
     fi
     # (all of it on one kind of machine)
     if [ "$CL_TRIED" = 1 ] && [ "${HOSTTYPE:-x86_64}" != 'x86_64' ]; then CL_TRIED_TEXT+=' All of that was tried on 64-bit Intel and AMD machines only.'; fi
@@ -3393,11 +3395,12 @@ cl_run_bar_show() {
 #   files/<n>   the saved copies
 #   notes.tsv   name <TAB> value - other things worth remembering (an old host name)
 #   version.txt the version of the toolbox that made the record
+#   trial       a trial run (--dry-run) made it: nothing was changed, so only a trial run offers it
 #   done        written last: a record without it was never finished
 #
 # A job uses:   cl_undo_begin TAG TEXT; cl_undo_save FILE...; cl_undo_note NAME VALUE; cl_undo_end
 #               (cl_undo_save_own ACCOUNT FILE... for files in the home folder of a person)
-# A job may have, for its tag: cl_undo_warn_<tag> (a warning), cl_undo_before_<tag> (only looks), cl_undo_after_<tag> (load the settings again;
+# A job may have, for its tag: cl_undo_warn_<tag> (a warning), cl_undo_before_<tag> (only looks; 75 = not now), cl_undo_after_<tag> (load the settings again;
 #               75 = not possible right now, the record stays open), cl_undo_own_<tag> RECORD_DIR WARNING (its own question and its own
 #               result in "Put it back", for something that was made and not changed)
 # ======================================================================================
@@ -3499,6 +3502,7 @@ cl_undo_newer() {
 cl_undo_end() {
     # Closes the record: from now on it is offered under "Put it back".
     [ -n "$CL_UNDO_DIR" ] || return 1
+    [ "$CL_DRYRUN" != 1 ] || : >"$CL_UNDO_DIR/trial"
     : >"$CL_UNDO_DIR/done"
     CL_UNDO_DIR=''
 }
@@ -3533,6 +3537,7 @@ cl_undo_list() {
         find "$CL_STATE_DIR/undo" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | while IFS= read -r dir; do
             [ -f "$dir/done" ] || continue
             [ -f "$dir/put-back" ] && continue
+            [ "$CL_DRYRUN" = 1 ] || [ ! -f "$dir/trial" ] || continue
             when=''
             if [ -f "$dir/when.txt" ]; then IFS= read -r when <"$dir/when.txt" || :; fi
             if ! [[ $when =~ ^[0-9]+$ ]]; then
@@ -3631,12 +3636,16 @@ cl_who() {
     # when nobody is. 1: that cannot be known here. On Ubuntu 26.04 the list is gone: its who (in Rust) then knows nobody who came over SSH, and an empty
     # answer of it says nothing. The who of GNU, which is called gnuwho there and belongs to the system, asks systemd-logind. But it leaves out a
     # desktop over the network (RDP), which has neither a seat nor a terminal: those come from systemd-logind itself, and all of them where no who can say.
-    local known='' id list out='' key value name class state type seat tty service host when day time none=0 months='JanFebMarAprMayJunJulAugSepOctNovDec'
+    local known='' only=0 id list out='' key value name class state type seat tty service host when day time none=0 months='JanFebMarAprMayJunJulAugSepOctNovDec'
     if cl_read -t 3 gnuwho "$@"; then known=$CL_OUT
     elif [ "$CL_RC" -eq 127 ] || [ -s "$CL_UTMP" ]; then
-        if cl_read -t 3 who "$@" && { [ -n "$CL_OUT" ] || [ -s "$CL_UTMP" ]; }; then return 0; fi
+        if cl_read -t 3 who "$@" && { [ -n "$CL_OUT" ] || [ -s "$CL_UTMP" ]; }; then
+            # (its list has no RDP desktop on Ubuntu 24.04: where the RDP service is, those come from systemd-logind, and only those)
+            cl_have xrdp || return 0
+            known=$CL_OUT; only=1
+        fi
     fi
-    if ! cl_read -t 3 loginctl list-sessions --no-legend; then CL_OUT=$known; [ -n "$known" ]; return; fi
+    if ! cl_read -t 3 loginctl list-sessions --no-legend; then CL_OUT=$known; [ -n "$known" ] || [ "$only" = 1 ]; return; fi
     list=$CL_OUT
     while read -r id _; do
         [ -n "$id" ] || continue
@@ -3650,9 +3659,13 @@ cl_who() {
         done <<<"$CL_OUT"
         # (user, and user-early for root. A session that is closing is over, only programs of it still run. TigerVNC's service has one for its desktop, with
         # an address that it makes up: that one is there without anybody, and the who of GNU does not count it either)
-        [[ $class == user* && $state != 'closing' && $service != 'tigervnc' && -n $name ]] || continue
-        if [ -z "$seat$tty" ] && [[ $type == x11 || $type == wayland ]]; then tty='remote-desktop'
-        elif [ -n "$known" ]; then continue; fi
+        # (and an RDP desktop has neither a type nor the class of a person where the page Remote desktop (RDP) has set up GNOME's screen beside it: its service tells what it is)
+        [[ ( $class == user* || $service == 'xrdp-sesman' ) && $state != 'closing' && $service != 'tigervnc' && -n $name ]] || continue
+        if [ -z "$seat$tty" ] && [[ $type == x11 || $type == wayland || $service == 'xrdp-sesman' ]]; then
+            # (on Rocky Linux 9 the RDP service writes its desktops into the list of who by itself: "anna xrdp:10 ...")
+            [ "$service" != 'xrdp-sesman' ] || [[ $'\n'$(tr -s ' ' <<<"$known") != *$'\n'"$name xrdp:"* ]] || continue
+            tty='remote-desktop'
+        elif [ -n "$known" ] || [ "$only" = 1 ]; then continue; fi
         read -r _ day time _ <<<"$when"              # Tue 2026-12-29 03:51:12 UTC -> Dec 29 03:51, as who writes it
         if [[ $day =~ ^[0-9]{4}-(0[1-9]|1[0-2])-([0-9]{2})$ ]]; then printf -v day '%s %2d' "${months:(10#${BASH_REMATCH[1]} - 1) * 3:3}" "$((10#${BASH_REMATCH[2]}))"; fi
         out+=$'\n'"$name ${tty:-${service:--}} $day ${time:0:5}${host:+ ($host)}"
@@ -3914,6 +3927,10 @@ cl_dnf_why() {
             while IFS= read -r line; do [[ $line != 'No match for argument: '* ]] || word+=" ${line#*: }"; done <<<"$text"
             word=${word# }
             CL_OUT="The package sources of this computer do not have: ${word:0:200}." ;;
+        *'nothing provides '*' needed by '*)
+            # (a package of EPEL is made for the newest version of the system)
+            word=${text#*'nothing provides '}; word=${word%%$'\n'*}; line=${word##*' needed by '}; line=${line%% *}; word=${word%%' needed by '*}
+            CL_OUT="The package ${line:0:80} needs ${word:0:80}, and the package sources of this computer do not have that. This system is probably older than the package: install the waiting updates first (Updates and software, U)." ;;
         *'Cache-only enabled but no cache'*) CL_OUT='The package tool has no list yet of what the package sources have. See Updates and software: C reads it.' ;;
         *'Waiting for process with pid'* | *'Waiting for a lock on the system repository'*) CL_OUT='Another package job is running right now. Try it again when that one is done.' ;;
         *) if [ "$2" = 124 ]; then CL_OUT='The package tool (dnf) gave no answer in time.'; else CL_OUT='The package tool (dnf) gave an answer that the toolbox cannot read.'; fi ;;
@@ -4397,14 +4414,24 @@ cl_guard_pending() {
 cl_put_back() {
     # cl_put_back RECORD_DIR - puts a record back: the job's own first step (cl_undo_before_<tag>, where there is one: it only looks), the saved
     # files, then the job's own after-step (cl_undo_after_<tag>: load the settings again). Marks the record as put back. -> 0 when everything went back;
-    # CL_OUT names what did not. An after-step that gives 75 back could not do it now, but later it can: then the record stays open.
+    # CL_OUT names what did not. An after-step that gives 75 back could not do it now, but later it can: then the record stays open. A first step that
+    # gives 75 back has seen that it cannot be done now: then nothing is touched, the record stays open, too, and the answer is 2.
     local dir=$1 tag rc=0 problem='' again=0
     [ -f "$dir/done" ] || { CL_OUT='this record was never finished'; return 1; }
     [ -f "$dir/put-back" ] && { CL_OUT=''; return 0; }
     : >"$dir/putting-back" 2>/dev/null
     tag=$(head -n 1 "$dir/tag.txt" 2>/dev/null)
     cl_log INFO "putting back: $dir ($(head -n 1 "$dir/what.txt" 2>/dev/null))"
-    if [ -n "$tag" ] && declare -F "cl_undo_before_$tag" >/dev/null; then "cl_undo_before_$tag" "$dir"; fi
+    if [ -n "$tag" ] && declare -F "cl_undo_before_$tag" >/dev/null; then
+        "cl_undo_before_$tag" "$dir"
+        if [ $? -eq 75 ]; then
+            problem=${CL_OUT:-it cannot be done right now}
+            rm -f -- "$dir/putting-back" 2>/dev/null
+            cl_log WARN "not put back, the record stays: $dir ($problem)"
+            CL_OUT=$problem
+            return 2
+        fi
+    fi
     if ! cl_undo_restore_files "$dir"; then
         rc=1
         problem="could not put back $CL_OUT"
@@ -4873,6 +4900,7 @@ cl_ufw_stood() {
     local -a CL_UFW_WHAT=()
     for dir in "$CL_STATE_DIR"/undo/*/; do
         [ -f "$dir/done" ] && [ ! -f "$dir/put-back" ] || continue
+        [ "$CL_DRYRUN" = 1 ] || [ ! -f "$dir/trial" ] || continue
         cl_undo_get "$dir" ufw && read -r port proto from <<<"$CL_OUT"
         [ -n "$CL_OUT" ] && cl_ufw_spec "$port" "$proto" "$from" && [ "$CL_UFW_TUPLE" = "$1" ] || continue
         cl_undo_get "$dir" ufwwas; was=$CL_OUT
@@ -5217,6 +5245,15 @@ cl_cloud_ports() {
     case $2 in udp) field='"Allowed UDP Ports"'; other=53; share='' ;; tcp) ;; *) field='"Allowed TCP Ports" and "Allowed UDP Ports"' ;; esac
     case $2:$port in udp:53) other=123 ;; udp:*) ;; *:443) other=22 ;; *:445) other=3389; own=' (445 is not one of them)' ;; esac
     CL_OUT="The list of allowed ports in CloudShare: Edit Networks > the adapter > Advanced Mode > More Details > $field. While it is empty, it shuts nothing, and nothing has to be entered$share. As soon as ONE port is entered there, ONLY the ports in the list get in from outside: all others are shut${3:+, $3 too}. So leave it empty, or enter every port you need, with commas ($port, $other), and press Save Changes. From the internet, a port also has to be one that CloudShare opens in your region: its help page \"Inbound Access with Port Filtering\" lists them$own."
+}
+
+cl_cloud_net() {
+    # -> CL_OUT: what CloudShare has to know about the network of this VM, before a connection from there can arrive. From its help ("Editing Networks", read on 30 December 2026):
+    # when another address stands there, or "No Access", only the console of the VM works. Nothing in here can see those settings
+    local list
+    cl_vnc_addresses
+    list=${CL_OUT//$'\n'/ or }
+    CL_OUT="Edit Networks > the adapter > More Details: \"Internal IP\" must be the address that this computer really has (${list:-now it has none}), and \"Inbound Access\" must not be \"No Access\"."
 }
 
 # ======================================================================================
@@ -7368,7 +7405,7 @@ cl_nettest_port_hint() {
     # cl_nettest_port_hint PORT -> CL_OUT: what to look at on the other computer when that port is refused
     case $1 in
         22) CL_OUT='On a Linux computer: is the SSH service installed and running there? (This toolbox, started on that computer: Remote sign-in (SSH).)' ;;
-        3389) CL_OUT='On a Windows computer: is Remote Desktop switched on there?' ;;
+        3389) CL_OUT='On a Windows computer: is Remote Desktop switched on there? On a Linux computer: this toolbox, started there, sets it up (Remote desktop (RDP)).' ;;
         445) CL_OUT='Is file sharing switched on there?' ;;
         53 | 88 | 389 | 636) CL_OUT='That port belongs to a domain controller or a DNS server: is this really the address of one?' ;;
         80 | 443) CL_OUT='Is the web server there running?' ;;
@@ -9843,20 +9880,21 @@ cl_ports_aside() {
 }
 
 cl_ports_own_page() {
-    # cl_ports_own_page I -> CL_OUT: the way to the page that this port belongs to (SSH, VNC). 1 when it has none
+    # cl_ports_own_page I -> CL_OUT: the way to the page that this port belongs to (SSH, VNC, RDP). 1 when it has none
     CL_OUT=''
     [ -z "${CL_L_BOX[$1]}" ] || return 1
     case ${CL_L_UNIT[$1]} in ssh.service | sshd.service | ssh@*.service | sshd@*.service) CL_OUT='Remote access > Remote sign-in (SSH)'; return 0 ;; esac
     if [ "${CL_L_PROG[$1]}" = 'sshd' ] && [ -z "${CL_L_BY[$1]}" ]; then CL_OUT='Remote access > Remote sign-in (SSH)'; return 0; fi
     # (what somebody starts on a VNC desktop runs on in the service of that desktop: then the program has another name)
     if [[ ${CL_L_PROG[$1],,} == *vnc* || ( -z ${CL_L_PROG[$1]} && ${CL_L_UNIT[$1],,} == *vnc* ) ]]; then CL_OUT='Remote access > Remote desktop (VNC)'; return 0; fi
+    if [ "${CL_L_UNIT[$1]}" = 'xrdp.service' ] || cl_rdp_ours "$1" xrdp; then CL_OUT='Remote access > Remote desktop (RDP)'; return 0; fi
     return 1
 }
 
 cl_ports_elsewhere() {
     # cl_ports_elsewhere I - cl_ports_own_page, and only that page opens and closes the port. With firewalld where apt brings the programs both do it for the port of
-    # VNC: this page could do it there before the one of VNC did, and what it has opened it also closes
-    cl_ports_own_page "$1" && { [ "$PT_NAME" != 'firewalld' ] || [[ $CL_OUT != *'(VNC)' ]] || cl_vnc_rh; }
+    # VNC: this page could do it there before the one of VNC did, and what it has opened it also closes. The same goes for RDP everywhere
+    cl_ports_own_page "$1" && [[ $CL_OUT != *'(RDP)' ]] && { [ "$PT_NAME" != 'firewalld' ] || [[ $CL_OUT != *'(VNC)' ]] || cl_vnc_rh; }
 }
 
 cl_ports_adapter() {
@@ -10726,6 +10764,8 @@ cl_ports_close() {
                 cl_clean "${CL_OUT:0:40}"
                 whom="Port $1 was opened for $CL_OUT on the page: Remote access > Remote desktop (VNC). Toolbox > Put it back closes it, together with what F set up there at the same time."
             fi
+        elif [ $# -gt 0 ] && [ "${2:-tcp}" = 'tcp' ] && cl_rdp_noted "$1"; then
+            whom="Port $1 was opened on the page: Remote access > Remote desktop (RDP). U there closes it, and puts back everything else that F set up there."
         fi
         cl_note INFO 'Nothing to close' "The toolbox has no note of a rule$text that this page made and that is still to be taken out." "$whom"
         return 0
@@ -13766,6 +13806,8 @@ cl_ssh_page() {
     cl_line '' "$CL_OUT"
     cl_line '' "CloudShare's help says (the toolbox cannot see or change any of it):"
     cl_line '' '- In the settings of the VM, "Allow SSH" must be ON. For a SaaS VM it is off and cannot be switched on.'
+    cl_cloud_net
+    cl_line '' "- $CL_OUT"
     if [ "$port" = 22 ]; then cl_line '' '- It names port 22 for SSH. This computer uses port 22.'
     else cl_line '' "- It names port 22 for SSH. This computer uses port $port, so CloudShare's own SSH connection may not find it."; fi
     case ${S_CFG[passwordauthentication]:-} in
@@ -14863,7 +14905,7 @@ cl_ssh_putback() {
         fi
     fi
     if [ -z "$bad" ]; then cl_note OK 'Put back' "$n change(s) of this page were put back. The page shows how SSH is now."
-    else cl_note FAIL 'Not everything is back' "$n change(s) were put back. These were not:" "$bad" 'The saved copies are still there: Toolbox > Put it back.'; fi
+    else cl_note FAIL 'Not everything is back' "$n change(s) were put back. These were not:" "$bad" "The saved copies are still in $CL_STATE_DIR/undo."; fi
     return 0
 }
 
@@ -15277,16 +15319,19 @@ V_I_DESK=0
 V_I_XINIT=0
 V_I_SIZE=''
 V_I_DIR=''
+V_I_TITLE='Installing what VNC needs'             # the head over the lines of the installation (the page for RDP installs the same way and has its own)
 V_SECRET=''
 V_EV=''
 V_EV_ADDR=''
 V_EV_WHEN=''
 V_LG_WHEN=''
 V_LG_ADDR=''
+V_LG_TALK=''                                       # the last connection that arrived, as long as it has not said a word of VNC
 V_T_ARR=0
 V_T_WRONG=0
 V_T_IN=0
 V_T_LOCKED=0
+V_T_HUNG=0
 V_T_LOCAL=0
 V_T_LAST=''
 V_W_FROM=0
@@ -16280,6 +16325,10 @@ cl_vnc_read_listen() {
             fi
         done
         [ "$found" = 1 ] && continue
+        # (an RDP desktop of the kind "Xvnc" is one of the RDP service, for this computer itself only: it belongs to the page Remote desktop (RDP))
+        if [ "$prog" = 'Xvnc' ] || [ "$prog" = 'Xtigervnc' ]; then
+            if [[ -n $pid && $scope == local ]] && cl_read ps -o args= -p "$pid" && [[ $CL_OUT == *' -rfbauth '*/sesman_* ]]; then continue; fi
+        fi
         V_L_PORT+=("$port"); V_L_SCOPE+=("$scope"); V_L_PROG+=("$prog"); V_L_PID+=("$pid")
         V_L_UID+=(''); V_L_USER+=(''); V_L_DISP+=(''); V_L_START+=('')
     done <<<"$CL_OUT"
@@ -16749,40 +16798,6 @@ cl_vnc_5901() {
     [ -z "$V_MY_PORT" ] && [ "$V_NEW_X1" = 1 ] && [ -n "$V_NEW_DISP" ] && [ "$V_NEW_DISP" != 1 ] && [ -z "$V_5901_OF" ]
 }
 
-cl_vnc_5901_way() {
-    # For a person whose VNC server has another port than 5901 -> CL_OUT: how it gets that one, or who has it ('' when the toolbox knows no way)
-    local i own=0
-    CL_OUT=''
-    if cl_vnc_by_unit; then
-        if [ -n "$V_5901_OF" ]; then CL_OUT="Port 5901 belongs to the VNC server of $V_5901_OF."; return 0; fi
-        if [ "$V_SIDE" = 1 ] || { [ "$V_SEAT$V_CF_PORT" = 15901 ] && [ "$V_MY_KIND" != 'other' ]; }; then
-            if cl_vnc_5901_taken; then CL_OUT="Port 5901 $CL_OUT."; return 0; fi
-            CL_OUT=''
-            # (the settings give it to the next start, or cl_vnc_conf_plan would add that line)
-            [ "$V_CF_PORT" = 5901 ] || return 0
-            CL_OUT='S pressed twice (stop, then start) gives it that port.'
-            if cl_vnc_fix restart; then CL_OUT='F gives it that port.'; fi
-            return 0
-        fi
-        case $V_MY_KIND in '' | unit) ;; *) return 0 ;; esac            # (another server does not read these settings)
-        [ -z "$V_CF_PORT" ] && [ -n "$V_CONF" ] || return 0             # (somebody chose the port)
-        for i in ${V_L_PORT[@]+"${!V_L_PORT[@]}"}; do if [ "${V_L_PORT[i]}" = 5901 ]; then return 0; fi; done
-        CL_OUT="A line \"rfbport=5901\" in the settings file of your VNC server ($V_CONF) gives it that port from its next start on."
-        return 0
-    fi
-    [ "$V_NEW_X1" = 1 ] || return 0
-    if [ -n "$V_MY_PORT" ]; then
-        # (U helps only when it takes back an F of the person)
-        cl_undo_list
-        for i in ${CL_U_DIR[@]+"${!CL_U_DIR[@]}"}; do
-            if [ "${CL_U_TAG[i]}" = 'vnc' ] && cl_vnc_record_who "${CL_U_DIR[i]}" && [ "$CL_OUT" = "$CL_PERSON" ]; then own=1; fi
-        done
-    fi
-    CL_OUT='Display :1, which port 5901 belongs to, is in use, usually by the desktop at the screen of the VM.'
-    if [ -z "$V_MY_PORT" ]; then CL_OUT+=' Sign out there, then R and F.'
-    elif [ "$own" = 1 ]; then CL_OUT+=' Sign out there, then put back with U and press F again.'; fi
-}
-
 cl_vnc_conf_reach() {
     # For cl_vnc_conf_plan (its variables): lets other computers in to the server
     local line
@@ -17223,7 +17238,8 @@ cl_vnc_log_place() {
 
 cl_vnc_log_line() {
     # cl_vnc_log_line LINE - one line of the server's log -> V_EV: arrive (a connection reached the server), wrong
-    # (wrong VNC password), in (signed in), locked (turned away after too many wrong passwords), gone, or '' (not
+    # (wrong VNC password), in (signed in), locked (turned away after too many tries without a sign-in), hung (it hung up without
+    # a word of VNC: a program that does not speak VNC with other makers' servers does that, and a mere look at the port, too), gone, or '' (not
     # about a connection); V_EV_ADDR (where from), V_EV_WHEN. TigerVNC writes the date on a line of its own and the
     # address as ADDRESS::PORT; TightVNC starts every line with dd/mm/yy hh:mm:ss. V_LG_WHEN and V_LG_ADDR carry
     # on from line to line.
@@ -17246,8 +17262,15 @@ cl_vnc_log_line() {
     else
         case $line in
             # (these words begin with a capital letter since TigerVNC 1.16)
-            ' Connections: '[Aa]'ccepted: '*) V_EV='arrive'; addr=${line#*[Aa]ccepted: } ;;
+            ' Connections: '[Aa]'ccepted: '*) V_EV='arrive'; addr=${line#*[Aa]ccepted: }; V_LG_TALK=$addr ;;
+            ' SConnection:'*'Client needs protocol version'*) V_LG_TALK=''; return 0 ;;
             ' VNCSConnST:'*[Cc]'losing '*': '*[Aa]'uthentication fail'*) V_EV='wrong'; addr=${line#*[Cc]losing }; addr=${addr%%: *} ;;
+            ' VNCSConnST:'*[Cc]'losing '*': '*)
+                addr=${line#*[Cc]losing }; addr=${addr%%: *}
+                # (one that was open before the lines that are read here says nothing: it can have worked for hours)
+                [ -n "$V_LG_TALK" ] && [ "$addr" = "$V_LG_TALK" ] || return 0
+                V_EV='hung'
+                ;;
             ' VNCSConnST:'*'Client pixel format'*) V_EV='in'; addr=$V_LG_ADDR ;;
             ' Connections: '[Cc]'losed: '*) V_EV='gone'; addr=${line#*[Cc]losed: } ;;
             ' Connections: '[Bb]'lacklisted: '*) V_EV='locked'; addr=${line#*[Bb]lacklisted: } ;;
@@ -17266,12 +17289,12 @@ cl_vnc_log_line() {
 
 cl_vnc_log_count() {
     # cl_vnc_log_count TEXT - counts what the lines of a log say -> V_T_ARR (connections from other computers),
-    # V_T_WRONG, V_T_IN, V_T_LOCKED, V_T_LOCAL (sign-in tries from this computer itself), V_T_LAST (the last one
+    # V_T_WRONG, V_T_IN, V_T_LOCKED, V_T_HUNG, V_T_LOCAL (sign-in tries from this computer itself), V_T_LAST (the last one
     # from another computer, as a sentence). The toolbox's own look at the port comes from this computer and never
     # tries a sign-in, so it is not counted anywhere.
     local line last_addr='' last_when='' last_state=''
-    V_T_ARR=0; V_T_WRONG=0; V_T_IN=0; V_T_LOCKED=0; V_T_LOCAL=0; V_T_LAST=''
-    V_LG_WHEN=''; V_LG_ADDR=''
+    V_T_ARR=0; V_T_WRONG=0; V_T_IN=0; V_T_LOCKED=0; V_T_HUNG=0; V_T_LOCAL=0; V_T_LAST=''
+    V_LG_WHEN=''; V_LG_ADDR=''; V_LG_TALK=''
     while IFS= read -r line; do
         cl_vnc_log_line "$line"
         [ -n "$V_EV" ] || continue
@@ -17283,7 +17306,8 @@ cl_vnc_log_count() {
             arrive) V_T_ARR=$((V_T_ARR + 1)); last_state='arrived' ;;
             wrong) V_T_WRONG=$((V_T_WRONG + 1)); last_state='a wrong VNC password' ;;
             in) V_T_IN=$((V_T_IN + 1)); last_state='signed in' ;;
-            locked) V_T_LOCKED=$((V_T_LOCKED + 1)); last_state='turned away after too many wrong passwords' ;;
+            hung) V_T_HUNG=$((V_T_HUNG + 1)); last_state='it hung up without a word of VNC' ;;
+            locked) V_T_LOCKED=$((V_T_LOCKED + 1)); last_state='turned away after too many failed tries' ;;
             *) continue ;;
         esac
         last_addr=$V_EV_ADDR
@@ -17315,7 +17339,10 @@ cl_vnc_tries() {
     if [ "$V_T_ARR" -eq 0 ] && [ "$V_T_LOCKED" -eq 0 ]; then
         if [ "$where" = 'the log' ]; then cl_line INFO 'None in the log: no connection from another computer has reached your VNC server.'
         else cl_line INFO "None in $where: no connection from another computer reached your VNC server lately."; fi
-        if [ -n "$V_MY_PORT" ] && [ "$V_MY_SCOPE" != 'local' ]; then cl_line '' 'If you tried from your PC, the try did not get as far as this computer: look at the address and the port, and at what lies between (the lab network, the settings of the lab platform).'; fi
+        if [ -n "$V_MY_PORT" ] && [ "$V_MY_SCOPE" != 'local' ]; then
+            if [ "$V_FW" = 'none' ] || { [[ $V_FW == ufw || $V_FW == firewalld ]] && [ "$V_FW_OPEN" = 1 ] && [[ $V_FW_NOTE != 'only from '* ]]; }; then cl_line '' 'If you tried from your PC, the try did not get as far as this computer: look at the address and the port, and at what lies between (the lab network, the settings of the lab platform).'
+            else cl_line '' 'If you tried from your PC, the try got lost before it reached your VNC server: at the firewall of this computer (see its line), or on the way (the address, the port, the lab network, the settings of the lab platform).'; fi
+        fi
     else
         if [ "$V_T_ARR" -eq 1 ]; then text='One connection from another computer reached your VNC server'
         else text="$V_T_ARR connections from other computers reached your VNC server"; fi
@@ -17324,7 +17351,8 @@ cl_vnc_tries() {
         cl_line INFO "$text."
         [ "$where" = 'the log' ] || cl_line '' "Counted in $where only; older ones are not shown."
         [ -n "$V_T_LAST" ] && cl_line '' "The last one: $V_T_LAST."
-        [ "$V_T_LOCKED" -gt 0 ] && cl_line WARN 'The server turned an address away after too many wrong passwords. It lets that address try again after a while.'
+        [ "$V_T_HUNG" -gt 0 ] && [ "$V_T_IN" -eq 0 ] && cl_line WARN 'A connection ended before it said a word of VNC. A mere look at the port does that, and so does a VNC program that does not work with this server. When it was your VNC program, take another one: TigerVNC Viewer (tigervnc.org) works.'
+        [ "$V_T_LOCKED" -gt 0 ] && cl_line WARN 'The server turned an address away after too many failed tries. It lets that address try again after a while.'
         [ "$V_T_WRONG" -gt 0 ] && cl_line '' 'A wrong password here means the VNC password (P sets a new one), not the password of your account.'
     fi
     if [ "$V_T_LOCAL" -eq 1 ]; then cl_line '' 'From this computer itself: one try to sign in. That is what a connection through an SSH tunnel looks like.'
@@ -17380,6 +17408,9 @@ cl_vnc_page() {
     elif [ "$V_HAND" -gt 0 ]; then cl_line FAIL "$n things stand in the way of VNC here. F sets up what the toolbox can; the lines below say what is left to you."
     elif [ "$n" -eq 1 ]; then cl_line FAIL 'One thing stands in the way of VNC here. F sets it up.'
     else cl_line FAIL "$n things stand in the way of VNC here. F sets it up."; fi
+
+    if cl_rdp_never; then cl_line INFO "This page is for a VNC program of your own. CloudShare's viewer no longer supports VNC, and for version ${CL_VER%%.*} of $CL_SYSTEM_NAME there is no RDP service yet: in CloudShare, take SSH or the console of the VM."
+    else cl_line INFO "This page is for a VNC program of your own. For a desktop in CloudShare, or from a Windows PC, take RDP: Remote access > Remote desktop (RDP). CloudShare's viewer no longer supports VNC."; fi
 
     cl_head 'The desktop'
     cl_line '' 'VNC shows a desktop: windows, a mouse pointer. A VNC server of the usual kind makes a desktop of its own for you; it is not the picture on the screen of the VM.'
@@ -17469,13 +17500,13 @@ cl_vnc_page() {
     else cl_line FAIL 'No VNC server that the toolbox can start is installed. F installs one (TigerVNC).'; fi
     [ -n "$V_CF_SYS" ] && cl_line FAIL "$V_CF_SYS"
     if { [ "$V_SIDE" = 1 ] || { [ "$rh" = 1 ] && ! cl_vnc_nine; }; } && [[ ", $V_OTHERS," == *", $V_SHARING,"* ]]; then
-        cl_line INFO 'Also installed: the remote desktop of GNOME. It speaks RDP, not VNC; this page does not deal with it.'
+        cl_line INFO 'Also installed: the remote desktop of GNOME. It speaks RDP, not VNC: this page does not deal with it.'
         V_OTHERS=", $V_OTHERS,"; V_OTHERS=${V_OTHERS/", $V_SHARING,"/,}; V_OTHERS=${V_OTHERS#,}; V_OTHERS=${V_OTHERS%,}; V_OTHERS=${V_OTHERS# }
     fi
     [ -n "$V_OTHERS" ] && cl_line INFO "Also installed: $V_OTHERS. The toolbox shows these when they listen, but does not set them up."
     case $V_XRDP in
-        1) cl_line INFO 'xrdp is installed. That is Remote Desktop (the Windows kind, port 3389), not VNC; this page does not deal with it.' ;;
-        2) cl_line INFO 'xrdp is installed and running. That is Remote Desktop (the Windows kind, port 3389), not VNC; this page does not deal with it.' ;;
+        1) cl_line INFO 'xrdp is installed. That is the remote desktop of Windows (RDP), not VNC. It has a page of its own: Remote access > Remote desktop (RDP).' ;;
+        2) cl_line INFO 'xrdp is installed and running. That is the remote desktop of Windows (RDP), not VNC. It has a page of its own: Remote access > Remote desktop (RDP).' ;;
     esac
     if [ "$V_SS_OK" != 1 ]; then
         cl_line '??' 'Which programs listen on this computer could not be read (the command "ss" is missing or gave no answer), so the toolbox cannot say whether a VNC server runs.'
@@ -17614,7 +17645,7 @@ cl_vnc_page() {
                 if [ -z "$CL_OUT" ]; then cl_line WARN 'This computer has no network address, so nobody can reach it. See Network and firewall > Network.'
                 else
                     while IFS= read -r addr; do
-                        cl_line '' "From your PC: a VNC program (TigerVNC Viewer, RealVNC Viewer ...) to  $addr:$V_MY_PORT  with the VNC password."
+                        cl_line '' "From your PC: a VNC program, for example TigerVNC Viewer (tigervnc.org), to  $addr:$V_MY_PORT  with the VNC password."
                     done <<<"$CL_OUT"
                 fi
             fi
@@ -17639,17 +17670,13 @@ cl_vnc_page() {
     cl_vnc_tries
 
     cl_head 'If this is a CloudShare machine'
+    # (CloudShare's support to the owner of this toolbox, 30 December 2026: VNC is no longer supported in their UI. Their help pages still described it then. From one VM of
+    # an environment to another it works: tried there on the same day with TigerVNC Viewer, on Ubuntu 26.04 and on Rocky Linux 9)
+    if cl_rdp_never; then cl_line '' "CloudShare's viewer no longer supports VNC (said by CloudShare in December 2026). Take SSH there (Remote access > Remote sign-in (SSH)), or the console of the VM."
+    else cl_line '' "CloudShare's viewer no longer supports VNC (said by CloudShare in December 2026). For a desktop there take RDP: Remote access > Remote desktop (RDP). It can run beside VNC."; fi
+    cl_line '' 'A VNC program on another VM of the same environment does connect to this one.'
     cl_cloud_ports "$port" tcp VNC
-    cl_line '' "$CL_OUT"
-    cl_line '' "CloudShare's help says: in the settings of the VM, \"Allow VNC\" must be ON. Then you connect in the browser with CloudShare's own VNC client, or with any VNC program."
-    text=' (that is display :1)'
-    if [ "$port" = 5901 ] && [ "${V_MY_DISP:-${V_NEW_DISP:-1}}" != 1 ]; then text=''; fi
-    cl_line '' "It says to use port 5901$text and the VNC password: the one of the VNC server, not the one of your account."
-    if [ -n "$V_HOME" ] && [ "$V_ROOTSELF" != 1 ] && [ "$port" != 5901 ]; then
-        cl_vnc_5901_way
-        cl_line WARN "Your VNC server uses port $port, not 5901. CloudShare's help names 5901 only.${CL_OUT:+ $CL_OUT}"
-    fi
-    cl_line '' 'The toolbox cannot see or change the settings in CloudShare. What this page says about VNC there comes from its help pages; it was not tried from here.'
+    cl_line '' "For a VNC program outside of CloudShare: $CL_OUT"
     cl_blank
     cl_line '' 'Never done by this page: a VNC server without a password or for root, an extra port (X11) left open for other computers, the firewall switched off, a password shown or written to the log. The VNC password is kept in one place only: your own password file.'
 }
@@ -17790,6 +17817,13 @@ cl_vnc_unit_down() {
     return 0
 }
 
+cl_vnc_desk_pkgs() {
+    # -> CL_OUT: the packages of the small desktop where apt brings them. On Ubuntu 26.04 the picture behind the windows is in a package of its own (5 MB):
+    # without it that desktop is black
+    CL_OUT=$V_PKG_DESKTOP
+    if cl_ubuntu_26; then CL_OUT+=' xubuntu-wallpapers'; fi
+}
+
 cl_vnc_desk_text() {
     # -> CL_OUT: the start file of the VNC desktop beside GNOME
     IFS= read -r -d '' CL_OUT <<'DESKTOP' || true
@@ -17803,6 +17837,15 @@ fi
 unset WAYLAND_DISPLAY
 export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" XDG_CURRENT_DESKTOP=XFCE DESKTOP_SESSION=xfce XDG_SESSION_DESKTOP=xfce
 export XDG_DATA_DIRS="/usr/share/xfce4:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
+export DISABLE_WAYLAND=1    # (programs from the snap store, like Firefox: open here, also while you are signed in at the screen)
+tigervncconfig -nowin &
+
+# When you have a desktop of this kind open over RDP, that one has the message bus of your account. Then this one gets a bus of its own
+# (programs from the snap store, like Firefox, do not start in it as long as that is so).
+case $(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.xfce.SessionManager 2>/dev/null) in
+    *'boolean true'*) if command -v dbus-run-session >/dev/null 2>&1; then exec dbus-run-session -- startxfce4; fi ;;
+esac
 
 # Some windows, like the file dialogs of Firefox, are drawn by services of your account. They open here as long as you are not signed in at the
 # screen of the computer as well. When you sign in there later, they start anew and open there.
@@ -17817,9 +17860,6 @@ if [ "$screen" = 0 ]; then
         if systemctl --user is-active -q graphical-session.target; then systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service; exit; fi
     done) &
 fi
-
-export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
-tigervncconfig -nowin &
 exec startxfce4
 DESKTOP
     CL_OUT=${CL_OUT%$'\n'}
@@ -18682,11 +18722,11 @@ cl_vnc_rh_install() {
     # After the yes: fetch, then EPEL, then everything else in one go. -> 1 and V_WHY (whole sentences, with what has changed)
     local row name place dir=NEW-FOLDER missing='' note='Nothing was changed.' some='' epel=${V_RH_EPEL/VERSION/${CL_VER%%.*}}
     local -a files=()
-    if [ "$CL_PKG" != 'dnf' ]; then cl_pkg_install 'Installing what VNC needs' --no-install-recommends "${V_I_NAMES[@]}" || { V_WHY=$CL_OUT; return 1; }; return 0; fi
+    if [ "$CL_PKG" != 'dnf' ]; then cl_pkg_install "$V_I_TITLE" --no-install-recommends "${V_I_NAMES[@]}" || { V_WHY=$CL_OUT; return 1; }; return 0; fi
     if ! cl_vnc_rh_fetch; then V_WHY+=" $note"; return 1; fi
     [ -z "$V_I_DIR" ] || dir=$V_I_DIR
     for row in ${V_I_FILES[@]+"${V_I_FILES[@]}"}; do read -r _ place _ <<<"$row"; files+=("$dir/${place##*/}"); done
-    cl_show_begin 'Installing what VNC needs'
+    cl_show_begin "$V_I_TITLE"
     if [ "$V_I_EPEL" = 1 ]; then
         if [ "$V_I_EPEL_OWN" = 1 ]; then cl_dnf install epel-release; else cl_dnf install "$dir/${epel##*/}"; fi
         if [ "$CL_DRYRUN" != 1 ] && ! cl_pkg_installed epel-release; then missing='EPEL could not be added as a package source.'
@@ -18709,6 +18749,8 @@ cl_vnc_rh_install() {
     if [ -z "$missing" ]; then cl_show_end 'Installed.'; return 0; fi
     cl_show_end 'Not everything could be installed. The lines above say why.'
     V_WHY="$missing The reason is in the lines the package tool printed (also in the log). $note"
+    # (the reason in plain words, when the package tool gives one that the toolbox knows)
+    if [[ $missing == 'Not everything'* ]] && [ "${#V_I_NAMES[@]}" -gt 0 ] && ! cl_pkg_plan --no-install-recommends "${V_I_NAMES[@]}" && [[ $CL_OUT != *' cannot read.' ]]; then V_WHY="$missing $CL_OUT $note"; fi
     return 1
 }
 
@@ -18769,7 +18811,8 @@ cl_vnc_force() {
                     text='a VNC server (TigerVNC)'
                 fi
                 if ! cl_vnc_desk_ok; then
-                    for line in $V_PKG_DESKTOP; do pkgs+=("$line"); done
+                    cl_vnc_desk_pkgs
+                    for line in $CL_OUT; do pkgs+=("$line"); done
                     text+="${text:+ and }a small desktop (Xfce)"
                 fi
                 cl_busy 'Asking the package tool how big that is...'
@@ -19243,7 +19286,8 @@ cl_vnc_wait_new() {
                 ;;
             wrong) text="Wrong VNC password from $text." ;;
             in) text="Signed in: $text sees your VNC desktop now." ;;
-            locked) text="Turned away after too many wrong passwords: $text." ;;
+            hung) text='It hung up without a word of VNC. A mere look at the port does that, and so does a VNC program that does not work with this server. TigerVNC Viewer works.' ;;
+            locked) text="Turned away for a while after too many failed tries: $text." ;;
             gone) text="The connection from $text ended." ;;
             *) continue ;;
         esac
@@ -19281,7 +19325,7 @@ cl_vnc_wait() {
     [[ $V_W_FROM =~ ^[0-9]+$ ]] || V_W_FROM=0
     cl_vnc_addresses
     addr=${CL_OUT%%$'\n'*}
-    V_LG_WHEN=''; V_LG_ADDR=''
+    V_LG_WHEN=''; V_LG_ADDR=''; V_LG_TALK=''
     # (the Enter that started this may still be held down)
     [ "$CL_MODE" != 'tui' ] || cl_drain_keys
     while [ "$n" -lt "$limit" ]; do
@@ -19603,6 +19647,1794 @@ cl_job_vnc() {
             W) cl_vnc_wait ;;
             U) cl_vnc_putback ;;
             R) ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+# ======================================================================================
+# 53-rdp.sh - Remote desktop (RDP): everything on one page that a connection over RDP needs, the kind that Windows and the lab platforms
+# offer: the service (xrdp), a desktop that it can show, the port, the firewall, the account. F "force it on", T one real sign-in,
+# W waits for a connection, R restarts the service, U puts back what this page changed.
+#
+# RDP is set up for the whole computer: every account with a password can sign in, and each gets a desktop of its own. It never shows the
+# picture at the screen of the VM. What the programs do and say was measured on Ubuntu 24.04 and 26.04 (Server and Desktop), Kali 2026.3 and
+# Rocky Linux 9.9 (30 Dec 2026).
+#
+# Never done here: a sign-in for root (F switches it off when it switches the service on), an account without a password, the firewall switched off, a
+# password shown or logged, an own start file of a person or a choice of the administrator changed.
+# ======================================================================================
+
+# For test runs only (empty or the default in real use): a folder put in front of the system paths, what stands in for /dev/tcp, the seconds of W
+RD_ROOT="${CL_RDP_ROOT:-}"
+RD_TCP="${CL_RDP_TCP:-/dev/tcp}"
+RD_WAIT="${CL_RDP_WAIT:-60}"
+
+RD_MARK='# Written by the CyberLAB toolbox (Remote desktop (RDP)).'
+RD_INI='/etc/xrdp/xrdp.ini'
+RD_SES='/etc/xrdp/sesman.ini'
+RD_PAM='/etc/pam.d/xrdp-sesman'
+RD_GATE_MARK='# CyberLAB toolbox, Remote desktop (RDP): with cyberlab-login.conf and cyberlab-session.conf GNOME lets the same person in at the screen'
+RD_GATE_1='session    optional     pam_env.so conffile=/etc/xrdp/cyberlab-login.conf readenv=0'
+RD_GATE_2='session    optional     pam_env.so conffile=/etc/xrdp/cyberlab-session.conf readenv=0'
+
+declare -A RD_K=()                                 # the settings of one file of xrdp: cl_rdp_ini
+RD_HAVE=0; RD_VER=''; RD_XORG=0; RD_SYSTEMD=1; RD_ACTIVE=0; RD_SESMAN=0; RD_ENABLED=0; RD_MASKED=''
+RD_PORT=3389; RD_SCOPE='all'; RD_PORT_SAYS=''      # RD_SCOPE all | self (only this computer itself) | none (no port of the network)
+RD_LATE=0                                          # 1: it listens for this computer itself only, and its settings say something else by now
+RD_LISTEN='none'; RD_HOLD=''                       # who has the port: xrdp | gnome | other | none | unread
+RD_FREE=0                                          # 1: it is GNOME's service of the whole computer ("Remote Login"), and F can switch that off
+RD_AT='127.0.0.1'                                  # the address of this computer on which the toolbox asks the port
+RD_ANSWER=''                                       # what the port says to an RDP program: tls | old | nla | refused | other | none
+RD_LAYER=''                                        # security_layer in its settings
+RD_SHUT=0                                          # 1: the last desktop that RDP started closed again at once, and nothing was set right since then
+RD_TLS=''                                          # '' | group: the service may not read its key | restart: it may, but it runs since before that |
+RD_KEY=''                                          #   no: it may not, and F cannot help (somebody has put a key of their own there, RD_KEY)
+RD_CONF=0; RD_WM=''; RD_PERSON_WM=''; RD_ROOT_IN=''; RD_GROUP=''; RD_MEMBER='ok'      # (RD_ROOT_IN '': its settings for the sign-in could not be read)
+RD_LOG=''; RD_SLOG=''; RD_LOG_SAYS=''; RD_SLOG_SAYS=''; RD_NOPKG=0; RD_NEVER=''; RD_OWN=' '
+RD_LOOKED=0                                        # 1 while U puts its records back: it has looked already who has an RDP desktop open
+RD_FILE='/etc/xrdp/cyberlab-desktop'
+RD_DESK=''; RD_DESK_STATE=''; RD_DESK_WHY=''; RD_SMALL=''; RD_GDM=0; RD_GNOME=0; RD_SNAP=0; RD_AT_SCREEN=''
+RD_GATE=''; RD_GATE_NEW=''
+RD_FW='none'; RD_FW_OPEN=1; RD_FW_NOTE=''; RD_FW_DENY=0; RD_FW_RULE=''; RD_FW_ZONES=''; RD_FW_BANS=''
+RD_ROOTSELF=0; RD_HOME=''; RD_PW='unknown'
+RD_D_USER=(); RD_D_DISP=(); RD_D_PID=(); RD_OPEN=''
+RD_PROBLEMS=(); RD_FIXES=(); RD_HAND=0; RD_UNREAD=0; RD_WHY=''
+RD_EV=''; RD_EV_ADDR=''; RD_EV_NAME=''; RD_EV_WHEN=''
+RD_W_SEEN=(); RD_W_ARR=0; RD_W_SELF=0; RD_W_BEST=0
+
+# What the toolbox asks an RDP port: the first question of every RDP program ("which encryption do you offer?") and nothing more. It never signs in.
+# Run by a bash of its own under a time limit; $1 is what to open. It prints the bytes of the answer as numbers.
+RD_ASK_SH='export LC_ALL=C
+trap "" PIPE
+case $1 in
+    /dev/tcp/*) exec 9<>"$1" || exit 3; exec 8>&9 ;;
+    *) exec 9<"$1" || exit 3; exec 8>/dev/null ;;
+esac
+printf "\\003\\000\\000\\023\\016\\340\\000\\000\\000\\000\\000\\001\\000\\010\\000\\003\\000\\000\\000" >&8
+n=0
+while [ "$n" -lt 19 ]; do
+    C=""; IFS= read -r -d "" -n 1 -t 4 C <&9 || break
+    if [ -z "$C" ]; then B=0; else printf -v B "%d" "\"$C"; B=$((B & 255)); fi
+    printf "%s " "$B"; n=$((n + 1))
+done'
+
+# ---- small helpers --------------------------------------------------------------------------
+
+cl_rdp_fix() {
+    # 0 when F would do that step
+    [[ " ${RD_FIXES[*]-} " == *" $1 "* ]]
+}
+
+cl_rdp_never() {
+    # 0 when there is no RDP service for this system: version 10 of Red Hat Enterprise Linux and of its relatives (looked up on 30 December 2026). When one of the package
+    # sources has it by now, all is well. The answer of the package tool is kept (it takes a second); the RDP page asks anew each time
+    [ "${1:-}" != 'again' ] || RD_NEVER=''
+    if [ -z "$RD_NEVER" ]; then
+        RD_NEVER=0
+        if ! cl_have xrdp && cl_vnc_ten && ! cl_read dnf -q -C info --available xrdp; then RD_NEVER=1; fi
+    fi
+    [ "$RD_NEVER" = 1 ]
+}
+
+cl_rdp_ini() {
+    # cl_rdp_ini FILE -> RD_K: the settings of one of xrdp's files as RD_K[section/name], both in small letters. Of two lines for the same
+    # setting the last one counts, as in xrdp. 1: the file could not be read
+    local line section='' re='^[[:space:]]*([A-Za-z0-9_]+)[[:space:]]*=(.*)$' key
+    RD_K=()
+    cl_read cat -- "$RD_ROOT$1" || return 1
+    while IFS= read -r line; do
+        if [[ $line =~ ^[[:space:]]*\[([^]]*)\] ]]; then section=${BASH_REMATCH[1],,}
+        elif [[ $line =~ $re ]]; then key="$section/${BASH_REMATCH[1],,}"; cl_trim "${BASH_REMATCH[2]}"; RD_K[$key]=$CL_OUT; fi
+    done <<<"$CL_OUT"
+}
+
+cl_rdp_ini_with() {
+    # cl_rdp_ini_with TEXT SECTION NAME VALUE -> CL_OUT: the text of such a file with this one setting, everything else letter for letter.
+    # Where the file does not name it yet, it goes right below the head of its section. 1: the file has no such section
+    local line out='' now='' found=0 head=0 re='^[[:space:]]*([A-Za-z0-9_]+)[[:space:]]*='
+    while IFS= read -r line; do
+        if [[ $line =~ ^[[:space:]]*\[([^]]*)\] ]]; then now=${BASH_REMATCH[1],,}; [ "$now" != "$2" ] || head=1
+        elif [ "$now" = "$2" ] && [[ $line =~ $re ]] && [ "${BASH_REMATCH[1],,}" = "${3,,}" ]; then line="$3=$4"; found=1; fi
+        out+="$line"$'\n'
+    done <<<"${1%$'\n'}"
+    [ "$head" = 1 ] || return 1
+    if [ "$found" = 0 ]; then
+        now=$out; out=''; head=0
+        while IFS= read -r line; do
+            out+="$line"$'\n'
+            if [ "$head" = 0 ] && [[ $line =~ ^[[:space:]]*\[([^]]*)\] ]] && [ "${BASH_REMATCH[1],,}" = "$2" ]; then out+="$3=$4"$'\n'; head=1; fi
+        done <<<"${now%$'\n'}"
+    fi
+    CL_OUT=$out
+}
+
+cl_rdp_set() {
+    # cl_rdp_set FILE SECTION NAME VALUE - writes that one setting into a file of xrdp (the caller has saved the file). 1 and RD_WHY
+    cl_vnc_text "$RD_ROOT$1" && [ -n "$CL_OUT" ] || { RD_WHY="the file $1 could not be read"; return 1; }
+    cl_rdp_ini_with "$CL_OUT" "$2" "$3" "$4" || { RD_WHY="the file $1 has no part [$2], so the toolbox does not know it"; return 1; }
+    cl_vnc_put_file "$RD_ROOT$1" "$CL_OUT" || { RD_WHY="the file $1 could not be written"; return 1; }
+}
+
+cl_rdp_logs() {
+    # -> RD_LOG, RD_SLOG: the logs of the two services (the settings can name another place)
+    RD_LOG="$RD_ROOT/var/log/xrdp.log"; RD_SLOG="$RD_ROOT/var/log/xrdp-sesman.log"
+    if [[ $RD_LOG_SAYS == /* ]]; then RD_LOG=$RD_ROOT$RD_LOG_SAYS; fi
+    if [[ $RD_SLOG_SAYS == /* ]]; then RD_SLOG=$RD_ROOT$RD_SLOG_SAYS; fi
+}
+
+cl_rdp_inside() {
+    # 0 when the toolbox itself runs in a window of an RDP desktop (sudo keeps DISPLAY): it would end together with that desktop
+    local i
+    for i in ${RD_D_DISP[@]+"${RD_D_DISP[@]}"}; do if cl_vnc_inside "$i"; then return 0; fi; done
+    return 1
+}
+
+cl_rdp_inside_gnome() {
+    # 0 when the toolbox itself seems to run in a desktop that came over GNOME's own remote desktop: a window, and the desktop of this person has no screen of the computer
+    local id
+    [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 1
+    cl_read loginctl show-user "$CL_PERSON" -p Display --value || return 1
+    id=$CL_OUT
+    [[ $id =~ ^[A-Za-z0-9]+$ ]] && cl_read loginctl show-session "$id" -p Seat --value && [ -z "$CL_OUT" ] || return 1
+    # (over SSH with windows sent along there is a DISPLAY as well, and a VNC desktop has nothing to do with it)
+    cl_read loginctl show-session "$id" -p Type --value && [[ $CL_OUT == wayland || $CL_OUT == x11 ]] || return 1
+    cl_read loginctl show-session "$id" -p Service --value && [ "$CL_OUT" != 'tigervnc' ]
+}
+
+# ---- reading --------------------------------------------------------------------------------
+
+cl_rdp_read() {
+    # Everything the page says. It changes nothing; the port gets one question (cl_rdp_ask)
+    cl_rdp_read_you
+    cl_rdp_read_server
+    cl_rdp_read_port
+    cl_rdp_read_open
+    cl_rdp_read_desktop
+    cl_rdp_gate_read
+    cl_rdp_read_firewall
+    cl_rdp_read_last
+    cl_rdp_judge
+}
+
+cl_rdp_read_you() {
+    RD_ROOTSELF=0; RD_HOME=''; RD_PW='unknown'
+    if [ "$CL_PERSON" = 'root' ]; then RD_ROOTSELF=1; fi
+    if cl_read getent passwd "$CL_PERSON"; then IFS=: read -r _ _ _ _ _ RD_HOME _ <<<"${CL_OUT%%$'\n'*}"; fi
+    [ -d "$RD_HOME" ] || RD_HOME=''
+    if [ "$RD_ROOTSELF" = 0 ]; then cl_password_state "$CL_PERSON"; RD_PW=$CL_OUT; fi
+    cl_vnc_addresses
+    RD_OWN=" ${CL_OUT//$'\n'/ } "
+}
+
+cl_rdp_port_of() {
+    # cl_rdp_port_of VALUE -> RD_PORT, RD_SCOPE: where xrdp listens by its setting "port": 3389 | tcp://:3389 | tcp://127.0.0.1:3389 | vsock://... and
+    # several of them in one line. The first one that others can reach counts
+    local word addr port re='^tcp6?://(.*):([0-9]+)$'
+    local -a words=()
+    RD_PORT=''; RD_SCOPE='none'
+    read -ra words <<<"${1//,/ }"
+    for word in ${words[@]+"${words[@]}"}; do
+        addr=''; port=$word
+        if [[ $word =~ $re ]]; then addr=${BASH_REMATCH[1]}; port=${BASH_REMATCH[2]}; fi
+        cl_is_port "$port" || continue
+        case $addr in 127.* | '.' | 'localhost' | '::1' | '{::1}' | '[::1]') [ -n "$RD_PORT" ] || { RD_PORT=$port; RD_SCOPE='self'; } ;; *) RD_PORT=$port; RD_SCOPE='all'; return 0 ;; esac
+    done
+    RD_PORT=${RD_PORT:-3389}
+}
+
+cl_rdp_read_server() {
+    local file unit as='' group='' owner='' mode='' re='^xrdp ([0-9][0-9.]*)'
+    RD_HAVE=0; RD_VER=''; RD_XORG=0; RD_SYSTEMD=0; RD_ACTIVE=0; RD_SESMAN=0; RD_ENABLED=0; RD_MASKED=''; RD_CONF=0; RD_PORT=3389; RD_SCOPE='all'; RD_PORT_SAYS=''
+    RD_WM=''; RD_PERSON_WM=''; RD_ROOT_IN=''; RD_GROUP=''; RD_MEMBER='ok'; RD_TLS=''; RD_KEY=''; RD_LAYER=''; RD_LOG_SAYS=''; RD_SLOG_SAYS=''; RD_NOPKG=0
+    if [ -d "$RD_ROOT/run/systemd/system" ] && cl_have systemctl; then RD_SYSTEMD=1; fi
+    if cl_have xrdp; then RD_HAVE=1; fi
+    # (the part of the X server that draws for xrdp: a package of its own)
+    for file in "$RD_ROOT"/usr/lib/xorg/modules/libxorgxrdp.so "$RD_ROOT"/usr/lib64/xorg/modules/libxorgxrdp.so "$RD_ROOT"/usr/lib/*/xorg/modules/libxorgxrdp.so; do
+        if [ -e "$file" ]; then RD_XORG=1; fi
+    done
+    RD_FILE='/etc/xrdp/cyberlab-desktop'
+    # (there SELinux lets xrdp start only what lies in the folder with its own programs)
+    if [ "$CL_FAMILY" = 'rhel' ] || [ -d "$RD_ROOT/usr/libexec/xrdp" ]; then RD_FILE='/usr/libexec/xrdp/cyberlab-desktop'; fi
+    if [ "$RD_HAVE" = 0 ]; then
+        if cl_rdp_never again; then RD_NOPKG=1; fi
+        cl_rdp_logs; return 0
+    fi
+    if cl_read -t 5 xrdp --version && [[ $CL_OUT =~ $re ]]; then RD_VER=${BASH_REMATCH[1]}; fi
+    for unit in xrdp.service xrdp-sesman.service; do if cl_unit_masked "$unit"; then RD_MASKED+="${RD_MASKED:+ }$unit"; fi; done
+    if cl_unit_active xrdp.service; then RD_ACTIVE=1; fi
+    if cl_unit_active xrdp-sesman.service; then RD_SESMAN=1; fi
+    if cl_unit_enabled xrdp.service; then RD_ENABLED=1; fi
+    if cl_rdp_ini "$RD_INI"; then
+        RD_CONF=1
+        RD_PORT_SAYS=${RD_K[globals/port]-3389}
+        cl_rdp_port_of "$RD_PORT_SAYS"
+        RD_LOG_SAYS=${RD_K[logging/logfile]-}
+        file=${RD_K[globals/key_file]:-/etc/xrdp/key.pem}; as=${RD_K[globals/runtime_user]-}; RD_LAYER=${RD_K[globals/security_layer]-negotiate}
+    fi
+    # Its key for the encryption belongs to a group (ssl-cert) on Ubuntu, Debian and Kali. A service that runs as the account xrdp has to be in it, else it
+    # falls back to the old encryption of RDP. (On Ubuntu 26.04 it runs as root and can read it. And security_layer=rdp is a choice: then it never uses its key)
+    if [ -z "$as" ] && cl_read systemctl show -p User --value xrdp.service; then as=$CL_OUT; fi
+    if [ "$RD_CONF" = 1 ] && [ "$RD_LAYER" != 'rdp' ] && [ -n "$as" ] && [ "$as" != 'root' ] && cl_read stat -L -c '%G %U %a' -- "$RD_ROOT$file"; then
+        read -r group owner mode <<<"$CL_OUT"
+        [[ $mode =~ ^[0-7]{1,4}$ ]] || mode=0
+        if [ "$owner" = "$as" ] || [ $((8#$mode & 4)) != 0 ]; then :
+        elif cl_read id -nG -- "$as"; then
+            if [ $((8#$mode & 32)) = 0 ]; then RD_TLS='no'
+            elif [[ " $CL_OUT " == *" $group "* ]]; then :
+            elif [ "$group" = 'ssl-cert' ]; then RD_TLS='group'
+            else RD_TLS='no'; fi
+        fi
+        [ "$RD_TLS" != 'no' ] || RD_KEY=$file
+    fi
+    if cl_rdp_ini "$RD_SES"; then
+        RD_ROOT_IN=1
+        RD_WM=${RD_K[globals/defaultwindowmanager]-startwm.sh}
+        RD_SLOG_SAYS=${RD_K[logging/logfile]-}
+        case ${RD_K[security/allowrootlogin]-true} in 0 | [Nn]o | [Ff]alse | [Oo]ff) RD_ROOT_IN=0 ;; esac
+        # (an own start file of the person comes before everything else)
+        case ${RD_K[globals/enableuserwindowmanager]-true} in 1 | [Yy]es | [Tt]rue | [Oo]n)
+            file=${RD_K[globals/userwindowmanager]-startwm.sh}
+            [[ $file == /* ]] || file="$RD_HOME/$file"
+            if [ -n "$RD_HOME" ] && [ -f "$file" ] && [ -x "$file" ]; then RD_PERSON_WM=$file; fi
+            ;;
+        esac
+        # may only some people in? The group counts when it exists, or when the settings say that it must be looked at
+        RD_GROUP=${RD_K[security/terminalserverusers]-}
+        if [ -n "$RD_GROUP" ] && [ "$RD_ROOTSELF" = 0 ]; then
+            if cl_read getent group "$RD_GROUP"; then
+                if cl_read id -nG -- "$CL_PERSON" && [[ " $CL_OUT " != *" $RD_GROUP "* ]]; then RD_MEMBER='missing'; fi
+            else case ${RD_K[security/alwaysgroupcheck]-false} in 1 | [Yy]es | [Tt]rue | [Oo]n) RD_MEMBER='nogroup' ;; esac; fi
+        fi
+    fi
+    cl_rdp_logs
+}
+
+cl_rdp_ask() {
+    # cl_rdp_ask PORT -> RD_ANSWER. xrdp writes every connection into its log; the ones from this computer itself are left out there
+    local -a b=()
+    RD_ANSWER='none'
+    cl_read -t 6 bash -c "$RD_ASK_SH" _ "$RD_TCP/$RD_AT/$1"
+    read -ra b <<<"$CL_OUT"
+    [ "${#b[@]}" -gt 0 ] || return 0
+    RD_ANSWER='other'
+    [ "${b[0]}" = 3 ] && [ "${b[5]-0}" = 208 ] || return 0
+    case "${b[11]-} ${b[15]-}" in
+        '2 1') RD_ANSWER='tls' ;;
+        '2 2' | '2 8') RD_ANSWER='nla' ;;
+        '2 0' | ' ') RD_ANSWER='old' ;;                  # (an answer without this part comes from an old service)
+        3*) RD_ANSWER='refused' ;;
+    esac
+}
+
+cl_rdp_ours() {
+    # cl_rdp_ours NUMBER PROGRAM - 0 when that listening program (of CL_L_*) is PROGRAM of the RDP service itself: xrdp or xrdp-sesman. One that a person, a timed job or
+    # another service has started is not, whatever it is called. (Where no service is known for it, the name has to do)
+    [ "${CL_L_PROG[$1]}" = "$2" ] && [ -z "${CL_L_BY[$1]}" ] && [[ -z ${CL_L_UNIT[$1]} || ${CL_L_UNIT[$1]} == "$2.service" ]]
+}
+
+cl_rdp_where() {
+    # -> RD_AT: where the toolbox asks the service, out of CL_L_HITS (cl_listen_find): on 127.0.0.1, or on the first of its addresses when it does not listen there
+    # (port=tcp://ADDRESS:3389 in its settings)
+    local i addr first=''
+    local -a list=()
+    RD_AT='127.0.0.1'
+    for i in ${CL_L_HITS[@]+"${CL_L_HITS[@]}"}; do
+        cl_rdp_ours "$i" xrdp || continue
+        read -ra list <<<"${CL_L_ADDR[i]}"
+        for addr in ${list[@]+"${list[@]}"}; do
+            addr=${addr#\[}; addr=${addr%\]}; addr=${addr#::ffff:}
+            case $addr in '*' | 0.0.0.0 | :: | 127.0.0.1) return 0 ;; esac
+            [ -n "$first" ] || first=$addr
+        done
+    done
+    RD_AT=${first:-127.0.0.1}
+}
+
+cl_rdp_read_port() {
+    # Who has the port, and does it answer like RDP?
+    local i others=0
+    RD_LISTEN='none'; RD_HOLD=''; RD_ANSWER=''; RD_FREE=0; RD_AT='127.0.0.1'; RD_LATE=0
+    if ! cl_listen_read; then RD_LISTEN='unread'
+    else
+        cl_listen_find tcp "$RD_PORT"
+        for i in ${CL_L_HITS[@]+"${CL_L_HITS[@]}"}; do
+            if cl_rdp_ours "$i" xrdp; then
+                RD_LISTEN='xrdp'
+                [ "${CL_L_FOR[i]}" = 'self' ] || others=1
+                continue
+            fi
+            case ${CL_L_PROG[i]} in
+                gnome-remote*)
+                    # (it can also belong to the desktop of one person, "Desktop Sharing": only that person can switch it off, at the screen)
+                    RD_LISTEN='gnome'; RD_HOLD="GNOME's own remote desktop"
+                    if [ "$RD_ACTIVE" = 0 ] && cl_read ps -o user:32= -p "${CL_L_PID[i]}" && [[ $CL_OUT == gnome-remote-desktop* ]] && cl_unit_active gnome-remote-desktop.service; then RD_FREE=1; fi
+                    ;;
+                *) RD_LISTEN='other'; cl_listen_who "$i"; RD_HOLD=$CL_OUT ;;
+            esac
+        done
+        # (it can listen on several addresses: one that others reach is enough)
+        if [ "$RD_LISTEN" = 'xrdp' ] && [ "$others" = 0 ]; then [ "$RD_CONF$RD_SCOPE" != '1all' ] || RD_LATE=1; RD_SCOPE='self'; fi
+        cl_rdp_where
+    fi
+    if [ "$RD_LISTEN" != 'none' ]; then cl_rdp_ask "$RD_PORT"; fi
+    if [ "$RD_ANSWER" = 'tls' ]; then RD_TLS=''; fi
+    if [ "$RD_LISTEN" = 'xrdp' ] && [ "$RD_ANSWER" = 'old' ] && [ -z "$RD_TLS" ] && [ "$RD_CONF" = 1 ] && [ "$RD_LAYER" != 'rdp' ]; then
+        # it could use its key and does not: it has been running since before it was allowed to
+        if cl_read id -nG -- xrdp && [[ " $CL_OUT " == *' ssl-cert '* ]]; then RD_TLS='restart'; fi
+    fi
+}
+
+cl_rdp_text_has() {
+    # cl_rdp_text_has FILE WORD - 0 when the file of the person has that word in a line that is no remark
+    cl_read_own "$CL_PERSON" "$1" || return 1
+    grep -v '^[[:space:]]*#' <<<"$CL_OUT" | grep -q -- "$2"
+}
+
+cl_rdp_bus_taken() {
+    # 0 when an Xfce of the person runs on the message bus of their account. The start file of xrdp puts a second one onto the same bus, and that one closes again at once. One
+    # that has a bus of its own is not in the way. (Seen on Ubuntu 26.04: a VNC desktop has the one or the other, depending on how it was started)
+    local line rc=1
+    cl_read ps eww -u "$CL_PERSON" -o args= || return 1          # (e: with the variables that each program was started with. They are looked at here and go nowhere else)
+    while IFS= read -r line; do
+        if [[ $line =~ ^[^[:blank:]]*xfce4-session[[:blank:]] && $line == *' DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/'* ]]; then rc=0; break; fi
+    done <<<"$CL_OUT"
+    CL_OUT=''
+    return "$rc"
+}
+
+cl_rdp_read_desktop() {
+    # Which desktop does RDP show, and does it stay open? -> RD_DESK (its name), RD_DESK_STATE:
+    #   ok | need: with the settings of now none comes up, F gives RDP the start file of the toolbox | none: that, and none is installed |
+    #   better: it comes up, but not beside another desktop of the same person | theirs: somebody has chosen, F leaves it |
+    #   older: the start file of the toolbox, but not the one of this version
+    # RD_SMALL: the small desktop that this start file starts (Xfce or IceWM), '' when it is not installed
+    # Measured: beside a desktop at the screen (GNOME on Ubuntu, Xfce on Kali), or while a VNC desktop with Xfce runs for the same person, the desktop of
+    # xrdp's own start file closes within a second. On Red Hat's relatives that file finds no IceWM and closes, too.
+    local V_ROOT=$RD_ROOT V_AS=$CL_PERSON V_HOME=$RD_HOME V_CONFDIR="$RD_HOME/.vnc" V_CONF='' V_SM_GNOME=0 V_VNC_X11=0 V_DESK='' V_DESK_XFCE=0 V_DESK_ICE=0 V_DESK_FIRST='' V_GNOME=0
+    local V_GNOME_X='' V_VNC_GNOME=0 V_DM='' V_GREETER=0 V_AT_SCREEN='' V_SESS_READ=1 file manager='' way='std' name
+    RD_DESK=''; RD_DESK_STATE='ok'; RD_DESK_WHY=''; RD_SMALL=''; RD_GDM=0; RD_GNOME=0; RD_SNAP=0
+    cl_vnc_read_desktop
+    RD_AT_SCREEN=$V_AT_SCREEN
+    if cl_vnc_gdm; then RD_GDM=1; fi
+    if [ "$V_GNOME" = 1 ] || cl_vnc_side_gnome; then RD_GNOME=1; fi
+    for file in "$RD_ROOT/var/lib/snapd/desktop/applications/"*.desktop; do if [ -e "$file" ]; then RD_SNAP=1; fi; done
+    if [ "$V_DESK_XFCE" = 1 ]; then RD_SMALL='Xfce'; elif cl_have icewm-session; then RD_SMALL='IceWM'; fi
+
+    # who decides what RDP starts?
+    case $RD_WM in
+        "$RD_FILE") way='ours' ;;
+        '' | startwm.sh | */xrdp/startwm.sh | startwm-bash.sh | */xrdp/startwm-bash.sh) ;;
+        *) way='own' ;;
+    esac
+    if [ -n "$RD_PERSON_WM" ]; then
+        RD_DESK_STATE='theirs'; RD_DESK_WHY="your own start file $RD_PERSON_WM"
+        return 0
+    fi
+    if [ "$way" = 'own' ]; then
+        name=$RD_WM; [[ $name == /* ]] || name="${RD_FILE%/*}/$name"
+        RD_DESK_STATE='theirs'; RD_DESK_WHY="the file $name, which somebody has named in $RD_SES"
+        if [ ! -x "$RD_ROOT$name" ]; then RD_DESK_STATE='need'; RD_DESK_WHY="$RD_SES names the start file $name, and that one is missing or cannot be started"; fi
+        [ "$RD_DESK_STATE" = 'need' ] || return 0
+    elif [ "$way" = 'ours' ]; then
+        RD_DESK=$RD_SMALL
+        cl_rdp_desk_text
+        file=$CL_OUT
+        if ! cl_read cat -- "$RD_ROOT$RD_FILE" || [ ! -x "$RD_ROOT$RD_FILE" ]; then RD_DESK_STATE='need'; RD_DESK_WHY="its start file $RD_FILE is missing or cannot be started"
+        elif [ "$CL_OUT" != "$file" ]; then
+            # (written by another version of the toolbox, or changed by hand: that is no fault as long as the shell can read it)
+            RD_DESK_STATE='older'
+            if [[ $CL_OUT != '#!'* ]] || ! cl_read sh -n "$RD_ROOT$RD_FILE"; then RD_DESK_STATE='need'; RD_DESK_WHY="its start file $RD_FILE was changed, and it cannot run like that"; fi
+        fi
+    else
+        # xrdp's own start file: what the person has written for the X desktop comes first, then the desktop of the system
+        if cl_vnc_rh; then
+            for name in .Xclients .xsession; do if [ -n "$RD_HOME" ] && [ -x "$RD_HOME/$name" ]; then RD_DESK_STATE='theirs'; RD_DESK_WHY="your own start file ~/$name"; return 0; fi; done
+            manager='none'
+        else
+            file=$(readlink -f -- "$RD_ROOT/etc/alternatives/x-session-manager" 2>/dev/null) || file=''
+            [ ! -e "$file" ] || manager=${file##*/}
+            for name in .xsession .Xsession; do
+                [ -n "$RD_HOME" ] && [ -e "$RD_HOME/$name" ] || continue
+                # (the line "xfce4-session" in that file is what most guides say. Then it is Xfce, with the same trouble)
+                if [ "$RD_SMALL" = 'Xfce' ] && cl_rdp_text_has "$RD_HOME/$name" 'xfce4-session\|startxfce4'; then manager='startxfce4'
+                else RD_DESK_STATE='theirs'; RD_DESK_WHY="your own start file ~/$name"; return 0; fi
+                break
+            done
+        fi
+        case $manager in
+            startxfce4 | xfce4-session)
+                RD_DESK='Xfce'; RD_DESK_STATE='better'
+                # (an Xfce of the person that is no RDP desktop: at the screen, or in a VNC server)
+                if [[ " ${RD_D_USER[*]-} " != *" $CL_PERSON "* ]] && cl_rdp_bus_taken; then
+                    RD_DESK_STATE='need'; RD_DESK_WHY='you have the desktop Xfce open already (at the screen of the VM or over VNC), and with the start file of xrdp a second one closes again right after the sign-in'
+                elif [ -n "$V_DM" ]; then RD_DESK_WHY='it closes again right after the sign-in while you are signed in at the screen of the VM'
+                else RD_DESK_WHY='it can close again right after the sign-in while you have the same desktop open somewhere else, for example over VNC'; fi
+                ;;
+            '' | none | gnome-session) RD_DESK_STATE='need' ;;
+            *)
+                # KDE Plasma, MATE, ...: it stays with the start file of xrdp. (V_DESK names every desktop that is installed: with more than one, the one that this program belongs to)
+                RD_DESK=$V_DESK
+                if [ -z "$RD_DESK" ] || [[ $RD_DESK == *', '* ]]; then
+                    file=$(grep -lF -- "$manager" "$RD_ROOT/usr/share/xsessions/"*.desktop 2>/dev/null | head -n 1); name=''
+                    if [ -n "$file" ]; then name=$(sed -n 's/^Name=//p' "$file" 2>/dev/null | head -n 1); fi
+                    cl_clean "${name:0:40}"; RD_DESK=${CL_OUT:-${manager%-session}}
+                fi
+                ;;
+        esac
+    fi
+    if [ "$RD_DESK_STATE" != 'ok' ] && [ -z "$RD_SMALL" ]; then RD_DESK_STATE='none'; fi
+    [ "$RD_DESK_STATE" != 'ok' ] || [ -n "$RD_DESK" ] || RD_DESK_STATE='none'
+    return 0
+}
+
+cl_rdp_gate_text() {
+    # cl_rdp_gate_text login | session -> CL_OUT: what stands in that file
+    if [ "$1" = 'login' ]; then
+        CL_OUT="$RD_MARK It belongs to the lines of the toolbox in $RD_PAM.
+# An RDP desktop is registered without a type, so that GNOME lets the same person sign in at the screen of this computer.
+XDG_SESSION_TYPE OVERRIDE=unspecified"
+    else
+        CL_OUT="$RD_MARK It belongs to the lines of the toolbox in $RD_PAM.
+# The programs in the RDP desktop see an X11 desktop.
+XDG_SESSION_TYPE OVERRIDE=x11"
+    fi
+}
+
+cl_rdp_gate_read() {
+    # Beside GNOME's sign-in screen: for GNOME an RDP desktop is a graphical session of the same person like its own. When that person signs in at the screen,
+    # one of the two ends (measured on Ubuntu 24.04). One line in front of pam_systemd in the sign-in file of xrdp registers the RDP desktop without a type, one
+    # behind it gives the type back to the programs in it. -> RD_GATE: '' nothing to do with it here | ok | missing | later (xrdp is not installed yet) |
+    # no (the file is not the one the toolbox knows: it stays as it is). RD_GATE_NEW: the new text of the file
+    local V_ROOT=$RD_ROOT file="$RD_ROOT$RD_PAM" line old out='' n=0 name
+    local brings='^@include[[:space:]]+common-session[[:space:]]*$' counts='^[[:space:]]*-?session[[:space:]]+\[[^]]*=[[:space:]]*[0-9]'
+    RD_GATE=''; RD_GATE_NEW=''
+    [ "$RD_GDM" = 1 ] || return 0
+    if [ ! -e "$file" ]; then
+        RD_GATE='no'
+        [ "$RD_HAVE" = 1 ] || RD_GATE='later'
+        return 0
+    fi
+    RD_GATE='no'
+    cl_vnc_text "$file" || return 0
+    old=$CL_OUT
+    [[ $old == *$'\n' ]] || old+=$'\n'
+    if cl_vnc_rh; then brings='^session[[:space:]]+include[[:space:]]+(password|system)-auth[[:space:]]*$'; fi
+    while IFS= read -r line; do
+        case $line in "$RD_GATE_MARK" | "$RD_GATE_1" | "$RD_GATE_2") continue ;; esac          # (its own: put in anew, at the right place)
+        # the two lines may only go where they cannot change what the others mean: not into a file with a line that counts lines, goes on in the
+        # next one, or names pam_systemd itself
+        if [[ ! $line =~ ^[[:space:]]*# ]]; then
+            if [[ $line =~ $counts ]] || [[ $line == *'\' ]] || [[ ${line,,} == *pam_systemd.so* ]]; then return 0; fi
+        fi
+        if [[ $line =~ $brings ]]; then n=$((n + 1)); out+="$RD_GATE_MARK"$'\n'"$RD_GATE_1"$'\n'"$line"$'\n'"$RD_GATE_2"$'\n'; else out+="$line"$'\n'; fi
+    done <<<"${old%$'\n'}"
+    [ "$n" = 1 ] || return 0
+    cl_vnc_rh || cl_vnc_gate_common || return 0
+    RD_GATE='ok'; RD_GATE_NEW=$out
+    [ "$RD_GATE_NEW" = "$old" ] || RD_GATE='missing'
+    for name in login session; do
+        cl_rdp_gate_text "$name"; line=$CL_OUT
+        cl_read cat -- "$RD_ROOT/etc/xrdp/cyberlab-$name.conf" && [ "$CL_OUT" = "$line" ] || RD_GATE='missing'
+    done
+    return 0
+}
+
+cl_rdp_read_firewall() {
+    # The same reading as on the VNC page, for the RDP port -> RD_FW: none | ufw | firewalld | other | unknown, and so on
+    local V_PORT=$RD_PORT V_FW='none' V_FW_OPEN=1 V_FW_NOTE='' V_FW_DENY=0 V_FW_RULE='' V_FW_ZONES='' V_FW_BANS=''
+    cl_vnc_read_firewall
+    RD_FW=$V_FW; RD_FW_OPEN=$V_FW_OPEN; RD_FW_NOTE=$V_FW_NOTE; RD_FW_DENY=$V_FW_DENY; RD_FW_RULE=$V_FW_RULE; RD_FW_ZONES=$V_FW_ZONES; RD_FW_BANS=$V_FW_BANS
+}
+
+cl_rdp_fw_part() {
+    # 0 when the firewall lets the port in for some senders only because a rule names them: a choice, and not a fault (as on the SSH and the VNC page)
+    [ "$RD_FW_OPEN" = 2 ] && { [ "$RD_FW" = 'ufw' ] || [[ $RD_FW_NOTE == 'a rule of the zone '* ]]; }
+}
+
+cl_rdp_read_open() {
+    # The RDP desktops that are open: each has an X server of its own -> RD_D_USER, RD_D_DISP, RD_D_PID and RD_OPEN (the names). (Where TigerVNC is installed, the
+    # sign-in window of RDP offers "Xvnc" beside "Xorg": then it is an Xvnc with a password file of xrdp-sesman)
+    local who pid args disp list re=' :([0-9]{1,3}) .*(xrdp/xorg\.conf|-rfbauth [^ ]*/sesman_)'
+    RD_D_USER=(); RD_D_DISP=(); RD_D_PID=(); RD_OPEN=''
+    cl_read ps -eo user:32=,pid=,args= || return 0
+    list=$CL_OUT
+    while read -r who pid args; do
+        [[ $args =~ $re ]] || continue
+        disp=${BASH_REMATCH[1]}
+        # (anybody can start a program with such words behind it: the socket of the desktop has to be theirs, too. A name that is longer than its column is cut off by ps,
+        # with a + at the end: an account of a Windows domain can have one. stat gives all of it)
+        if [ -S "$RD_ROOT/tmp/.X11-unix/X$disp" ] && cl_read stat -c %U -- "$RD_ROOT/tmp/.X11-unix/X$disp" && [ "$CL_OUT" != "$who" ]; then
+            [[ ${#who} -ge 32 && $CL_OUT == "${who%+}"* ]] || continue
+            who=$CL_OUT
+        fi
+        RD_D_USER+=("$who"); RD_D_PID+=("$pid"); RD_D_DISP+=("$disp")
+        cl_clean "${who:0:60}"
+        [[ ", $RD_OPEN, " == *", $CL_OUT, "* ]] || RD_OPEN+="${RD_OPEN:+, }$CL_OUT"
+    done <<<"$list"
+    return 0
+}
+
+cl_rdp_read_last() {
+    # -> RD_SHUT: did the last desktop that was started close again at once? One that was open for some seconds was closed by somebody, for example by T. And when the settings or
+    # the start file are newer than that, F or somebody else has done something about it
+    local line when file
+    RD_SHUT=0
+    line=$(LC_ALL=C tail -n 400 -- "$RD_SLOG" 2>/dev/null | grep -aE '^\[[^]]*\] \[[A-Z]+ *\] (Session in progress on display|Window manager \(pid [0-9]+, display [0-9]+\) exited quickly)' | tail -n 1)
+    [[ $line == *'exited quickly ('[0-3]' sec'* ]] || return 0
+    when=${line%%]*}; when=${when%%.*}; when=${when//[^0-9]/}              # [20261230-08:22:18] and [2026-12-30T08:22:18.474+0000], both in the time of this computer
+    [[ $when =~ ^[0-9]{14}$ ]] || return 0
+    RD_SHUT=1
+    for file in "$RD_ROOT$RD_SES" "$RD_ROOT$RD_FILE"; do if cl_read date -r "$file" +%Y%m%d%H%M%S && [[ $CL_OUT =~ ^[0-9]{14}$ && $CL_OUT > $when ]]; then RD_SHUT=0; fi; done
+    return 0
+}
+
+cl_rdp_let_in() {
+    # 0 when it is known that this computer lets a connection in: the service listens for others, and no firewall here is in the way, for nobody
+    [ "$RD_LISTEN" = 'xrdp' ] && [ "$RD_SCOPE" = 'all' ] || return 1
+    [ "$RD_FW" = 'none' ] || { [[ $RD_FW == ufw || $RD_FW == firewalld ]] && [ "$RD_FW_OPEN$RD_FW_DENY" = 10 ] && [ -z "$RD_FW_BANS" ] && [[ $RD_FW_NOTE != 'only from '* ]]; }
+}
+
+cl_rdp_unready() {
+    # 0 when the toolbox has installed the RDP service here and was stopped before it had set it up (its window was closed, the connection was lost): then the newest record of
+    # this page is the one from before the installation. That service is nobody's choice yet
+    local i
+    cl_undo_list
+    for i in "${!CL_U_DIR[@]}"; do
+        [ "${CL_U_TAG[i]}" = 'rdp' ] || continue
+        cl_undo_get "${CL_U_DIR[i]}" unready
+        return
+    done
+    return 1
+}
+
+cl_rdp_judge() {
+    # From what was read: what stands in the way (RD_PROBLEMS), what F would do (RD_FIXES, in the order F does it), how many problems are left to the
+    # person (RD_HAND), how many things could not be read (RD_UNREAD)
+    local install=0 restart=0 start=0
+    RD_PROBLEMS=(); RD_FIXES=(); RD_HAND=0; RD_UNREAD=0
+    if [ "$RD_HAVE" = 0 ]; then RD_PROBLEMS+=('The RDP service (xrdp) is not installed.'); install=1
+    elif [ "$RD_XORG" = 0 ]; then RD_PROBLEMS+=('The part of the RDP service that draws the desktop (xorgxrdp) is not installed.'); install=1; fi
+    case $RD_DESK_STATE in
+        none) RD_PROBLEMS+=('No desktop is installed that RDP can show.'); install=1; RD_FIXES+=('desk') ;;
+        need) RD_PROBLEMS+=("RDP would show no desktop${RD_DESK_WHY:+: $RD_DESK_WHY}."); RD_FIXES+=('desk') ;;
+        better | older) RD_FIXES+=('desk') ;;                  # (no fault, but F sets it right)
+    esac
+    if [ "$RD_HAVE$RD_ACTIVE$RD_ROOT_IN" = 111 ] && cl_rdp_unready; then RD_FIXES+=('root'); fi
+    # (F writes the start file also where a new service would show Xfce by itself: then it stays open beside a VNC desktop)
+    if [ "$install" = 1 ] && [ "$RD_SYSTEMD" = 0 ]; then RD_HAND=$((RD_HAND + 1)); fi
+    case $RD_GATE in missing | later) RD_FIXES+=('gate') ;; esac
+    if [ "$install" = 1 ]; then RD_FIXES=('install' ${RD_FIXES[@]+"${RD_FIXES[@]}"}); fi
+
+    case $RD_LISTEN in
+        gnome | other)
+            RD_PROBLEMS+=("Port $RD_PORT is taken by $RD_HOLD, so the RDP service cannot have it.")
+            if [ "$RD_FREE" = 1 ]; then RD_FIXES+=('free'); else RD_HAND=$((RD_HAND + 1)); fi
+            ;;
+        unread) RD_UNREAD=$((RD_UNREAD + 1)) ;;
+    esac
+    if [ "$RD_HAVE" = 1 ]; then
+        if [ "$RD_CONF" = 0 ]; then RD_UNREAD=$((RD_UNREAD + 1)); fi
+        if [ "$RD_LATE" = 1 ]; then RD_PROBLEMS+=('The RDP service still listens for this computer itself only: its settings were changed after it was started.'); restart=1
+        elif [ "$RD_SCOPE" != 'all' ]; then
+            RD_PROBLEMS+=("The RDP service listens for this computer itself only, not for others (its settings say: port=$RD_PORT_SAYS)."); RD_FIXES+=('port'); restart=1
+        fi
+        if [ -n "$RD_MASKED" ]; then RD_PROBLEMS+=('Somebody has blocked the RDP service, so that it cannot start (masked).'); start=1
+        elif [ "$RD_ACTIVE" = 0 ]; then RD_PROBLEMS+=('The RDP service (xrdp) is not running.'); start=1
+        elif [ "$RD_SESMAN" = 0 ]; then RD_PROBLEMS+=('The second half of the RDP service (xrdp-sesman, it signs people in) is not running.'); restart=1
+        elif [ "$RD_LISTEN" = 'none' ]; then RD_PROBLEMS+=("The RDP service runs, but nothing listens on port $RD_PORT."); restart=1
+        elif [ "$RD_LISTEN" = 'xrdp' ]; then
+            case $RD_ANSWER in none | other | refused) RD_PROBLEMS+=("Port $RD_PORT is open, but it does not answer like RDP."); restart=1 ;; esac
+        fi
+        if [ "$RD_ENABLED" = 0 ] && [ "$start" = 0 ]; then RD_FIXES+=('boot'); fi
+        case $RD_TLS in group | restart) RD_FIXES+=('tls'); restart=1 ;; esac
+        if [ -z "$RD_ROOT_IN" ]; then RD_UNREAD=$((RD_UNREAD + 1)); fi
+    fi
+    case $RD_MEMBER in
+        missing) RD_PROBLEMS+=("Only members of the group $RD_GROUP may sign in over RDP here, and you are not one of them."); RD_FIXES+=('member') ;;
+        nogroup) RD_PROBLEMS+=("The settings of xrdp let only members of the group $RD_GROUP in, and there is no such group."); RD_HAND=$((RD_HAND + 1)) ;;
+    esac
+    case $RD_PW in
+        none) RD_PROBLEMS+=('Your account has no password. RDP signs in with the name and the password of the Linux account.'); RD_FIXES+=('password') ;;
+        locked) RD_PROBLEMS+=('Your account cannot sign in with a password (it has none that works). RDP needs one.'); RD_FIXES+=('password') ;;
+        unknown) if [ "$RD_ROOTSELF" = 0 ]; then RD_UNREAD=$((RD_UNREAD + 1)); fi ;;
+    esac
+    if [ "$start" = 1 ] || [ "$RD_HAVE" = 0 ]; then RD_FIXES+=('start'); elif [ "$restart" = 1 ]; then RD_FIXES+=('restart'); fi
+    case $RD_FW in
+        ufw | firewalld)
+            if cl_rdp_fw_part; then :
+            elif [ "$RD_FW_OPEN" != 1 ]; then
+                if [ "$RD_FW_DENY" = 1 ]; then RD_PROBLEMS+=("The firewall of this computer ($RD_FW) has a rule that refuses port $RD_PORT ($RD_FW_RULE).")
+                else RD_PROBLEMS+=("The firewall of this computer ($RD_FW) is on and does not let port $RD_PORT in."); fi
+                # (firewalld: a rule that refuses comes before all others there, so another entry does not help)
+                if [ "$RD_FW" = 'ufw' ] || [ "$RD_FW_DENY" != 1 ]; then RD_FIXES+=('firewall'); else RD_HAND=$((RD_HAND + 1)); fi
+            fi
+            ;;
+        other | unknown) RD_UNREAD=$((RD_UNREAD + 1)) ;;
+    esac
+    return 0
+}
+
+# ---- the page -------------------------------------------------------------------------------
+
+cl_rdp_small() {
+    # -> CL_OUT: the small desktop that is there, or that F installs
+    CL_OUT=${RD_SMALL:-Xfce}
+    if [ -z "$RD_SMALL" ] && cl_vnc_rh; then CL_OUT='IceWM'; fi
+}
+
+cl_rdp_address() {
+    # -> CL_OUT: the first address of this computer for an RDP program, with the port when it is not the usual one ('' when it has none)
+    cl_vnc_addresses
+    CL_OUT=${CL_OUT%%$'\n'*}
+    [ -z "$CL_OUT" ] || [ "$RD_PORT" = 3389 ] || CL_OUT+=":$RD_PORT"
+}
+
+cl_rdp_page() {
+    local n=${#RD_PROBLEMS[@]} small text addr line zone addrs
+    cl_rdp_small; small=$CL_OUT
+    cl_vnc_addresses; addrs=$CL_OUT
+    cl_page_begin 'Remote desktop (RDP)'
+    if [ "$RD_NOPKG" = 1 ] || [ "$RD_SYSTEMD" = 0 ]; then
+        if [ "$RD_SYSTEMD" = 1 ]; then cl_line FAIL "Not possible on this computer: there is no RDP service for version ${CL_VER%%.*} of $CL_SYSTEM_NAME, neither from $CL_SYSTEM_NAME itself nor from EPEL (looked up on 30 December 2026)."
+        elif [ "$RD_LISTEN" = 'xrdp' ]; then cl_line INFO "An RDP service (xrdp) answers here on port $RD_PORT. But this computer starts its services in another way than the toolbox knows (it has no systemd), so the toolbox cannot set it up or change it."
+        else cl_line FAIL 'Not possible with this toolbox: this computer starts its services in another way than the toolbox knows (it has no systemd).'; fi
+        cl_head 'What works instead'
+        cl_line '' '- SSH, for commands: Remote access > Remote sign-in (SSH). CloudShare has it as a connection type, too.'
+        cl_line '' '- The console of the VM in the lab platform: it shows the screen of the VM.'
+        # (where apt brings the programs, the VNC page can do without systemd; the others start their VNC server through a service of it)
+        if [ "$RD_SYSTEMD" = 1 ] || ! cl_vnc_rh; then cl_line '' "- A desktop in a VNC program of your own: Remote access > Remote desktop (VNC). CloudShare's viewer no longer supports VNC."; fi
+        return 0
+    fi
+    if [ "$RD_LISTEN" = 'gnome' ]; then
+        text='F can set up the service of this page only when that one is switched off (see below).'
+        [ "$RD_FREE" = 0 ] || text='F puts the service of this page in its place, after a question.'
+        cl_line INFO "GNOME's own remote desktop has the RDP port of this computer ($RD_PORT). It may let you in already, with the name and the password that were set up there. $text"
+    elif [ "$RD_LISTEN" = 'other' ]; then cl_line FAIL "Another program has the RDP port of this computer ($RD_PORT). As long as that is so, F cannot set up RDP: the line below says which program it is."
+    elif [ "$RD_HAVE" = 0 ]; then cl_line INFO 'RDP is not set up on this computer. F installs what it needs and switches it on.'
+    elif [ "$n" -eq 0 ] && [ "$RD_UNREAD" -gt 0 ]; then cl_line '??' 'The toolbox found nothing that stands in the way of RDP, but it could not read everything (the lines marked [ ?? ]). So it cannot say that RDP is ready here.'
+    elif [ "$n" -eq 0 ]; then
+        text='nothing on this computer keeps other computers away from it'
+        cl_rdp_let_in || text='the firewall of this computer lets it in, but not from every address (see its line)'
+        if [ "$RD_SHUT" = 1 ]; then cl_line WARN "RDP answers here on port $RD_PORT, but the last desktop that it started closed again right after the sign-in (see \"Last tries from outside\")."
+        elif [ -z "$addrs" ]; then cl_line WARN "RDP answers here on port $RD_PORT, but this computer has no network address, so nobody can reach it (see \"How to connect\")."
+        else cl_line OK "RDP is ready here on port $RD_PORT: the service answers, and $text. Whether a connection from outside arrives shows under \"Last tries from outside\" and with W."; fi
+        if [ "${#RD_FIXES[@]}" -gt 0 ]; then cl_line INFO 'Something can still be made better: the lines marked [WARN] say what. F does it.'; fi
+    elif [ "$RD_HAND" -ge "$n" ]; then cl_line FAIL 'Something stands in the way of RDP here, and the toolbox cannot set it right by itself. The lines below say what it is.'
+    elif [ "$n" -eq 1 ]; then cl_line FAIL 'One thing stands in the way of RDP here. F sets it right.'
+    elif [ "$RD_HAND" -gt 0 ]; then cl_line FAIL "$n things stand in the way of RDP here. F sets right what the toolbox can; the lines below say what is left to you."
+    else cl_line FAIL "$n things stand in the way of RDP here. F sets them right."; fi
+
+    cl_head 'The desktop'
+    cl_line '' 'RDP is the remote desktop that Windows uses. With the service of this page everybody who signs in gets a desktop of their own; it is not the picture on the screen of the VM.'
+    # (without the service nothing closes yet, and F gives a new one its start file in any case)
+    text=$RD_DESK_STATE
+    if [ "$RD_HAVE" = 0 ]; then case $text in need | better | older) text='new' ;; esac; fi
+    case $text in
+        new) cl_line OK "The small desktop that is installed ($small) is one that RDP can show." ;;
+        none)
+            if [ "$RD_GNOME" = 1 ]; then cl_line FAIL "The desktop of this computer (GNOME) is not one that the RDP service can show. F installs a small one beside it ($small); the screen of the VM keeps GNOME."
+            else cl_line FAIL "No desktop that RDP can show is installed. F installs a small one ($small)."; fi
+            ;;
+        need)
+            if [ -n "$RD_DESK_WHY" ]; then cl_line FAIL "RDP would show no desktop: $RD_DESK_WHY. F gives it a start file that shows $small."
+            else cl_line FAIL "RDP would show no desktop with the settings that it has now. F gives it a start file that shows $small."; fi
+            ;;
+        better) cl_line WARN "RDP shows $RD_DESK. But $RD_DESK_WHY. F gives it a start file that does not have this trouble." ;;
+        older) cl_line WARN "RDP starts $small with a start file that is not the one of this version of the toolbox: an older version wrote it, or somebody changed it ($RD_FILE). F replaces it with the one of this version." ;;
+        theirs) cl_line INFO "What RDP shows is decided by $RD_DESK_WHY. F leaves that as it is." ;;
+        *)
+            text='shows'; [ "$RD_HAVE" = 1 ] || text='would show'
+            if [ "$RD_DESK" = 'Xfce' ] || [ "$RD_DESK" = 'IceWM' ]; then cl_line OK "RDP $text $RD_DESK."
+            else cl_line INFO "RDP $text ${RD_DESK:-the desktop of this computer}. The toolbox was tried with Xfce and IceWM only: T shows whether this one stays open."; fi
+            ;;
+    esac
+    case $RD_GATE in
+        missing) cl_line WARN "The screen of the VM and RDP get in each other's way: when you sign in at the screen while your RDP desktop is open, one of the two can close, or the screen refuses the sign-in. F sets that right." ;;
+        no) cl_line INFO "The screen of the VM and RDP can get in each other's way: sign out of the one before you use the other. (The sign-in file $RD_PAM is not the usual one, so the toolbox does not touch it.)" ;;
+        ok)
+            text='You can be signed in at the screen of the VM and over RDP at the same time.'
+            if [ "$RD_SNAP" = 1 ]; then text+=' But signing out at the screen closes your RDP desktop, too.'; fi
+            cl_line INFO "$text"
+            ;;
+    esac
+    if [ -n "$RD_OPEN" ]; then
+        text=' A desktop stays open when the connection ends; the next sign-in of the same person comes back to it.'
+        [ "$RD_ACTIVE" = 1 ] || text=''
+        cl_line INFO "Open RDP desktops right now: $RD_OPEN.$text"
+    fi
+
+    cl_head 'The RDP service'
+    if [ "$RD_HAVE" = 0 ]; then
+        cl_line FAIL 'It is not installed. F installs it (the program is called xrdp).'
+    else
+        cl_line OK "Installed: xrdp${RD_VER:+ $RD_VER}."
+        if [ "$RD_XORG" = 0 ]; then cl_line FAIL 'The part that draws the desktop (xorgxrdp) is missing. F installs it.'; fi
+        if [ -n "$RD_MASKED" ]; then cl_line FAIL "Somebody has blocked it, so that it cannot start (masked: $RD_MASKED). F takes the block away and starts it."
+        elif [ "$RD_ACTIVE" = 0 ]; then cl_line FAIL 'It is not running. F starts it, and makes it start with the computer.'
+        else
+            cl_line OK 'It is running.'
+            if [ "$RD_SESMAN" = 0 ]; then cl_line FAIL 'Its second half (xrdp-sesman, it signs people in and starts their desktop) is not running. F restarts both.'; fi
+            if [ "$RD_ENABLED" = 1 ]; then cl_line OK 'It starts by itself when the computer starts.'; else cl_line WARN 'It does not start by itself when the computer starts. F sets that up.'; fi
+        fi
+        if [ "$RD_CONF" = 0 ]; then cl_line '??' "Its settings ($RD_INI) could not be read."; fi
+        if [ "$RD_LATE" = 1 ]; then cl_line FAIL "It listens for this computer itself only, so no other computer can connect. Its settings say something else by now (port=$RD_PORT_SAYS), but it was started before they were changed. F starts it again."
+        elif [ "$RD_SCOPE" != 'all' ]; then cl_line FAIL "It listens for this computer itself only, so no other computer can connect (the settings say: port=$RD_PORT_SAYS). F sets port=$RD_PORT, for everybody."; fi
+    fi
+    case $RD_LISTEN in
+        gnome)
+            text='To use the service of this page instead, switch it off there, then press F.'
+            [ "$RD_FREE" = 0 ] || text='F switches it off, so that the service of this page gets the port. U switches it on again.'
+            cl_line WARN "Port $RD_PORT is taken by GNOME's own remote desktop (Settings > System > Remote Desktop). That one speaks RDP as well, with a name and a password of its own, and lets people in only when somebody has set that up there. $text"
+            ;;
+        other) cl_line FAIL "Port $RD_PORT is taken by $RD_HOLD. RDP needs this port: end that program, or give it another port, then press F." ;;
+        unread) cl_line '??' 'Which programs listen on this computer could not be read (the command "ss" is missing or gave no answer).' ;;
+        none) if [ "$RD_ACTIVE" = 1 ]; then cl_line FAIL "It runs, but nothing listens on port $RD_PORT. F restarts it."; fi ;;
+        xrdp)
+            case $RD_ANSWER in
+                tls) cl_line OK "It listens on port $RD_PORT and answers. The connection is encrypted." ;;
+                old)
+                    if [ "$RD_TLS" = 'no' ]; then cl_line WARN "It listens on port $RD_PORT and answers, but only with the old encryption of RDP: it may not read the key that its settings name ($RD_KEY). Some programs refuse that. Somebody has put that key there, so F leaves it as it is."
+                    elif [ "$RD_TLS" = 'restart' ]; then cl_line WARN "It listens on port $RD_PORT and answers, but only with the old encryption of RDP, because it could not read its own key when it was started. Some programs refuse that. F starts it again."
+                    elif [ -n "$RD_TLS" ]; then cl_line WARN "It listens on port $RD_PORT and answers, but only with the old encryption of RDP, because it may not read its own key. Some programs refuse that. F sets it right."
+                    elif [ "$RD_LAYER" = 'rdp' ]; then cl_line INFO "It listens on port $RD_PORT and answers, with the old encryption of RDP: its settings say so (security_layer=rdp)."
+                    else cl_line INFO "It listens on port $RD_PORT and answers, with the old encryption of RDP. The toolbox does not know why; its log may say it ($RD_LOG)."; fi
+                    ;;
+                nla) cl_line OK "It listens on port $RD_PORT and answers." ;;
+                *) cl_line FAIL "It listens on port $RD_PORT but does not answer like RDP. F restarts it." ;;
+            esac
+            ;;
+    esac
+    if [ "$RD_HAVE" = 1 ] && [ -z "$RD_ROOT_IN" ]; then cl_line '??' "Its settings for the sign-in ($RD_SES) could not be read."; fi
+    if cl_rdp_fix root; then cl_line WARN 'Its settings also let root sign in, if root has a password: the toolbox installed this service, and was stopped before it had set it up. F switches that off.'
+    elif [ "$RD_HAVE$RD_ACTIVE$RD_ROOT_IN" = 111 ]; then cl_line INFO "Its settings also let root sign in, if root has a password. That is how it came; this page does not change it. To switch it off: AllowRootLogin=false in $RD_SES."; fi
+
+    cl_head "This computer's firewall"
+    case $RD_FW in
+        none) cl_line OK 'No firewall on this computer is in the way (none is switched on).' ;;
+        ufw | firewalld)
+            if [ "$RD_FW_OPEN" = 1 ]; then cl_line OK "The firewall of this computer ($RD_FW) lets port $RD_PORT in${RD_FW_NOTE:+ ($RD_FW_NOTE)}.${RD_FW_BANS:+ $RD_FW_BANS}"
+            elif cl_rdp_fw_part; then cl_line INFO "The firewall of this computer ($RD_FW) lets port $RD_PORT in for only a part of the network: $RD_FW_NOTE${RD_FW_RULE:+ ($RD_FW_RULE)}. That looks like a choice somebody made, so it does not count as a fault."
+            elif [ "$RD_FW_DENY" = 1 ] && [ "$RD_FW" = 'firewalld' ]; then
+                # such a rule comes before everything that lets a port in, so opening the port would not help
+                for zone in $RD_FW_ZONES; do [[ ${CL_FWD_TEXT[$zone]:-} != *"$RD_FW_RULE"* ]] || break; done
+                cl_line FAIL "The firewall of this computer (firewalld) has a rule${zone:+ in the zone $zone} that refuses port $RD_PORT: $RD_FW_RULE. Somebody may have wanted that, so the toolbox does not take it away.${zone:+ To take it away yourself: sudo firewall-cmd --zone=$zone --remove-rich-rule='$RD_FW_RULE' and then the same line once more with --permanent (or the rule is back after the next start).}"
+            elif [ "$RD_FW_DENY" = 1 ]; then cl_line FAIL "The firewall of this computer (ufw) has a rule that refuses port $RD_PORT ($RD_FW_RULE). F opens the port all the same, after its question; U brings that rule back."
+            else cl_line FAIL "The firewall of this computer ($RD_FW) is on and does not let port $RD_PORT in${RD_FW_ZONES:+ (zone $RD_FW_ZONES)}.${RD_FW_BANS:+ $RD_FW_BANS} F opens that one port; the firewall stays on."; fi
+            ;;
+        other) cl_line '??' "This computer has firewall rules of another kind (nftables or iptables, not ufw or firewalld) that refuse some connections. The toolbox does not read them, so it cannot say whether port $RD_PORT is let in." ;;
+        *) cl_line '??' "The firewall of this computer could not be read${RD_FW_NOTE:+ ($RD_FW_NOTE)}, so the toolbox cannot say whether port $RD_PORT is let in." ;;
+    esac
+
+    cl_head "You ($CL_PERSON)"
+    if [ "$RD_ROOTSELF" = 1 ]; then cl_line INFO 'You are working as root itself. RDP is for the other accounts of this computer: sign in with one of them. Users and passwords shows them and adds a new one.'
+    else
+        case $RD_PW in
+            has) cl_line OK 'Your account has a password. RDP signs in with your user name and this password. T tries it.' ;;
+            none) cl_line FAIL 'Your account has no password, and RDP needs one. F asks you for a new one.' ;;
+            locked) cl_line FAIL 'Your account cannot sign in with a password (it has none that works), and RDP needs one. F asks you for a new one.' ;;
+            *) cl_line '??' 'Whether your account has a password that works could not be read (that is so for an account of a Windows domain). T tries it.' ;;
+        esac
+        case $RD_MEMBER in
+            missing) cl_line FAIL "Only members of the group $RD_GROUP may sign in over RDP here, and you are not one of them. F puts you into it." ;;
+            nogroup) cl_line FAIL "The settings of xrdp ($RD_SES) let only members of the group $RD_GROUP in, and there is no such group on this computer: nobody can sign in. Somebody has set that on purpose (AlwaysGroupCheck), so the toolbox leaves it. To let people in: sudo groupadd $RD_GROUP, then press F." ;;
+        esac
+    fi
+
+    cl_head 'How to connect'
+    if [ -z "$addrs" ]; then cl_line WARN 'This computer has no network address, so nobody can reach it. See Network and firewall > Network.'
+    elif [ "$RD_LISTEN" = 'other' ]; then cl_line '' "As long as another program has port $RD_PORT, nobody can connect over RDP."
+    else
+        line=''
+        while IFS= read -r addr; do line+="${line:+ or }$addr"; [ "$RD_PORT" = 3389 ] || line+=":$RD_PORT"; done <<<"$addrs"
+        text="User name: $CL_PERSON. Password: the one of this Linux account."
+        [ "$RD_ROOTSELF" = 0 ] || text='User name and password: those of a Linux account of this computer (not root).'
+        [ "$RD_LISTEN" != 'gnome' ] || text="User name and password: as long as GNOME's own remote desktop has the port, the ones that were set up there."
+        cl_line '' "From another computer: RDP to $line. $text"
+        if [ "$RD_LISTEN" = 'gnome' ]; then cl_line '' 'On Windows that is the program Remote Desktop Connection (mstsc).'
+        else cl_line '' 'On Windows that is the program Remote Desktop Connection (mstsc). It asks about the certificate, because this computer made it itself: say Yes. Then a window "Login to ..." asks for the user name and the password: leave "Session" at Xorg.'; fi
+    fi
+
+    cl_rdp_tries
+
+    cl_head 'If this is a CloudShare machine'
+    cl_line '' '- Choose RDP as the connection type of the VM. "Allow RDP" must be ON in the settings of the VM.'
+    cl_line '' '- The user name and password that CloudShare has for the VM must be the ones of the Linux account (Edit environment > Edit users & access). A password that is changed here must be changed there, too.'
+    cl_cloud_net
+    cl_line '' "- $CL_OUT"
+    cl_cloud_ports "$RD_PORT" tcp RDP
+    cl_line '' "- $CL_OUT"
+    cl_line '' '- The toolbox cannot see or change any of that; W shows whether a connection from there arrives. What stands here about networks and ports comes from the help pages of CloudShare. The console of the VM works whatever RDP does.'
+    cl_blank
+    cl_line '' 'Never done by this page: a sign-in for root, an account without a password, the firewall switched off, a password shown or written to the log.'
+}
+
+# ---- the logs -------------------------------------------------------------------------------
+
+cl_rdp_log_line() {
+    # cl_rdp_log_line LINE - one line of one of the two logs -> RD_EV: arrive | talk (it speaks RDP) | broke (it broke off at the encryption) | wrong | in | desk (the desktop is
+    # there) | closed (the desktop closed at once) | nodesk (none could be started) | denied (may not sign in), or '' (nothing for a person); RD_EV_ADDR, RD_EV_NAME, RD_EV_WHEN.
+    # xrdp 0.9 writes [20261230-08:22:18] and 0.10 [2026-12-30T08:22:18.474+0000], both then [INFO ] and the text
+    local text addr='' months='JanFebMarAprMayJunJulAugSepOctNovDec'
+    local re='^\[([0-9]{4})-?([0-9]{2})-?([0-9]{2})[T-]([0-9]{2}:[0-9]{2}):[^]]*\] \[[A-Z]+ *\] (.*)$'
+    RD_EV=''; RD_EV_ADDR=''; RD_EV_NAME=''; RD_EV_WHEN=''
+    [[ $1 =~ $re ]] || return 0
+    text=${BASH_REMATCH[5]}
+    RD_EV_WHEN="$((10#${BASH_REMATCH[3]})) ${months:(10#${BASH_REMATCH[2]} - 1) * 3:3} ${BASH_REMATCH[4]}"
+    # (every message is recognised by how it begins: a name that somebody types outside can hold any words)
+    case $text in
+        'Socket '*': connection accepted from AF_UNIX'*) ;;                     # (the two halves of the service talk to each other)
+        'Socket '*': connection accepted from '*) RD_EV='arrive'; addr=${text##* from }; addr=${addr%:*} ;;
+        'Socket '*' connection received from '*) RD_EV='arrive'; addr=${text##* from }; addr=${addr%% port *} ;;
+        'TLS connection established from '* | 'Non-TLS connection established from '*)
+            RD_EV='talk'; addr=${text#*established from }
+            case $addr in *' port '*) addr=${addr%% port *} ;; *) addr=${addr%% *}; addr=${addr%:*} ;; esac
+            ;;
+        'SSL_accept: Failure'* | 'Processing [ITU-T T.125] Connect-Initial failed'*) RD_EV='broke' ;;
+        'xrdp_wm_log_msg: login successful for user '*) RD_EV='in'; RD_EV_NAME=${text#*for user }; RD_EV_NAME=${RD_EV_NAME%% on display*} ;;
+        'xrdp_wm_log_msg: login was successful'*) RD_EV='in' ;;
+        'xrdp_wm_log_msg: login failed for user '*) RD_EV='wrong'; RD_EV_NAME=${text#*for user } ;;
+        'xrdp_wm_log_msg: User does not exist, or could not be authenticated'*) RD_EV='wrong' ;;
+        'xrdp_wm_log_msg: session is available on display '*) RD_EV='desk'; RD_EV_NAME=${text#* for user } ;;
+        "xrdp_wm_log_msg: Can't create session for user "* | 'X server failed to start'* | 'Timed out waiting for X server'* | 'Error starting X server'*) RD_EV='nodesk' ;;
+        # (one that was open for some seconds was closed by somebody, for example by T)
+        'Window manager (pid '*') exited quickly ('[0-3]' sec'*) RD_EV='closed' ;;
+        'ROOT login attempted, but root login is disabled'*) RD_EV='denied'; RD_EV_NAME='root' ;;
+        'Username okay but group problem for user: '*) RD_EV='denied'; RD_EV_NAME=${text#*user: } ;;
+        'Access denied for user '*) RD_EV='denied'; RD_EV_NAME=${text#*for user }; RD_EV_NAME=${RD_EV_NAME%% by your *} ;;
+    esac
+    [ -n "$RD_EV" ] || return 0
+    addr=${addr#\[}; addr=${addr%\]}; addr=${addr#::ffff:}
+    cl_clean "${addr:0:46}"; RD_EV_ADDR=$CL_OUT
+    cl_clean "${RD_EV_NAME:0:40}"; RD_EV_NAME=$CL_OUT
+    return 0
+}
+
+cl_rdp_noted() {
+    # cl_rdp_noted PORT - 0 when F of this page has opened that port in the firewall and nobody has put it back (for the page of the open ports)
+    local i
+    cl_undo_list
+    for i in "${!CL_U_DIR[@]}"; do if [ "${CL_U_TAG[i]}" = 'rdp' ] && cl_fw_record "${CL_U_DIR[i]}" && [ "${CL_OUT%% *}" = "$1" ]; then return 0; fi; done
+    return 1
+}
+
+cl_rdp_self() {
+    # 0 when that address is this computer itself: the toolbox asks the port as well, and a tunnel over SSH looks like that
+    cl_vnc_is_local "$1" || [ -z "$1" ] || [ "$1" = "$RD_AT" ] || [[ $RD_OWN == *" $1 "* ]]
+}
+
+cl_rdp_tries() {
+    # LAST TRIES FROM OUTSIDE -> page lines
+    local line arrive=0 in=0 wrong=0 broke=0 near=0 out=0 last='' last_wrong='' text where='the log'
+    cl_head 'Last tries from outside'
+    if [ ! -r "$RD_LOG" ]; then
+        if [ "$RD_HAVE" = 0 ]; then cl_line INFO 'None yet: there is no RDP service that could write them down.'
+        elif [ ! -e "$RD_LOG" ] && [ "$RD_ACTIVE" = 0 ]; then cl_line INFO 'The RDP service is not running and has left no log yet, so there is nothing to show.'
+        elif [ ! -e "$RD_LOG" ]; then cl_line INFO "The RDP service runs, but its log ($RD_LOG) is not there. So the page cannot say whether a connection from outside arrived."
+        else cl_line '??' "The log of the service ($RD_LOG) could not be read."; fi
+        return 0
+    fi
+    # (near: the last connection came from another computer. out: the last one that spoke RDP did, and a sign-in belongs to that one: the toolbox's own question to the port can
+    # come in between while somebody is at the sign-in window)
+    while IFS= read -r line; do
+        cl_rdp_log_line "$line"
+        case $RD_EV in
+            arrive) if cl_rdp_self "$RD_EV_ADDR"; then near=0; else near=1; out=1; arrive=$((arrive + 1)); last="$RD_EV_WHEN from $RD_EV_ADDR"; fi ;;
+            talk) if cl_rdp_self "$RD_EV_ADDR"; then out=0; else out=1; fi ;;
+            in) in=$((in + out)) ;;
+            wrong) if [ "$out" = 1 ]; then wrong=$((wrong + 1)); last_wrong=$RD_EV_WHEN; fi ;;
+            broke) broke=$((broke + near)) ;;
+        esac
+    done < <(LC_ALL=C tail -n 3000 -- "$RD_LOG" 2>/dev/null | tr -d '\000\r' | grep -E '\] (Socket [0-9]+:|(Non-)?TLS connection established|xrdp_wm_log_msg: (login|User)|SSL_accept: Failure|Processing \[ITU-T T.125\] Connect-Initial failed)' | tail -n 400)
+    if [ "$arrive" = 0 ]; then
+        [ "$(LC_ALL=C head -n 3001 -- "$RD_LOG" 2>/dev/null | wc -l)" -le 3000 ] || where='the last 3000 lines of the log'
+        cl_line INFO "None in $where: no connection from another computer has reached the RDP service lately."
+        if cl_rdp_let_in; then cl_line '' 'If you tried from your PC or from the lab platform, the try did not get as far as this computer: look at the address, and at what lies between (the lab network, the settings of the lab platform).'
+        elif [ "$RD_LISTEN" = 'xrdp' ]; then cl_line '' 'If somebody tried, the try got lost before it reached this service: on this computer (the lines above say what can keep a connection away here), or on the way. W waits for one and shows it live.'; fi
+        return 0
+    fi
+    if [ "$arrive" = 1 ]; then text='One connection from another computer reached the RDP service'; else text="$arrive connections from other computers reached the RDP service"; fi
+    [ "$in" = 0 ] || text+=", $in signed in"
+    [ "$wrong" = 0 ] || text+=", $wrong with a name or password that was not accepted (the last refused one: $last_wrong)"
+    cl_line INFO "$text. The last connection: $last."
+    # (Remote Desktop Connection of Windows fetches the certificate with a first connection, ends that one and asks. It comes back after a Yes: measured with Windows Server 2022)
+    if [ "$broke" -gt 0 ] && [ "$((in + wrong))" = 0 ]; then cl_line WARN 'None of them got as far as a sign-in. Remote Desktop Connection of Windows breaks off like that while it asks about the certificate: say Yes there. A program that insists on NLA (a sign-in before the desktop) does it, too: this RDP service (xrdp) has no NLA, so it has to be off in the settings of that program.'; fi
+    if [ "$RD_SHUT" = 1 ]; then
+        text='The last desktop that RDP started closed again right after the sign-in.'
+        if cl_rdp_fix desk; then text+=' F gives RDP a start file that stays.'
+        else text+=" The toolbox does not know why. What the service wrote about it stands in $RD_SLOG. T tries whether it stays now."; fi
+        cl_line WARN "$text"
+    fi
+    return 0
+}
+
+# ---- the pieces of a change -----------------------------------------------------------------
+
+cl_rdp_desk_text() {
+    # -> CL_OUT: the start file of the RDP desktop. It is run with the rights of whoever signs in
+    IFS= read -r -d '' CL_OUT <<'DESKTOP' || true
+#!/bin/sh
+# Written by the CyberLAB toolbox (Remote desktop (RDP)). The RDP service (xrdp) runs it to start the desktop of everybody who signs in.
+# To take it away: in the CyberLAB toolbox, Remote desktop (RDP) > U.
+if [ "${1:-}" != 'desktop' ]; then
+    case ${SHELL##*/} in tcsh | csh) exec "$SHELL" -c "exec '$0' desktop" ;; esac
+    exec "${SHELL:-/bin/sh}" -l -c "exec '$0' desktop"
+fi
+unset WAYLAND_DISPLAY SESSION_MANAGER
+export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
+export DISABLE_WAYLAND=1    # (programs from the snap store, like Firefox: open here, also while you are signed in at the screen)
+if command -v startxfce4 >/dev/null 2>&1; then
+    start=startxfce4
+    export XDG_CURRENT_DESKTOP=XFCE DESKTOP_SESSION=xfce XDG_SESSION_DESKTOP=xfce
+    export XDG_DATA_DIRS="/usr/share/xfce4:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+else
+    start=icewm-session
+    export XDG_CURRENT_DESKTOP=ICEWM DESKTOP_SESSION=icewm-session
+fi
+
+# This desktop gets a message bus of its own. So it stays open beside another desktop of the same person, at the screen or over VNC. Only programs
+# from the snap store (Firefox on Ubuntu) do not start that way: where there are some, it takes the bus of the account, as long as that one is free.
+own=1
+bus="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus"
+for f in /var/lib/snapd/desktop/applications/*.desktop; do if [ -e "$f" ] && [ -S "$bus" ]; then own=0; fi; done
+if [ "$own" = 0 ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
+    case $(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.xfce.SessionManager 2>/dev/null) in
+        *'boolean true'*) own=1 ;;
+    esac
+fi
+if [ "$own" = 1 ] && command -v dbus-run-session >/dev/null 2>&1; then exec dbus-run-session -- "$start"; fi
+
+# Some windows, like the file dialogs of Firefox, are drawn by services of your account. They open here as long as you are not signed in at the
+# screen of the computer as well. When you sign in there later, they start anew and open there.
+screen=0
+for s in $(loginctl show-user "$(id -u)" -p Sessions --value 2>/dev/null); do
+    case $(loginctl show-session "$s" -p Seat -p State -p Type | sort | tr '\n' ' ') in 'Seat=seat'*' State='[ao]*' Type='[wx]*) screen=1 ;; esac
+done
+if [ "$screen" = 0 ]; then
+    dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+    systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service
+    (while sleep 10 && kill -0 $$; do
+        if systemctl --user is-active -q graphical-session.target; then systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service; exit; fi
+    done) &
+fi
+exec "$start"
+DESKTOP
+    CL_OUT=${CL_OUT%$'\n'}
+}
+
+cl_rdp_reload() {
+    # The service that signs people in reads its settings again. Desktops that are open stay open (measured with 0.9.24, 0.10.1 and 0.10.7)
+    local pid
+    cl_read systemctl show -p MainPID --value xrdp-sesman.service; pid=$CL_OUT
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 0
+    cl_run kill -HUP "$pid"
+}
+
+cl_rdp_up() {
+    # cl_rdp_up PORT - 0 as soon as the port answers like RDP. It waits up to 12 seconds
+    local n=0
+    [ "$CL_DRYRUN" != 1 ] || return 0
+    while [ "$n" -lt 24 ]; do
+        if cl_unit_active xrdp-sesman.service; then
+            # (where it listens shows only now: before the start nothing listened there, or it still had its old settings)
+            if cl_listen_read; then cl_listen_find tcp "$1"; cl_rdp_where; fi
+            cl_rdp_ask "$1"
+            case $RD_ANSWER in tls | old | nla) return 0 ;; esac
+        fi
+        sleep 0.5; n=$((n + 1))
+    done
+    return 1
+}
+
+cl_rdp_log_why() {
+    # -> CL_OUT: what systemd says about a service that did not start, one line
+    cl_read journalctl -u xrdp.service -u xrdp-sesman.service -n 6 -o cat --no-pager
+    cl_hide "$CL_OUT"
+    cl_clean "${CL_OUT//$'\n'/ / }"
+    CL_OUT=${CL_OUT:0:300}
+}
+
+cl_rdp_end_one() {
+    # cl_rdp_end_one NUMBER - ends that RDP desktop (of RD_D_*) with all its programs. Measured: when its X server or its window manager is ended, the service tidies up, but
+    # helpers of the desktop (ssh-agent) stay behind with every try; ending its sign-in takes them along
+    local id
+    if cl_read ps -o lsession= -p "${RD_D_PID[$1]}"; then
+        cl_trim "$CL_OUT"; id=$CL_OUT
+        if [[ $id =~ ^[A-Za-z0-9]+$ ]] && cl_read loginctl show-session "$id" -p Service --value && [ "$CL_OUT" = 'xrdp-sesman' ]; then cl_run loginctl terminate-session "$id" && return 0; fi
+    fi
+    cl_run kill -TERM "${RD_D_PID[$1]}"
+}
+
+cl_rdp_end_open() {
+    # Ends the RDP desktops that are open: after a restart of the service nobody could get back to them
+    local i n=0
+    cl_rdp_read_open
+    [ "${#RD_D_PID[@]}" -gt 0 ] || return 0
+    for i in "${!RD_D_PID[@]}"; do cl_rdp_end_one "$i"; done
+    [ "$CL_DRYRUN" != 1 ] || return 0
+    while [ "$n" -lt 12 ]; do
+        cl_rdp_read_open
+        [ "${#RD_D_PID[@]}" -gt 0 ] || return 0
+        sleep 0.5; n=$((n + 1))
+    done
+    for i in "${RD_D_PID[@]}"; do cl_run kill -KILL "$i"; done
+    return 0
+}
+
+cl_rdp_restart() {
+    # cl_rdp_restart PORT - both halves of the service, after the desktops that are open have been ended. 1 and RD_WHY
+    cl_rdp_end_open
+    cl_run systemctl restart xrdp-sesman.service xrdp.service || { cl_rdp_log_why; RD_WHY="it could not be started${CL_OUT:+ (it says: $CL_OUT)}"; return 1; }
+    cl_rdp_up "$1" || { cl_rdp_log_why; RD_WHY="it was started, but port $1 does not answer${CL_OUT:+ (it says: $CL_OUT)}"; return 1; }
+}
+
+cl_rdp_boots() {
+    # cl_rdp_boots UNIT - does it start with the computer? For one that is blocked systemd only says "masked", and its link for the start is still there
+    local link
+    cl_unit_enabled "$1" && return 0
+    for link in "$RD_ROOT/etc/systemd/system/"*.wants/"$1"; do [ ! -L "$link" ] || return 0; done
+    return 1
+}
+
+cl_rdp_rh_need() {
+    # Where dnf brings the programs, before the question: what is missing, and can the package sources deliver it? -> the variables V_I_* of the VNC page, whose function
+    # cl_vnc_rh_install does the work then. 1: it cannot be done now, RD_WHY = why
+    local name word none
+    local -a own=() extra=()
+    V_I_FILES=(); V_I_NAMES=(); V_I_EPEL=0; V_I_EPEL_OWN=0; V_I_DESK=0; V_I_XINIT=0; V_I_SIZE=''; RD_WHY=''
+    [ "$RD_HAVE" = 1 ] || extra+=('xrdp')
+    [ "$RD_XORG" = 1 ] || extra+=('xorgxrdp')
+    # (its rules for SELinux: it comes along only as a recommended extra, and without it no desktop starts)
+    if [ "$CL_FAMILY" = 'rhel' ] && ! cl_pkg_installed xrdp-selinux; then extra+=('xrdp-selinux'); fi
+    if [ "$RD_DESK_STATE" = 'none' ]; then
+        V_I_DESK=1
+        for name in $V_RH_OWN; do [ "$CL_PKG" = 'dnf' ] || [ "$name" != 'libglvnd-gles' ] || continue; cl_pkg_installed "$name" || own+=("$name"); done
+        cl_pkg_installed icewm || extra+=('icewm')
+    fi
+    V_I_NAMES=(${own[@]+"${own[@]}"} ${extra[@]+"${extra[@]}"})
+    if [ "${#V_I_NAMES[@]}" -eq 0 ]; then RD_WHY='The package tool says that all of it is installed, but its files are not where they belong.'; return 1; fi
+    if cl_pkg_plan --no-install-recommends "${V_I_NAMES[@]}"; then V_I_SIZE=$CL_OUT; return 0; fi
+    RD_WHY=${CL_OUT:-The package tool did not say whether it has them.}
+    [[ $CL_OUT == 'The package sources of this computer do not have: '* && ${#extra[@]} -gt 0 ]] || return 1
+    # what is not there is made by the EPEL project for version 9
+    cl_vnc_nine || return 1
+    none=" ${CL_OUT#*' do not have: '} "; none=${none//./ }
+    for word in "${extra[@]}"; do if [[ $none == *" $word "* ]]; then V_I_EPEL=1; fi; done
+    [ "$V_I_EPEL" = 1 ] || return 1
+    if [ "${#own[@]}" -gt 0 ] && ! cl_pkg_plan --no-install-recommends "${own[@]}"; then RD_WHY=$CL_OUT; return 1; fi
+    if cl_pkg_installed epel-release; then
+        RD_WHY='The package source EPEL is set up on this computer, but it is switched off, or it did not answer. The toolbox does not switch on what somebody has switched off. To do that yourself: in the file /etc/yum.repos.d/epel.repo, below the line [epel], make enabled=1 out of enabled=0'
+        return 1
+    fi
+    if [ "$CL_ID" != 'rhel' ] && cl_pkg_plan epel-release; then V_I_EPEL_OWN=1; fi
+    V_I_SIZE='up to 20 MB to download'
+    if [ "$V_I_DESK" = 1 ]; then V_I_SIZE=$V_RH_SIZE_9; fi
+    return 0
+}
+
+cl_rdp_save_word() {
+    # cl_rdp_save_word -> CL_OUT: the names of the open desktops, for a question about ending them ('' when none is open)
+    CL_OUT=''
+    [ -z "$RD_OPEN" ] || CL_OUT="Open RDP desktops are closed for that ($RD_OPEN): the programs in them end, and work that is not saved is lost."
+}
+
+cl_rdp_newcomer() {
+    # 0 when somebody has an RDP desktop open now whom the question did not name (RD_OPEN: who was open then). RD_OPEN is read anew
+    local was=$RD_OPEN name
+    cl_rdp_read_open
+    while read -r name; do if [ -n "$name" ] && [[ ", $was, " != *", $name, "* ]]; then return 0; fi; done <<<"${RD_OPEN//, /$'\n'}"
+    return 1
+}
+
+cl_rdp_same_open() {
+    # After a yes: 1 when somebody has opened an RDP desktop while the question was on the screen (the question did not name that one). One that was closed meanwhile is no reason
+    cl_rdp_newcomer || return 0
+    cl_note INFO 'Not done' "Somebody has opened an RDP desktop while the question was on the screen. Open now: $RD_OPEN. Nothing was changed. Press the key again to see the new question."
+    return 1
+}
+
+# ---- F: force it on -------------------------------------------------------------------------
+
+cl_rdp_force() {
+    # "Force RDP on": everything on the list of fixes, after one question.
+    local fix n=0 text line size='' rh=0 port rc confirm='cl_confirm' small fw=0 noted=0 reload=0 new=0 noroot=0 password='' how first='' why=''
+    local -a plan=() pkgs=() did=() failed=() files=()
+    if cl_vnc_rh; then rh=1; fi
+    cl_busy 'Reading again what RDP needs on this computer...'
+    cl_rdp_read
+    cl_rdp_small; small=$CL_OUT
+    port=$RD_PORT
+    if [ "$RD_SYSTEMD" = 0 ] && [ "${#RD_FIXES[@]}" -gt 0 ]; then cl_note FAIL 'Not changed' 'The toolbox runs the RDP service through systemd, and this system starts its services in another way. Nothing was changed.'; return 0; fi
+    if { [ "$RD_LISTEN" = 'gnome' ] || [ "$RD_LISTEN" = 'other' ]; } && [ "$RD_FREE" = 0 ]; then
+        text="end that program, or give it another port."
+        [ "$RD_LISTEN" != 'gnome' ] || text='switch it off in Settings > System > Remote Desktop, at the screen of the VM.'
+        cl_note FAIL 'Not changed' "Port $RD_PORT is taken by $RD_HOLD. Two programs cannot have the same port." "To use the RDP service of this page, first $text Then press F again. Nothing was changed."
+        return 0
+    fi
+    if [ "${#RD_FIXES[@]}" -eq 0 ]; then
+        if [ "${#RD_PROBLEMS[@]}" -gt 0 ]; then cl_note INFO 'Nothing the toolbox can set right by itself' "${RD_PROBLEMS[0]}" 'This one needs a person: the page says what it is. Nothing was changed.'
+        elif [ "$RD_SHUT" = 1 ]; then cl_note INFO 'Nothing the toolbox can set right by itself' "Everything RDP needs on this computer is in place, but the last desktop that it started closed again right after the sign-in. The toolbox does not know why. What the service wrote about it stands in $RD_SLOG." 'T tries whether it stays now. Nothing was changed.'
+        elif [ "$RD_UNREAD" -gt 0 ]; then cl_note INFO 'Nothing to do' 'The toolbox found nothing to set right. It could not read everything, though: look at the lines marked [ ?? ] on the page. Nothing was changed.'
+        else cl_note OK 'Nothing to do' "Everything RDP needs on this computer is in place: the service answers on port $RD_PORT. If a connection still does not arrive, the cause is outside this computer: the address, the lab network, or the settings of the lab platform." 'Nothing was changed.'; fi
+        return 0
+    fi
+    if { cl_rdp_fix restart || cl_rdp_fix start; } && cl_rdp_inside; then
+        cl_note FAIL 'Not from inside an RDP desktop' 'The RDP service has to be started anew, and you are working in a window of an RDP desktop. It would close, and the toolbox with it, before the work is done.' 'Start the toolbox from the console of the VM or over SSH, and press F there. Nothing was changed.'
+        return 0
+    fi
+
+    if cl_rdp_fix free && cl_rdp_inside_gnome; then
+        cl_note FAIL 'Not from inside this desktop' "GNOME's own remote desktop has to be switched off, and you seem to be working in a desktop that came over it. It would close, and the toolbox with it, before the work is done." 'Start the toolbox from the console of the VM or over SSH, and press F there. Nothing was changed.'
+        return 0
+    fi
+
+    # ---- the plan, fixed now from this reading, in the order of the work ----
+    if cl_rdp_fix password; then n=$((n + 1)); plan+=("$n. Ask you for a new password for your account ($CL_PERSON). It then holds for every sign-in on this computer, not only for RDP. U does not take it back. (CloudShare takes only a password with at least 8 characters and at least three of these kinds: capital letters, small letters, digits, signs. Enter the new one there, too: Edit environment > Edit users & access.)"); fi
+    if cl_rdp_fix install; then
+        text=''
+        if [ "$RD_HAVE" = 0 ]; then text='the RDP service (xrdp)'; elif [ "$RD_XORG" = 0 ]; then text='the part of the RDP service that draws the desktop (xorgxrdp)'; fi
+        [ "$RD_DESK_STATE" != 'none' ] || text+="${text:+ and }a small desktop ($small)"
+        if [ "$RD_HAVE" = 0 ]; then new=1; fi
+        if [ "$rh" = 1 ]; then
+            cl_busy 'Asking the package tool what is missing and where it comes from...'
+            if ! cl_rdp_rh_need; then cl_note FAIL 'Not changed' "RDP needs programs that are not on this computer: $text." "$RD_WHY" 'Nothing was changed.'; return 0; fi
+            line=''
+            if [ "$V_I_EPEL" = 1 ]; then
+                line=' They come from EPEL, the extra packages that the Fedora project makes for Red Hat and its relatives. EPEL becomes a package source of this computer and stays one, also after U.'
+                [ "$CL_ID" != 'rhel' ] || line+=' Red Hat gives no support for them.'
+            fi
+            size=$V_I_SIZE
+        else
+            [ "$RD_HAVE" = 1 ] || pkgs+=('xrdp')
+            [ "$RD_XORG" = 1 ] || pkgs+=('xorgxrdp')
+            cl_vnc_desk_pkgs
+            if [ "$RD_DESK_STATE" = 'none' ]; then for line in $CL_OUT; do pkgs+=("$line"); done
+            elif [ "$small" = 'Xfce' ] && [[ " $CL_OUT " == *' xubuntu-wallpapers '* ]] && ! cl_pkg_installed xubuntu-wallpapers; then
+                # (that desktop is there already, but without the picture behind its windows: it is black then)
+                pkgs+=('xubuntu-wallpapers'); text+=" and the background picture of $small"
+            fi
+            line=''
+            cl_busy 'Asking the package tool how big that is...'
+            if ! cl_pkg_plan --no-install-recommends "${pkgs[@]}"; then
+                cl_pkg_list_now "RDP needs programs that are not on this computer: $text." --no-install-recommends "${pkgs[@]}"
+                case $? in
+                    0) ;;
+                    1) return 0 ;;
+                    *) cl_note FAIL 'Not changed' "RDP needs programs that are not on this computer: $text." "$CL_OUT" 'No program was installed or changed.'; return 0 ;;
+                esac
+            fi
+            size=$CL_OUT
+            cl_busy 'Trying whether the package servers answer...'
+            if ! cl_vnc_pkg_servers; then
+                cl_note FAIL 'Not changed' "RDP needs programs that are not on this computer: $text ($size)." 'None of the package servers of this computer answers. In a closed lab network that is normal, and then nothing can be fetched from here.' 'Nothing was changed.'
+                return 0
+            fi
+        fi
+        [ "$RD_GDM" = 0 ] || [ "$RD_DESK_STATE" != 'none' ] || line+=' The screen of the VM keeps its sign-in screen and its desktop.'
+        n=$((n + 1)); plan+=("$n. Install $text: $size.$line It can take some minutes. These programs stay on the computer when you put the rest back.")
+    fi
+    # (a new service comes with a start file that has trouble beside another desktop of the same person: it gets the one of the toolbox as well)
+    if cl_rdp_fix desk; then
+        n=$((n + 1))
+        if [ "$RD_DESK_STATE" = 'older' ]; then plan+=("$n. Replace the start file of the RDP desktop with the one of this version ($RD_FILE). It shows $small.")
+        else plan+=("$n. Give RDP a start file that shows $small ($RD_FILE), and name it in $RD_SES. A person's own start file still comes first."); fi
+    fi
+    if cl_rdp_fix root; then n=$((n + 1)); noroot=1; plan+=("$n. Switch the sign-in of root over RDP off (AllowRootLogin=false in $RD_SES). The service came with it switched on."); fi
+    if cl_rdp_fix gate; then n=$((n + 1)); plan+=("$n. Let the screen of the VM and RDP be used by the same person at the same time: two lines go into the sign-in file of RDP ($RD_PAM) and two small files into /etc/xrdp."); fi
+    if cl_rdp_fix port; then n=$((n + 1)); plan+=("$n. Let the service listen for other computers: port=$port in $RD_INI."); fi
+    if cl_rdp_fix tls && [ "$RD_TLS" = 'group' ]; then n=$((n + 1)); plan+=("$n. Let the service read its own key (the account xrdp goes into the group ssl-cert), so that it uses the better encryption (TLS)."); fi
+    if cl_rdp_fix member; then n=$((n + 1)); plan+=("$n. Put you ($CL_PERSON) into the group $RD_GROUP. Only its members may sign in over RDP here."); fi
+    if cl_rdp_fix free; then
+        n=$((n + 1)); plan+=("$n. Switch off GNOME's own remote desktop (\"Remote Login\" in its settings), because it has port $port. Nobody can connect with it any more, and a connection that is open right now ends. U switches it on again.")
+        confirm='cl_confirm_no'
+    fi
+    if cl_rdp_fix start; then
+        text='Start the service'; [ -z "$RD_MASKED" ] || text='Take the block away and start the service'
+        [ "$new" = 0 ] || [ "$rh" = 1 ] || text='Start the service with its better encryption (TLS; the account xrdp goes into the group ssl-cert where it needs that for its key)'
+        # (this page opens no door for root: a service that it switches on lets everybody else in. One that runs already is somebody's choice)
+        if [ "$new" = 1 ] || [ "$RD_ROOT_IN" != 0 ]; then noroot=1; fi
+        # (desktops from before the service was stopped can still be open)
+        cl_rdp_save_word
+        n=$((n + 1)); plan+=("$n. $text, now and with every start of the computer. Everybody who has an account with a password here can then sign in over RDP (port $port), except root.${CL_OUT:+ $CL_OUT That cannot be put back.}")
+        [ -z "$CL_OUT" ] || confirm='cl_confirm_no'
+    fi
+    if cl_rdp_fix boot; then n=$((n + 1)); plan+=("$n. Make the service start with the computer."); fi
+    if cl_rdp_fix restart; then
+        cl_rdp_save_word
+        n=$((n + 1)); plan+=("$n. Restart the service.${CL_OUT:+ $CL_OUT That cannot be put back.}")
+        [ -z "$CL_OUT" ] || confirm='cl_confirm_no'
+    fi
+    if cl_rdp_fix firewall; then
+        n=$((n + 1))
+        if [ "$RD_FW_DENY" = 1 ]; then confirm='cl_confirm_no'; plan+=("$n. Open port $port in the firewall of this computer ($RD_FW) although one of its rules refuses it: $RD_FW_RULE. Somebody may have wanted that; U brings that rule back. The firewall stays on.")
+        else plan+=("$n. Open port $port for incoming connections in the firewall of this computer ($RD_FW${RD_FW_ZONES:+, zone $RD_FW_ZONES}). Only that one port; the firewall stays on."); fi
+    fi
+    "$confirm" 'Set up RDP on this computer now?' 'This is what the toolbox will do:' "${plan[@]}" 'U on this page puts back what the toolbox changes here. Installed programs and a new password stay.' || return 0
+
+    if { cl_rdp_fix restart || cl_rdp_fix start; } && ! cl_rdp_same_open; then return 0; fi
+
+    # ---- a password first: giving up here changes nothing ----
+    if cl_rdp_fix password; then
+        if ! cl_set_password "$CL_PERSON"; then
+            if [ -n "$CL_OUT" ]; then cl_note FAIL 'Not changed' "The password could not be set: ${CL_OUT:0:300}" 'Nothing else was changed.'
+            else cl_note INFO 'Nothing was changed' 'No password was given, and RDP needs one.'; fi
+            return 0
+        fi
+        password='Your account has a new password.'
+        did+=("$password")
+    fi
+
+    # ---- install (cannot be put back; the question said so) ----
+    if cl_rdp_fix install; then
+        rc=0
+        # (Ubuntu starts a new service as soon as it is installed. When this window is closed in the middle of that, there is a record already, and U switches the service off)
+        if [ "$new" = 1 ]; then
+            if cl_undo_begin rdp 'Remote desktop (RDP): installed and switched on' && first=$CL_UNDO_DIR && cl_undo_note service off && cl_undo_note unready 1 && cl_undo_end; then :
+            else cl_undo_drop; cl_note FAIL 'Not installed' 'The record for "Put it back" could not be made, so the toolbox installed nothing.' "$password"; return 0; fi
+        fi
+        if [ "$rh" = 1 ]; then local V_I_TITLE='Installing what RDP needs'; cl_vnc_rh_install || { rc=1; CL_OUT=$V_WHY; }
+        else cl_pkg_install 'Installing what RDP needs' --no-install-recommends "${pkgs[@]}" || rc=1; fi
+        if [ "$rc" != 0 ]; then
+            text=$CL_OUT
+            [ -z "$password" ] || text=${text//Nothing was changed/Nothing else was changed}
+            if [ -n "$first" ] && ! cl_unit_exists xrdp.service; then CL_UNDO_DIR=$first; cl_undo_drop; fi
+            cl_note FAIL 'Not installed' "$text" "${password:+$password }The other steps were not started: they need these programs."
+            return 0
+        fi
+        did+=('The programs were installed.')
+        cl_busy 'Reading the new settings...'
+        how=" ${RD_FIXES[*]} "
+        cl_rdp_read
+        # (on Red Hat and Rocky Linux a new service stays off until somebody switches it on: then there is nothing to put back yet)
+        if [ -n "$first" ] && [ "$RD_ACTIVE" = 0 ] && ! cl_rdp_boots xrdp.service; then CL_UNDO_DIR=$first; cl_undo_drop; first=''; fi
+        # (what only shows now, with the files of the new programs there; what the person has agreed to stays on the list)
+        for fix in desk gate; do if [[ $how == *" $fix "* ]] && ! cl_rdp_fix "$fix"; then how=${how/ $fix / }; fi; done
+        if [ "$RD_TLS" = 'group' ] && [[ $how != *' tls '* ]]; then how+='tls '; fi
+        read -ra RD_FIXES <<<"$how"
+        if [ "$CL_DRYRUN" != 1 ] && { [ "$RD_HAVE" = 0 ] || [ "$RD_CONF" = 0 ]; }; then cl_note FAIL 'Installed, but not set up' "The programs are there, but the settings of the RDP service ($RD_INI) could not be read. Nothing else was changed." "$password"; return 0; fi
+    fi
+
+    # ---- the record for "Put it back": every file the steps write, before the first of them ----
+    text=${did[*]-}
+    if [ "$new" = 1 ] && [ "$RD_ACTIVE" = 1 ]; then text+=' The RDP service runs already, with the settings that it came with.'; fi
+    [ -z "$text" ] || text="What was done before that: $text"
+    if ! cl_undo_begin rdp "Remote desktop (RDP): set up on port $port"; then cl_note FAIL 'Not set up' 'The record for "Put it back" could not be made, so the toolbox changed no settings.' "$text"; return 0; fi
+    if cl_rdp_fix desk; then files+=("$RD_ROOT$RD_FILE"); fi
+    if cl_rdp_fix desk || [ "$noroot" = 1 ]; then files+=("$RD_ROOT$RD_SES"); fi
+    if cl_rdp_fix port; then files+=("$RD_ROOT$RD_INI"); fi
+    if cl_rdp_fix gate; then cl_undo_note gate 1; noted=1; fi
+    if cl_rdp_fix tls && [ "$RD_TLS" = 'group' ]; then cl_undo_note group 'xrdp ssl-cert'; noted=1; fi
+    if cl_rdp_fix member; then cl_undo_note member "$CL_PERSON $RD_GROUP"; noted=1; fi
+    # (how the service was: off | stopped: only not running, it does start with the computer | noboot: the other way round. Right after an installation it can
+    # run already, but it was not there before)
+    if [ "$new" = 1 ]; then cl_undo_note service off; noted=1
+    elif cl_rdp_fix start; then
+        # (one that was blocked can still run, and it can start with the computer again as soon as the block is gone)
+        line='off'; if cl_rdp_boots xrdp.service; then line='stopped'; fi
+        if [ "$RD_ACTIVE" = 1 ]; then case $line in off) line='noboot' ;; *) line='' ;; esac; fi
+        if [ -n "$line" ]; then cl_undo_note service "$line"; noted=1; fi
+        if [ "$line" = 'off' ] && cl_rdp_boots xrdp-sesman.service; then cl_undo_note sesman boots; fi
+    elif cl_rdp_fix boot; then cl_undo_note service noboot; noted=1; fi
+    [ -z "$RD_MASKED" ] || { cl_undo_note masked "$RD_MASKED"; noted=1; }
+    # (gnome: enabled | started: it runs, but does not start with the computer)
+    if cl_rdp_fix free; then line='enabled'; cl_unit_enabled gnome-remote-desktop.service || line='started'; cl_undo_note gnome "$line"; noted=1; fi
+    if cl_rdp_fix firewall; then
+        cl_fw_look
+        cl_fw_note "$port" tcp any '' bans; fw=$?
+        case $fw in
+            0) noted=1 ;;
+            2) ;;                                   # (somebody has opened it while the question was on the screen)
+            *)
+                line=$CL_OUT; cl_undo_drop
+                cl_note FAIL 'Not set up' "Port $port cannot be opened in the firewall of this computer: $line. So the toolbox changed no settings." "$text"
+                return 0
+                ;;
+        esac
+    fi
+    if [ "${#files[@]}" -gt 0 ] && ! cl_undo_save "${files[@]}"; then cl_undo_drop; cl_note FAIL 'Not set up' 'A copy of the settings as they are now could not be saved, so the toolbox changed no settings.' "$text"; return 0; fi
+    if [ "$noted" = 0 ] && [ "${#files[@]}" -eq 0 ]; then cl_undo_drop; else cl_undo_end; fi
+    # (this record says what the one from before the installation says, and more)
+    if [ -n "$first" ]; then CL_UNDO_DIR=$first; cl_undo_drop; fi
+
+    # ---- the steps; one that fails is written down and the next still runs ----
+    if cl_rdp_fix desk; then
+        cl_busy 'Setting up the RDP desktop...'
+        cl_rdp_desk_text
+        if ! cl_write_file "$RD_ROOT$RD_FILE" 0755 "$CL_OUT"; then failed+=("The start file $RD_FILE could not be written.")
+        elif cl_rdp_set "$RD_SES" globals DefaultWindowManager "$RD_FILE"; then reload=1; did+=("RDP shows $small now.")
+        else failed+=("RDP does not show $small yet: $RD_WHY."); fi
+    fi
+    if [ "$noroot" = 1 ]; then if cl_rdp_set "$RD_SES" security AllowRootLogin false; then reload=1; if cl_rdp_fix root; then did+=('Root cannot sign in over RDP.'); fi; else failed+=("The sign-in of root over RDP could not be switched off: $RD_WHY."); fi; fi
+    if cl_rdp_fix gate; then
+        if cl_rdp_gate_on; then did+=('You can use the screen of the VM and RDP at the same time.'); else failed+=("The screen of the VM and RDP can still get in each other's way: $RD_WHY."); fi
+    fi
+    if cl_rdp_fix port; then
+        if cl_rdp_set "$RD_INI" globals port "$port"; then did+=('The service listens for other computers now.'); else failed+=("The service still listens for this computer only: $RD_WHY."); fi
+    fi
+    if cl_rdp_fix tls && [ "$RD_TLS" = 'group' ]; then
+        if cl_run gpasswd -a xrdp ssl-cert; then did+=('The service can read its key now (better encryption).'); else failed+=('The service still cannot read its key.'); fi
+    fi
+    if cl_rdp_fix member; then
+        if cl_run gpasswd -a "$CL_PERSON" "$RD_GROUP"; then did+=("You are in the group $RD_GROUP now."); else failed+=("You could not be put into the group $RD_GROUP."); fi
+    fi
+    if cl_rdp_fix boot; then
+        if cl_run systemctl enable xrdp.service; then did+=('The RDP service starts with the computer now.'); else failed+=('The RDP service still does not start with the computer.'); fi
+    fi
+    if cl_rdp_fix free; then
+        if cl_run systemctl disable --now gnome-remote-desktop.service; then did+=("GNOME's own remote desktop was switched off."); else failed+=("GNOME's own remote desktop could not be switched off, so port $port is still taken."); fi
+    fi
+    if cl_rdp_fix start; then
+        cl_busy 'Starting the RDP service...'
+        rc=0
+        why=''
+        for line in $RD_MASKED; do cl_run systemctl unmask "$line" || { rc=1; why=$CL_OUT; }; done
+        cl_run systemctl enable xrdp.service || { rc=1; why=$CL_OUT; }
+        # (Ubuntu starts it right after the installation, with the settings from before the steps above. Nobody can have a desktop open yet)
+        if [ "$rc" = 0 ] && cl_rdp_restart "$port"; then did+=("The RDP service runs on port $port, and starts with the computer.")
+        else [ "$rc" = 0 ] || { cl_clean "${why:0:200}"; RD_WHY="this computer refused to switch it on${CL_OUT:+ (it says: $CL_OUT)}"; }; failed+=("The RDP service is not in order: $RD_WHY."); fi
+    elif cl_rdp_fix restart; then
+        cl_busy 'Restarting the RDP service...'
+        if cl_rdp_restart "$port"; then did+=('The RDP service was restarted.'); else failed+=("The RDP service is not in order: $RD_WHY."); fi
+    elif [ "$reload" = 1 ]; then cl_rdp_reload; fi
+    if cl_rdp_fix firewall; then
+        cl_busy 'Opening the port in the firewall...'
+        if [ "$fw" = 2 ]; then did+=("Port $port is open in the firewall of this computer already.")
+        elif cl_fw_open "$port" 'RDP (CyberLAB toolbox)' tcp any; then did+=("Port $port was opened in the firewall of this computer ($RD_FW).")
+        else failed+=("Port $port could not be opened in the firewall ($RD_FW).${CL_OUT:+ It said: ${CL_OUT:0:200}}"); fi
+    fi
+
+    # ---- look again and say what is ready ----
+    cl_busy 'Checking again...'
+    cl_rdp_read
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed. The log lists what the toolbox would have done.'; return 0; fi
+    text=$(printf '%s\n' ${did[@]+"${did[@]}"})
+    if [ "${#failed[@]}" -eq 0 ] && [ "${#RD_PROBLEMS[@]}" -eq 0 ] && [ "$RD_UNREAD" -eq 0 ]; then
+        cl_rdp_address; line=$CL_OUT
+        how='those of your Linux account'; [ "$RD_ROOTSELF" = 0 ] || how='those of a Linux account of this computer (not root)'
+        cl_note OK 'RDP is on' "$text" "Connect to ${line:-this computer} with RDP. In CloudShare: choose RDP as the connection type. The user name and the password are $how." 'T tries your password, W shows whether a connection from outside arrives. U puts this back; the installed programs stay.'
+    elif [ "${#failed[@]}" -eq 0 ] && [ "${#RD_PROBLEMS[@]}" -eq 0 ]; then
+        cl_note WARN 'Done, but not everything could be read' "$text" 'What the page could not read is marked [ ?? ] there. So the toolbox cannot say that RDP is ready.' 'T tries your password, W shows whether a connection from outside arrives. U puts this back; the installed programs stay.'
+    else
+        line=$(printf '%s\n' ${failed[@]+"${failed[@]}"})
+        [ -n "$line" ] || line="Still open: ${RD_PROBLEMS[0]}"
+        cl_note WARN 'Not everything is done' "$text" "$line" 'The page shows how things stand now. Every step is in the log (Toolbox > What the toolbox did).'
+    fi
+    return 0
+}
+
+cl_rdp_gate_on() {
+    # Writes the two lines and the two files (the caller has made the note "gate" in a record). 1 and RD_WHY
+    local name
+    RD_WHY=''
+    cl_rdp_gate_read
+    if [ "$CL_DRYRUN" = 1 ] && [ "$RD_GATE" = 'later' ]; then cl_log DRY "two lines into $RD_PAM, and the two files they name"; return 0; fi
+    case $RD_GATE in ok | '') return 0 ;; missing) ;; *) RD_WHY="the sign-in file $RD_PAM is not the usual one, so it was left as it is"; return 1 ;; esac
+    # (first the two files, then the lines that name them)
+    for name in login session; do
+        cl_rdp_gate_text "$name"
+        cl_write_file "$RD_ROOT/etc/xrdp/cyberlab-$name.conf" 0644 "$CL_OUT" || { RD_WHY="the file /etc/xrdp/cyberlab-$name.conf could not be written"; return 1; }
+    done
+    cl_vnc_put_file "$RD_ROOT$RD_PAM" "$RD_GATE_NEW" || { RD_WHY="the file $RD_PAM could not be written"; return 1; }
+    RD_GATE='ok'
+}
+
+cl_rdp_gate_off() {
+    # Put back: takes the toolbox's own lines out of the file again, whatever else stands there, and the two files away. 1 and RD_WHY
+    local name line old out='' n=0 file="$RD_ROOT$RD_PAM"
+    if [ -s "$file" ]; then
+        cl_vnc_text "$file" || { RD_WHY="the file $RD_PAM could not be read"; return 1; }
+        old=$CL_OUT
+        while IFS= read -r line; do case $line in "$RD_GATE_MARK" | "$RD_GATE_1" | "$RD_GATE_2") n=1 ;; *) out+="$line"$'\n' ;; esac; done <<<"${old%$'\n'}"
+        [ "$n" = 0 ] || cl_vnc_put_file "$file" "$out" || { RD_WHY="the file $RD_PAM could not be written"; return 1; }
+    fi
+    for name in login session; do
+        file="$RD_ROOT/etc/xrdp/cyberlab-$name.conf"
+        [ ! -e "$file" ] || cl_run rm -f -- "$file" || { RD_WHY="the file /etc/xrdp/cyberlab-$name.conf could not be taken away"; return 1; }
+    done
+    return 0
+}
+
+# ---- R, T, W, U -----------------------------------------------------------------------------
+
+cl_rdp_restart_key() {
+    # R: the service, by hand
+    local confirm='cl_confirm'
+    if [ "$RD_HAVE" = 0 ]; then cl_note INFO 'RDP is not installed' 'There is no service to restart yet. F installs it and switches it on.'; return 0; fi
+    if [ -n "$RD_MASKED" ]; then cl_note INFO 'Not restarted' 'Somebody has blocked the service, so that it cannot start. F takes the block away and starts it.'; return 0; fi
+    if [ "$RD_ACTIVE" = 0 ]; then cl_note INFO 'Not restarted' 'The RDP service is not running. F starts it, and makes it start with the computer.'; return 0; fi
+    cl_rdp_read_open
+    if cl_rdp_inside; then cl_note INFO 'Not from inside an RDP desktop' 'You are working in a window of an RDP desktop. A restart would close it, and the toolbox with it. Start the toolbox from the console of the VM or over SSH, and press R there.'; return 0; fi
+    cl_rdp_save_word
+    [ -z "$CL_OUT" ] || confirm='cl_confirm_no'
+    "$confirm" 'Restart the RDP service now?' 'Everybody who is connected over RDP is cut off.' "$CL_OUT" || return 0
+    cl_rdp_same_open || return 0
+    cl_busy 'Restarting the RDP service...'
+    if ! cl_rdp_restart "$RD_PORT"; then cl_note FAIL 'Not in order' "The RDP service is not in order: $RD_WHY."; return 0; fi
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    cl_note OK 'Restarted' "The RDP service was restarted and answers on port $RD_PORT."
+}
+
+cl_rdp_own_try() {
+    # cl_rdp_own_try NAME LINES - what the log of the service that signs people in says, behind its first LINES lines, about the sign-in of T itself -> CL_OUT: password | group |
+    # denied | nodesk. 1: nothing. The test program has no address there and a try from outside has one; and each line is recognised by how it begins, because somebody outside
+    # can type any words as a name
+    local line why='' re='^\[[^]]*\] \[[A-Z]+ *\] (.*)$'
+    while IFS= read -r line; do
+        [[ $line =~ $re ]] || continue
+        # (all but the time at the end is compared: the name that somebody types outside can be "anna ip=unknown time=1")
+        case ${BASH_REMATCH[1]% time=*} in
+            "AUTHFAIL: user=$1 ip=unknown" | "AUTHFAIL: user=$1 ip=<unknown>") why='password' ;;
+            "Username okay but group problem for user: $1") why='group' ;;
+            "Access denied for user $1 by "*) why='denied' ;;
+            'X server failed to start'* | 'Timed out waiting for X server'* | 'Error starting X server'*) why='nodesk' ;;
+        esac
+    done < <(LC_ALL=C tail -n "+$(($2 + 1))" -- "$RD_SLOG" 2>/dev/null | tr -d '\000\r')
+    CL_OUT=$why
+    [ -n "$why" ]
+}
+
+cl_rdp_try() {
+    # T: one real sign-in as the person, with xrdp's own test program: the same way as a connection from outside, from the password to the desktop. The password goes in on the
+    # program's standard input; it is on no command line, in no file and not in the log. A desktop that opens for the test is closed again; one that was open before stays.
+    local name=$CL_PERSON fd_in fd_out pid rc end line said='' disp='' result='' was i lines small how seen text
+    local -a args=(-t Xorg -F 0)
+    cl_rdp_small; small=$CL_OUT
+    if [ "$RD_HAVE" = 0 ]; then cl_note INFO 'RDP is not installed' 'There is nothing to sign in to yet. F installs it and switches it on.'; return 0; fi
+    if [ "$RD_ROOTSELF" = 1 ]; then cl_note INFO 'Not for root' 'You work as root itself. This page never tries or opens a sign-in for root. Start the toolbox from your own account with sudo, then T tries that one.'; return 0; fi
+    if ! cl_have xrdp-sesrun; then cl_note INFO 'Not possible here' 'The test program of the RDP service (xrdp-sesrun) is not on this computer. Try the sign-in from another computer and watch it with W.'; return 0; fi
+    if ! cl_unit_active xrdp-sesman.service; then cl_note INFO 'The RDP service is not running' 'So a sign-in cannot be tried. F starts it.'; return 0; fi
+    case $RD_PW in none | locked) cl_note INFO 'Nothing to try' 'Your account has no password that works, and RDP needs one. F asks you for a new one.'; return 0 ;; esac
+    cl_ask_secret "Password of $name (one real sign-in; a wrong password counts as a wrong try)" || return 0
+    if [ -z "$CL_SECRET" ]; then cl_note INFO 'Not tried' 'No password was typed.'; return 0; fi
+    if [ "$CL_DRYRUN" = 1 ] && [ -z "$RD_ROOT" ]; then CL_SECRET=''; cl_note INFO 'Trial run' 'T opens a real desktop for a moment, so a trial run leaves it out.'; return 0; fi
+    # (xrdp 0.9 on Ubuntu 24.04: this half of the service listens on the IPv6 address of the computer itself only)
+    if cl_listen_read; then
+        cl_listen_find tcp 3350
+        # (only of the service itself: whoever else listens there must not get the password)
+        for i in ${CL_L_HITS[@]+"${CL_L_HITS[@]}"}; do
+            if cl_rdp_ours "$i" xrdp-sesman && [[ ${CL_L_ADDR[i]} == *::1* && ${CL_L_ADDR[i]} != *127.* ]]; then args=(-s ::1 "${args[@]}"); break; fi
+        done
+    fi
+    cl_rdp_read_open
+    was=' '
+    for i in "${!RD_D_DISP[@]}"; do if [ "${RD_D_USER[i]}" = "$name" ]; then was+="${RD_D_DISP[i]} "; fi; done
+    lines=$(wc -l <"$RD_SLOG" 2>/dev/null) || lines=0
+    [[ $lines =~ ^[0-9]+$ ]] || lines=0
+    cl_log INFO "rdp: T, one sign-in as $name with a typed password (the password is not written down)"
+    cl_busy 'Signing in...'
+    coproc RD_RUN { LC_ALL=C exec timeout -k 2 40 xrdp-sesrun "${args[@]}" "$name" 2>&1; }
+    pid=$RD_RUN_PID
+    # (copies of the two ends: the shell takes its own away as soon as the program is gone)
+    exec {fd_out}<&"${RD_RUN[0]}" {fd_in}>&"${RD_RUN[1]}"
+    { printf '%s\n' "$CL_SECRET" >&"$fd_in"; } 2>/dev/null
+    CL_SECRET=''
+    end=$((SECONDS + 30))
+    while [ "$SECONDS" -lt "$end" ]; do
+        cl_next_line "$fd_out" 0.2; rc=$?
+        if [ -n "$CL_LINE" ]; then
+            said=$CL_LINE
+            if [[ $CL_LINE =~ ok.*display=:([0-9]+) ]]; then disp=${BASH_REMATCH[1]}; break; fi
+            case $CL_LINE in *'denied'* | *'Login failed'* | *'rror'*) break ;; esac
+        fi
+        if [ "$rc" != 0 ] && [ "$rc" -le 128 ]; then break; fi
+        # (0.10 asks once more after a wrong password, and only the log of the service says that it was wrong)
+        # (that an X server did not start stands there without a name: it can be the one of somebody else, so the program itself has to end)
+        if [ "$rc" != 0 ] && cl_rdp_own_try "$name" "$lines" && [ "$CL_OUT" != 'nodesk' ]; then break; fi
+    done
+    # (first the program, then its input: with an empty input it would try once more, with an empty password)
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    exec {fd_in}>&- {fd_out}<&-
+    if [ -n "$disp" ] && [[ $was == *" $disp "* ]]; then result='open'
+    elif [ -n "$disp" ]; then
+        # it is in. Does the desktop come up, and does it stay? The 5 seconds count from the moment at which it is there. (0.9 says "ok" before its X server has started, and
+        # gives up after 10 seconds without one; after that it says "exited quickly" as well)
+        cl_busy 'Signed in. Looking whether the desktop stays open...'
+        seen=0; end=$((SECONDS + 13))
+        while [ -z "$result" ] && [ "$SECONDS" -lt "$end" ]; do
+            sleep 0.5
+            line=$(LC_ALL=C tail -n "+$((lines + 1))" -- "$RD_SLOG" 2>/dev/null |
+                grep -m 1 -E "^\[[^]]*\] \[[A-Z]+ *\] (Window manager \(pid [0-9]+, display $disp\) exited quickly|Timed out waiting for X server on display $disp )")
+            case $line in
+                *'] Timed out'*) result='nodesk' ;;
+                ?*) result='closed' ;;
+                *)
+                    cl_rdp_read_open
+                    if [[ " ${RD_D_DISP[*]-} " == *" $disp "* ]]; then
+                        seen=$((seen + 1)); end=$((end > SECONDS + 3 ? end : SECONDS + 3))
+                        [ "$seen" -lt 10 ] || result='stays'
+                    fi
+                    ;;
+            esac
+        done
+        if [ -z "$result" ]; then if [ "$seen" = 0 ]; then result='nodesk'; else result='closed'; fi; fi
+        if [ "$result" = 'stays' ]; then
+            cl_rdp_read_open
+            for i in "${!RD_D_DISP[@]}"; do if [ "${RD_D_DISP[i]}" = "$disp" ] && [ "${RD_D_USER[i]}" = "$name" ]; then cl_rdp_end_one "$i"; break; fi; done
+            for ((i = 0; i < 12; i++)); do
+                cl_rdp_read_open
+                [[ " ${RD_D_DISP[*]-} " == *" $disp "* ]] || break
+                sleep 0.5
+            done
+        fi
+    fi
+    cl_log INFO "rdp: T, result: ${result:-not signed in}"
+    how='Name, password and desktop are right. W shows whether a connection from another computer arrives.'
+    case $result in
+        stays) cl_note OK 'Signed in, and the desktop came up' "The password is right, and RDP started a desktop for $name that stayed open for the 5 seconds of the test. The toolbox has closed it again." "$how" ;;
+        open) cl_note OK 'Signed in' "The password is right, and RDP leads $name to the desktop that is open already. It was not touched." "$how" ;;
+        closed)
+            text="The toolbox does not know why. What the service wrote about it stands in $RD_SLOG."
+            if cl_rdp_fix desk; then text="F gives RDP a start file that shows $small and stays."; elif [ "$RD_DESK_STATE" = 'theirs' ]; then text="What starts there is decided by $RD_DESK_WHY."; fi
+            cl_note WARN 'The password is right, but the desktop closed again' "RDP let $name in, and the desktop ended at once." "$text"
+            ;;
+        *)
+            cl_rdp_own_try "$name" "$lines"; line=$CL_OUT
+            # (what the test program itself says about it)
+            case $result$said in nodesk* | *'X server'*) line='nodesk' ;; *'enied'* | *'Login failed'*) line=${line:-password} ;; esac
+            case $line in
+                group)
+                    text='F puts you into it.'; [ "$RD_MEMBER" = 'missing' ] || text='The page says what to do.'
+                    cl_note WARN 'Not signed in' "The password is right, but $name may not sign in over RDP: only members of the group ${RD_GROUP:-in the settings} may. $text"
+                    ;;
+                denied) cl_note WARN 'Not signed in' "The settings of xrdp ($RD_SES) do not let $name in." ;;
+                password) cl_note WARN 'Not signed in' 'RDP refused this name and password. Most often the password is wrong. An account that is locked or whose password has run out looks the same.' ;;
+                nodesk) cl_note WARN 'The password is right, but no desktop could be started' 'The part that draws the desktop did not come up. F looks whether something is missing.' "What the service wrote about it stands in $RD_SLOG." ;;
+                *) cl_hide "${said:0:300}"; cl_clean "$CL_OUT"; cl_note WARN 'Not signed in' "The sign-in ended in a way the toolbox does not know.${CL_OUT:+ The test program said: ${CL_OUT:0:200}}" ;;
+            esac
+            ;;
+    esac
+    return 0
+}
+
+cl_rdp_say() {
+    # cl_rdp_say LINE HALF - for W: one line of the logs in plain words -> RD_SAY. 1: nothing for a person. RD_FROM keeps who the lines belong to. HALF 2: a line of the
+    # second half of the service. What connects there is the first half (xrdp 0.9 writes that down like a connection)
+    cl_rdp_log_line "$1"
+    [ -n "$RD_EV" ] || return 1
+    if [ "$RD_EV$2" = 'arrive2' ]; then return 1; fi
+    case $RD_EV in arrive | talk) RD_FROM=${RD_EV_ADDR:-127.0.0.1} ;; esac
+    # (RD_FROM '': the connection was there before the toolbox began to watch. xrdp shows its sign-in window first, and the name is typed there)
+    RD_OUT=1; if [ -n "$RD_FROM" ] && cl_rdp_self "$RD_FROM"; then RD_OUT=0; fi
+    case $RD_EV in
+        arrive)
+            RD_SAY="A connection arrived from $RD_FROM."
+            if [ "$RD_OUT" = 0 ]; then RD_SAY='A connection arrived from this computer itself.'; RD_W_SELF=$((RD_W_SELF + 1)); else RD_W_ARR=$((RD_W_ARR + 1)); fi
+            RD_RANK=1
+            ;;
+        talk) RD_SAY='It speaks RDP.'; RD_RANK=2; if [ "$RD_OUT" = 1 ] && [ "$RD_W_ARR" = 0 ]; then RD_W_ARR=1; fi ;;
+        broke) RD_SAY='It broke off while the encryption was being agreed.'; RD_RANK=2 ;;
+        wrong)
+            # (what was typed as a name is shown only when it is one: it can be a password in the wrong field. A long one was cut)
+            if [[ ${#RD_EV_NAME} -ge 40 || $RD_EV_NAME == -* ]]; then RD_EV_NAME=''
+            elif [ -n "$RD_EV_NAME" ] && ! cl_read getent passwd "$RD_EV_NAME"; then RD_EV_NAME='there is no account of that name here'
+            elif [ "${CL_OUT%%:*}" != "$RD_EV_NAME" ]; then RD_EV_NAME=''; fi          # (a number finds the account with that number)
+            RD_SAY="The name or the password was not accepted${RD_EV_NAME:+ ($RD_EV_NAME)}."; RD_RANK=3
+            ;;
+        denied) RD_SAY="The password was right, but ${RD_EV_NAME:-this account} may not sign in over RDP."; RD_RANK=4 ;;
+        closed) RD_SAY='The desktop closed again right after the sign-in.'; RD_RANK=5 ;;
+        in) RD_SAY="Signed in${RD_EV_NAME:+: $RD_EV_NAME}."; RD_RANK=5 ;;
+        nodesk) RD_SAY='The sign-in worked, but no desktop could be started.'; RD_RANK=6 ;;
+        desk) RD_SAY="The desktop opened${RD_EV_NAME:+ for $RD_EV_NAME}."; RD_RANK=7 ;;
+    esac
+    RD_SAY="${RD_EV_WHEN##* }  $RD_SAY"
+    return 0
+}
+
+cl_rdp_wait() {
+    # W: follows the two logs of the service for up to RD_WAIT seconds, or until a key, and says in plain words what arrives. It only reads.
+    local secs=60 fd pid rc end left last=-1 began shown='' text i addr RD_FROM='' RD_SAY='' RD_OUT=0 RD_RANK=0 best=0 closed=0 half=1
+    local -a seen=()
+    if [[ $RD_WAIT =~ ^[0-9]{1,3}$ ]] && [ "$RD_WAIT" -gt 0 ]; then secs=$RD_WAIT; fi
+    if [ "$RD_HAVE" = 0 ]; then cl_note INFO 'RDP is not installed' 'No connection can arrive yet. F installs it and switches it on.'; return 0; fi
+    if [ "$RD_ACTIVE" = 0 ]; then cl_note INFO 'The RDP service is not running' 'So no connection can arrive. F starts it.'; return 0; fi
+    if [ ! -r "$RD_LOG" ]; then cl_note INFO 'Cannot watch' "The log of the RDP service ($RD_LOG) could not be read, so the toolbox cannot show what arrives."; return 0; fi
+    cl_rdp_address; addr=$CL_OUT
+    cl_drain_keys
+    RD_W_ARR=0; RD_W_SELF=0
+    cl_log INFO "rdp: W, following the logs of the RDP service for $secs seconds"
+    # (tail names the file before the lines of another one: ==> FILE <==)
+    exec {fd}< <(LC_ALL=C exec timeout $((secs + 15)) tail -v -n 0 -F -- "$RD_LOG" "$RD_SLOG" 2>/dev/null </dev/null)
+    pid=${!:-}
+    began=$SECONDS; end=$((SECONDS + secs))
+    while :; do
+        left=$((end - SECONDS))
+        [ "$left" -gt 0 ] || break
+        if [ "$left" != "$last" ] && { [ "$CL_MODE" = 'tui' ] || [ "$last" = -1 ]; }; then
+            cl_busy "Waiting for an RDP connection: $left seconds left. Connect now, with RDP to ${addr:-this computer}, or in CloudShare with the connection type RDP. Any key stops.${shown:+
+$shown}"
+        fi
+        [ "$last" != -1 ] || cl_drain_keys 0.5
+        last=$left
+        cl_next_line "$fd" 0.2; rc=$?
+        if [ "$rc" = 0 ]; then
+            if [[ $CL_LINE == '==> '*' <==' ]]; then half=1; [ "$CL_LINE" != "==> $RD_SLOG <==" ] || half=2
+            elif cl_rdp_say "${CL_LINE//[$'\r\t']/ }" "$half"; then
+                [ "$RD_OUT" = 0 ] || [ "$RD_RANK" -le "$best" ] || best=$RD_RANK
+                [ "$RD_EV" != 'closed' ] || closed=1
+                seen+=("$RD_SAY")
+                shown=''
+                for ((i = ${#seen[@]} - 5; i < ${#seen[@]}; i++)); do [ "$i" -lt 0 ] || shown+="${seen[i]}"$'\n'; done
+                [ "$CL_MODE" = 'tui' ] || cl_busy "$RD_SAY"
+                last=-2
+            fi
+        elif [ "$rc" -le 128 ]; then break; fi
+        if [ "$CL_TESTMODE" != 1 ] && cl_key 0.05; then break; fi
+        [ "$CL_GONE" != 1 ] || break
+    done
+    exec {fd}<&-
+    [ -z "$pid" ] || kill "$pid" 2>/dev/null
+    secs=$((SECONDS - began)); [ "$secs" -ge 1 ] || secs=1
+    if [ "${#seen[@]}" -eq 0 ]; then
+        if cl_rdp_let_in; then text='The service listens, and nothing on this computer keeps other computers away. So if somebody tried in that time, the try never got to this computer: a wrong address, the lab network, or the settings of the lab platform (the end of the page names those of CloudShare).'
+        else text='If somebody tried in that time, the try got lost before the service saw it: either on this computer (see the firewall line and the lines marked [FAIL], [WARN] or [ ?? ] on the page), or outside of it (a wrong address, the lab network, the settings of the lab platform).'; fi
+        cl_note INFO 'Nothing arrived' "No connection reached the RDP service in $secs seconds." "$text"
+        return 0
+    fi
+    shown=''
+    for ((i = ${#seen[@]} - 8; i < ${#seen[@]}; i++)); do [ "$i" -lt 0 ] || shown+="${seen[i]}"$'\n'; done
+    if [ "$RD_W_ARR" = 0 ] && [ "$best" != 0 ]; then text='This connection was there before the toolbox began to watch, so it cannot say where it came from. To see that, connect once more while it watches.'
+    elif [ "$RD_W_ARR" = 0 ]; then text='All of this came from this computer itself. Nothing arrived from another computer.'
+    elif [ "$closed" = 1 ]; then
+        text='Connections from outside arrive and sign in, but the desktop closes again.'
+        if cl_rdp_fix desk; then text+=' F gives RDP a start file that stays.'; fi
+    else
+        case $best in
+            7 | 5) text='The way from outside is open, and the sign-in works.' ;;
+            6) text='The way from outside is open, and the sign-in works, but the desktop does not come up.' ;;
+            4) text='The way from outside is open, and the password was right, but that account is not let in over RDP. Sign in with another one.' ;;
+            3) text='The way from outside is open. The sign-in is what fails: name and password must be the ones of the Linux account (in CloudShare: the ones that are entered there for this VM).' ;;
+            2) text='The way from outside is open, and the other side speaks RDP, but nobody has signed in yet. Does Remote Desktop Connection ask about the certificate? Say Yes there. Does a window "Login to ..." stand there? Type the name and the password. A program that insists on NLA (a sign-in before the desktop) breaks off, too: switch NLA off in the settings of that program.' ;;
+            *) text='The way from outside is open: a connection arrived. It did not speak RDP, or broke off at once.' ;;
+        esac
+    fi
+    cl_note OK 'This arrived' "$shown" "$text"
+    return 0
+}
+
+cl_rdp_back_cuts() {
+    # cl_rdp_back_cuts RECORD_DIR - 0 when the service is stopped or restarted for putting that record back: the RDP desktops that are open are closed then
+    if cl_undo_get "$1" service && [ "$CL_OUT" != 'noboot' ]; then return 0; fi
+    # (the port and the key are read only when it starts, the rest again at any time)
+    cl_undo_get "$1" group || grep -Fq "$RD_INI"$'\t' "$1/files.tsv" 2>/dev/null
+}
+
+cl_rdp_putback() {
+    # U: puts back what this page changed (the records of the tag "rdp"), newest first
+    local i text='' warn='' more='' epel='' bad='' n=0 cuts=0 confirm='cl_confirm'
+    local -a dirs=()
+    cl_undo_list
+    for i in "${!CL_U_DIR[@]}"; do
+        [ "${CL_U_TAG[i]}" = 'rdp' ] || continue
+        dirs+=("${CL_U_DIR[i]}")
+        if cl_rdp_back_cuts "${CL_U_DIR[i]}"; then cuts=1; fi
+        if cl_undo_get "${CL_U_DIR[i]}" gnome; then more="GNOME's own remote desktop is switched on again."; fi
+        text+="${text:+$'\n'}- ${CL_U_WHEN[i]}  ${CL_U_TEXT[i]}"
+    done
+    if [ "${#dirs[@]}" -eq 0 ]; then cl_note INFO 'Nothing to put back' 'This page has not changed anything on this computer (or everything is back already).'; return 0; fi
+    cl_rdp_read_open
+    if [ "$cuts" = 1 ] && cl_rdp_inside; then cl_note INFO 'Not from inside an RDP desktop' 'You are working in a window of an RDP desktop. Putting RDP back would close it, and the toolbox with it. Start the toolbox from the console of the VM or over SSH, and press U there.'; return 0; fi
+    if [ "$cuts" = 1 ]; then cl_rdp_save_word; warn=$CL_OUT; fi
+    [ -z "$warn" ] || confirm='cl_confirm_no'
+    if cl_vnc_rh && cl_pkg_installed epel-release; then epel='The package source EPEL stays, too. To take it away: sudo dnf remove epel-release'; fi
+    "$confirm" 'Put back what this page changed?' "$text" 'The settings of RDP get their old content, the port is closed again where this page opened it, and a service that this page switched on is switched off. What somebody changed in those files since then is lost.' "$more" "$warn" 'What stays: installed programs, and a new password of your account.' "$epel" || return 0
+    [ "$cuts" = 0 ] || cl_rdp_same_open || return 0
+    local RD_LOOKED=1
+    cl_busy 'Putting it back...'
+    for i in "${!dirs[@]}"; do if cl_put_back "${dirs[i]}"; then n=$((n + 1)); else bad+="${bad:+$'\n'}- $CL_OUT"; fi; done
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    if [ -z "$bad" ]; then cl_note OK 'Put back' "$n change(s) of this page were put back. The page shows how RDP is now."
+    else
+        text="The saved copies are still in $CL_STATE_DIR/undo."
+        for i in "${dirs[@]}"; do [ -e "$i/put-back" ] || text="U tries it again. $text"; done
+        cl_note FAIL 'Not everything is back' "$n change(s) were put back. This was not:" "$bad" "$text"
+    fi
+    return 0
+}
+
+cl_undo_warn_rdp() {
+    # -> CL_OUT: what else happens when a record of this page is put back (also from Toolbox > Put it back)
+    local dir=${1:-} text='' was=''
+    if cl_undo_get "$dir" service; then was=$CL_OUT; fi
+    if [ "$was" = 'off' ]; then text='The RDP service (xrdp) is switched off again, as it was before: nobody can connect over RDP then. '
+    elif [ "$was" = 'stopped' ]; then text='The RDP service (xrdp) is stopped again, as it was before: nobody can connect over RDP until the computer starts the next time. '
+    elif [ "$was" = 'noboot' ]; then text='The RDP service no longer starts with the computer. '; fi
+    if cl_rdp_back_cuts "$dir"; then cl_rdp_read_open; cl_rdp_save_word; text+=${CL_OUT:+$CL_OUT }; fi
+    if cl_fw_record "$dir"; then text+="Port ${CL_OUT%% *} (RDP) is closed again in the firewall of this computer; its other rules stay. "; cl_fw_back_text "$dir"; text+=$CL_OUT; fi
+    if cl_undo_get "$dir" gate; then text+="The two lines are taken out of the sign-in file of RDP again ($RD_PAM). "; fi
+    if cl_undo_get "$dir" member; then text+="${CL_OUT% *} leaves the group ${CL_OUT##* } again. "; fi
+    if cl_undo_get "$dir" gnome; then text+="GNOME's own remote desktop is switched on again. "; fi
+    CL_OUT="${text}Programs that were installed stay on the computer."
+}
+
+cl_undo_before_rdp() {
+    # Before the files of a record go back. From Toolbox > Put it back, in a window of an RDP desktop, the toolbox would end in the middle: 75, nothing is touched and the record stays open
+    cl_rdp_back_cuts "${1:-}" || return 0
+    # (U has looked already, once for all its records)
+    if [ "$RD_LOOKED" = 0 ] && cl_rdp_newcomer; then CL_OUT="Somebody has opened an RDP desktop while the question was on the screen, and it would close. Open now: $RD_OPEN. Nothing was changed."; return 75; fi
+    cl_rdp_read_open
+    cl_rdp_inside || return 0
+    CL_OUT='You are working in a window of an RDP desktop, and it would close. Start the toolbox from the console of the VM or over SSH, and put this back there. Nothing was changed.'
+    return 75
+}
+
+cl_undo_after_rdp() {
+    # After the files of a record of this page are back: the firewall, the groups, the service. It works from the notes of the record only (it also runs from Toolbox > Put it back).
+    # A service that could not be switched off: 75, the record stays open, and U tries it again
+    local dir=${1:-} rc=0 why='' was='' name group unit later=0
+    if cl_fw_record "$dir" && ! cl_fw_close "$dir"; then rc=1; why=$CL_OUT; fi
+    if cl_undo_get "$dir" gate && ! cl_rdp_gate_off; then rc=1; why="${why:+$why; }$RD_WHY"; fi
+    for unit in member group; do
+        cl_undo_get "$dir" "$unit" || continue
+        name=${CL_OUT% *}; group=${CL_OUT##* }
+        # (an account of a Windows domain can be called LAB\anna)
+        if [[ $name != -* && $group != -* ]] && cl_read id -nG -- "$name" && [[ " $CL_OUT " == *" $group "* ]]; then
+            cl_run gpasswd -d "$name" "$group" || { rc=1; why="${why:+$why; }$name is still in the group $group"; }
+        fi
+    done
+    if cl_undo_get "$dir" service; then was=$CL_OUT; fi
+    if [ -n "$was" ] && ! cl_unit_exists xrdp.service; then :              # (somebody has taken xrdp away since then: there is nothing to switch off)
+    elif [ "$was" = 'off' ] || [ "$was" = 'stopped' ]; then
+        cl_rdp_end_open
+        if [ "$was" = 'off' ]; then
+            # (its second half can have been set to start with the computer all along, as the package of Ubuntu does it: it keeps that)
+            if cl_undo_get "$dir" sesman; then cl_run systemctl disable xrdp.service && cl_run systemctl stop xrdp.service xrdp-sesman.service
+            else cl_run systemctl disable --now xrdp.service xrdp-sesman.service; fi || { later=1; why="${why:+$why; }the RDP service could not be switched off"; }
+        else cl_run systemctl stop xrdp.service xrdp-sesman.service || { later=1; why="${why:+$why; }the RDP service could not be stopped"; }; fi
+        # (xrdp 0.9 of Ubuntu 24.04: the first half takes the process number of the second one along when it stops, so that one counts as failed although it has ended)
+        if [ "$CL_DRYRUN" != 1 ] && cl_read systemctl show -p ActiveState --value xrdp-sesman.service && [ "$CL_OUT" = 'failed' ]; then cl_run systemctl reset-failed xrdp-sesman.service; fi
+    else
+        if [ "$was" = 'noboot' ]; then cl_run systemctl disable xrdp.service || { rc=1; why="${why:+$why; }the RDP service still starts with the computer"; }; fi
+        if cl_unit_active xrdp.service; then
+            if cl_rdp_back_cuts "$dir"; then cl_rdp_end_open; cl_run systemctl restart xrdp-sesman.service xrdp.service || { rc=1; why="${why:+$why; }the RDP service could not be restarted"; }
+            else cl_rdp_reload; fi
+        fi
+    fi
+    # (now that the port is free again)
+    if cl_undo_get "$dir" gnome; then
+        was=$CL_OUT; unit='gnome-remote-desktop.service'
+        if [ "$was" = 'started' ]; then cl_run systemctl start "$unit"; else cl_run systemctl enable --now "$unit"; fi || { rc=1; why="${why:+$why; }GNOME's own remote desktop could not be switched on again"; }
+    fi
+    if cl_undo_get "$dir" masked; then for unit in $CL_OUT; do cl_run systemctl mask "$unit" || { rc=1; why="${why:+$why; }the service $unit could not be blocked again"; }; done; fi
+    CL_OUT=$why
+    [ "$later" = 0 ] || return 75
+    return "$rc"
+}
+
+cl_job_rdp() {
+    while :; do
+        cl_busy 'Checking what RDP needs on this computer...'
+        cl_rdp_read
+        cl_rdp_page
+        if [ "$RD_NOPKG" = 1 ] || [ "$RD_SYSTEMD" = 0 ]; then cl_page_show 'Esc back' ''; return 0; fi
+        cl_page_show 'F force it on   T try my password   W wait for a connection   R restart   U put back   Esc back' 'FTWRU'
+        case $CL_KEY in
+            F) cl_rdp_force ;;
+            T) cl_rdp_try ;;
+            W) cl_rdp_wait ;;
+            R) cl_rdp_restart_key ;;
+            U) cl_rdp_putback ;;
             *) return 0 ;;
         esac
     done
@@ -20226,6 +22058,7 @@ cl_screen_need_folder() {
     for list in "$CL_STATE_DIR"/undo/*/files.tsv; do
         dir=${list%/*}
         [ -f "$dir/done" ] && [ ! -f "$dir/put-back" ] && [ "$dir" != "$1" ] || continue
+        [ "$CL_DRYRUN" = 1 ] || [ ! -f "$dir/trial" ] || continue
         grep -q $'\t'"$2/[^/]*"$'\t1$' -- "$list" 2>/dev/null && return 0
     done
     return 1
@@ -24716,6 +26549,7 @@ cl_services_hands() {
     case $name in
         ssh | sshd | ssh@* | sshd@* | ssh-* | sshd-* | regenerate-ssh-host-keys) CL_OUT='remote sign-in (SSH)'; SV_PAGE='Remote access > Remote sign-in (SSH)' ;;
         *vnc* | *VNC*) CL_OUT='the remote desktop (VNC)'; SV_PAGE='Remote access > Remote desktop (VNC)' ;;
+        xrdp | xrdp-sesman) CL_OUT='the remote desktop (RDP)'; SV_PAGE='Remote access > Remote desktop (RDP)' ;;
         cyberlab-share-*) CL_OUT='a Windows shared folder that comes back after a restart'; SV_PAGE='Windows domain, shared folder > Windows shared folder' ;;
         cyberlab-*) CL_OUT='the toolbox itself' ;;
         NetworkManager* | nm-* | networking | systemd-network* | networkd-dispatcher | netplan-* | wpa_supplicant* | dhcpcd* | dhclient* | ifup* | connman* | ModemManager)
@@ -25703,7 +27537,7 @@ cl_services_page() {
         kali) what='Kali' ;;
         *) what='Ubuntu Server 24.04 or Kali'; known=0 ;;
     esac
-    text='F and R leave some services alone: SSH, VNC, network, DNS, sign-in, clock, firewall, AppArmor, the system log, disks, the parts of Linux itself and the timers and services of this toolbox.'
+    text='F and R leave some services alone: SSH, VNC, RDP, network, DNS, sign-in, clock, firewall, AppArmor, the system log, disks, the parts of Linux itself and the timers and services of this toolbox.'
     if [ "$CL_FAMILY" = 'rhel' ]; then
         # (the system whose list cl_services_fresh takes. Red Hat and Rocky Linux were looked at, the others of the family were not)
         what='Red Hat Enterprise Linux 10'; kind='Server'
@@ -25718,7 +27552,7 @@ cl_services_page() {
         fi
         if cl_services_gui; then kind='Server with GUI'; fi
         what+=" (installation \"$kind\")"
-        text="F and R leave some services alone: SSH, VNC, the web console, network, DNS, sign-in, clock, firewall, SELinux,$x the system log, disks, the parts of Linux itself and the timers and services of this toolbox."
+        text="F and R leave some services alone: SSH, VNC, RDP, the web console, network, DNS, sign-in, clock, firewall, SELinux,$x the system log, disks, the parts of Linux itself and the timers and services of this toolbox."
     fi
     cl_head 'Added to this computer'
     for u in "${SV_UNITS[@]}"; do
@@ -57163,7 +58997,8 @@ cl_bundle_undo_lines() {
         [ -d "$dir" ] && [ ! -L "$dir" ] || continue
         what=''
         if [ -f "$dir/what.txt" ] && [ -r "$dir/what.txt" ]; then IFS= read -r what <"$dir/what.txt" || true; fi
-        if [ -f "$dir/put-back" ]; then state='put back'
+        if [ -f "$dir/trial" ]; then state='a trial run, nothing was changed'
+        elif [ -f "$dir/put-back" ]; then state='put back'
         elif [ -f "$dir/done" ]; then state='can be put back'
         else state='never finished'; fi
         n=$((n + 1))
@@ -57586,11 +59421,12 @@ cl_job_putback() {
             continue
         fi
         cl_busy 'Putting it back...'
-        if cl_put_back "${CL_U_DIR[i]}"; then
-            cl_note OK 'Put back' "${CL_U_TEXT[i]}" 'The old settings are in use again.'
-        else
-            cl_note FAIL 'Not everything is back' "$CL_OUT" "The saved copies are still in ${CL_U_DIR[i]}/files (the list of names is in files.tsv there)."
-        fi
+        cl_put_back "${CL_U_DIR[i]}"
+        case $? in
+            0) cl_note OK 'Put back' "${CL_U_TEXT[i]}" 'The old settings are in use again.' ;;
+            2) cl_note INFO 'Not put back' "$CL_OUT" ;;
+            *) cl_note FAIL 'Not everything is back' "$CL_OUT" "The saved copies are still in ${CL_U_DIR[i]}/files (the list of names is in files.tsv there)." ;;
+        esac
         [ "$CL_TESTMODE" = 1 ] && return 0
     done
 }
@@ -58413,19 +60249,21 @@ cl_job_update() {
 # ======================================================================================
 
 cl_menu_setup() {
-    local remote='with a text window (SSH), or with a picture of a desktop (VNC). Each of these two pages says what stands in the way, can force it on, and shows whether a connection from outside arrives.'
-    local vnc='Checks everything a VNC connection to this computer needs: a desktop, a VNC server, its own password, the port, the firewall, your account. F sets all of it up after showing the list; other keys start or stop your VNC server, set its password, or watch whether a connection arrives.'
+    local remote='with a text window (SSH), or with a desktop (RDP, as on Windows and in CloudShare; or VNC, for a VNC program of your own). Each of these pages says what stands in the way, can force it on, and shows whether a connection from outside arrives.'
+    local vnc='For a VNC program of your own (CloudShare no longer supports VNC). Checks everything a VNC connection to this computer needs: a desktop, a VNC server, its own password, the port, the firewall, your account. F sets all of it up after showing the list; other keys start or stop your VNC server, set its password, or watch whether a connection arrives.'
     cl_menu_add main overview 1 'System overview' 'This computer on one page: what needs attention first, then system, memory, disk, network, time, remote sign-in, people and updates. It only reads and changes nothing.' cl_job_overview
+    local rdp='Checks everything a remote desktop connection (RDP, the kind that Windows and CloudShare offer) to this computer needs: the service, a desktop, the port, the firewall, your account. F sets all of it up after showing the list; T tries your password, W watches whether a connection arrives.'
     cl_menu_add main net 2 'Network and firewall' 'Everything between this computer and the others: its address and its name, why it cannot reach another computer, why a name is not found, who can reach a program that runs here, and whether data arrives.'
     cl_menu_add net network 1 'Network' 'The adapters of this computer with address, gateway and DNS servers. Give an adapter a fixed address or an automatic one, set the DNS servers, rename the computer. A change of an adapter that nobody confirms is taken back by itself.' cl_job_network
     cl_menu_add net nettest 2 'Connection test' 'Finds out why this computer cannot reach another one: it checks the adapter, the gateway, the DNS servers, names and the internet, and names the most likely cause. It can also test one computer and one port, and it changes nothing.' cl_job_nettest
     cl_menu_add net names 3 'A name is not found' 'You type the name or the address of a computer, and the page says what the programs here get for it, what each DNS server of this computer says, and why they differ. F switches an old line in the hosts file off and lets this computer forget old answers.' cl_job_names
     cl_menu_add net ports 4 'Who can reach this program?' 'All programs that wait for connections, their ports and for whom they listen. Pick a port to see what on this computer stands in the way. F opens it in the firewall, C closes it again, K names the program behind "address already in use".' cl_job_ports
     cl_menu_add net watch 5 'Is the data arriving?' 'Watches one port for a minute and says whether anything arrives, from whom, and whether the firewall blocks it or no program listens for it.' cl_job_watch
-    cl_menu_add main remote 3 'Remote access' "Getting onto this computer from another one: $remote The third puts the address on the sign-in screen."
+    cl_menu_add main remote 3 'Remote access' "Getting onto this computer from another one: $remote The fourth page puts the address on the sign-in screen."
     cl_menu_add remote ssh 1 'Remote sign-in (SSH)' 'Answers why nobody can sign in to this computer over SSH: the service, the port, the firewall, your account, and who tried from outside. F repairs what is wrong after showing the list; T tries your password, W waits for a connection, U puts back what can be put back.' cl_job_ssh
-    cl_menu_add remote vnc 2 'Remote desktop (VNC)' "$vnc" cl_job_vnc
-    cl_menu_add remote screen 3 'Address on the sign-in screen' 'Shows the address of this computer, how to connect and a line of your own on the screen before anybody signs in, and tidies the text after signing in.' cl_job_screen
+    cl_menu_add remote rdp 2 'Remote desktop (RDP)' "$rdp" cl_job_rdp
+    cl_menu_add remote vnc 3 'Remote desktop (VNC)' "$vnc" cl_job_vnc
+    cl_menu_add remote screen 4 'Address on the sign-in screen' 'Shows the address of this computer, how to connect and a line of your own on the screen before anybody signs in, and tidies the text after signing in.' cl_job_screen
     cl_menu_add main serv 4 'Services and logs' 'The programs that run in the background on this computer: which one does not run and why, what happened lately, the way to a SIEM or log collector, a last check before a demo, and sample files for it.'
     cl_menu_add serv services 1 'Services' 'Which services are switched on but do not run, and why. F makes one of them run and watches whether it stays up, R restarts one, U brings the state from before back.' cl_job_services
     cl_menu_add serv events 2 'What happened on this VM' 'Sign-ins, refused sign-ins, commands run as administrator, stopped services, new accounts and more, in plain lines, newest first. W shows live what comes in; H says where a SIEM finds it.' cl_job_events

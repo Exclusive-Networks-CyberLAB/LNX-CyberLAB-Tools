@@ -4,20 +4,14 @@ The everyday set-up jobs for Linux lab VMs in one Bash file: network address, re
 
 ![The main menu of the CyberLAB Toolbox for Linux](docs/images/main-menu.png)
 
-**Version 1.6.2** | Tested on Ubuntu 24.04 and 26.04 (Server and Desktop), Kali 2026.3, Red Hat Enterprise Linux 9.0 and 10.3, Rocky Linux 9.9 and 10.3 ([details](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)** | **[Sample files for demos](docs/SAMPLE-FILES.md)**
+**Version 1.7.0** | Tested on Ubuntu 24.04 and 26.04 (Server and Desktop), Kali 2026.3, Red Hat Enterprise Linux 9.0 and 10.3, Rocky Linux 9.9 and 10.3 ([details](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)** | **[Sample files for demos](docs/SAMPLE-FILES.md)**
 
 ## Start it
 
-Open a terminal on the Linux VM and paste this line. It downloads the newest version from GitHub into the folder you are in and starts it. `sudo` runs it as administrator and may ask for your password once. Nothing is installed:
+Open a terminal on the Linux VM and paste this line, the same one on every Linux. It downloads the newest version from GitHub into the folder you are in and starts it. `sudo` runs it as administrator and may ask for your password once. Nothing is installed:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh && sudo bash cyberlab-toolbox.sh
-```
-
-"Command 'curl' not found"? An Ubuntu Desktop comes without it. This line does the same there:
-
-```bash
-wget -qO cyberlab-toolbox.sh https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh && sudo bash cyberlab-toolbox.sh
+U=https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh; if command -v curl >/dev/null; then curl -fsSLO $U; else wget -nv -O cyberlab-toolbox.sh $U; fi && sudo bash cyberlab-toolbox.sh
 ```
 
 The file stays in that folder. To start it again, `sudo bash cyberlab-toolbox.sh` is enough.
@@ -25,7 +19,7 @@ The file stays in that folder. To start it again, `sudo bash cyberlab-toolbox.sh
 **Security software blocks this line or reports it?** It can look malicious, because malware also downloads a script and runs it in one go. Then do it in two steps: download the file, then start it. For the download, use the first line below, or open [cyberlab-toolbox.sh](https://github.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/blob/main/cyberlab-toolbox.sh) in the browser and click **Download raw file**. The second line starts it, in the folder where the file is:
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh
+U=https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Tools/main/cyberlab-toolbox.sh; if command -v curl >/dev/null; then curl -fsSLO $U; else wget -nv -O cyberlab-toolbox.sh $U; fi
 sudo bash cyberlab-toolbox.sh
 ```
 
@@ -37,7 +31,7 @@ Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyber
 | --- | --- |
 | [System overview](docs/GUIDE.md#system-overview) | See system, memory, disks, network, time, people, services and updates on one page, with what needs attention first |
 | [Network and firewall](docs/GUIDE.md#network-and-firewall) | Set a fixed or an automatic [address](docs/GUIDE.md#network), the DNS servers and the name of the computer. [Test a connection](docs/GUIDE.md#connection-test). Find out why [a name is not found](docs/GUIDE.md#a-name-is-not-found), [who can reach a program](docs/GUIDE.md#who-can-reach-this-program) on this VM, and whether [data arrives](docs/GUIDE.md#is-the-data-arriving) at a port |
-| [Remote access](docs/GUIDE.md#remote-access) | Find out why nobody gets in over [SSH](docs/GUIDE.md#remote-sign-in-ssh) or [VNC](docs/GUIDE.md#remote-desktop-vnc), and force it on with one key. Show the VM's [address on its sign-in screen](docs/GUIDE.md#address-on-the-sign-in-screen) |
+| [Remote access](docs/GUIDE.md#remote-access) | Get a desktop of the VM in CloudShare or on your PC over [RDP](docs/GUIDE.md#remote-desktop-rdp). Find out why nobody gets in over [SSH](docs/GUIDE.md#remote-sign-in-ssh), RDP or [VNC](docs/GUIDE.md#remote-desktop-vnc), and force it on with one key. Show the VM's [address on its sign-in screen](docs/GUIDE.md#address-on-the-sign-in-screen) |
 | [Services and logs](docs/GUIDE.md#services-and-logs) | See which [services](docs/GUIDE.md#services) do not run, and why. Read [what happened on this VM](docs/GUIDE.md#what-happened-on-this-vm) in plain lines, [send the log to a SIEM](docs/GUIDE.md#send-the-logs-to-a-siem), and take a [last look before the demo](docs/GUIDE.md#last-check-before-the-demo) |
 | [Users and passwords](docs/GUIDE.md#users-and-passwords) | Add or remove a person, set a password, give or take administrator rights, lock an account |
 | [Disk space](docs/GUIDE.md#disk-space) | See how full the disks are and which folders take the space, and use the space after you made the disk bigger in the lab platform |
@@ -50,15 +44,15 @@ Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyber
 | --- | --- |
 | ![System overview](docs/images/overview.png) | ![Connection test](docs/images/connection-test.png) |
 
-| SSH does not work, and F repairs it | VNC on a server without a desktop |
+| SSH does not work, and F repairs it | RDP: a desktop for a server that has none |
 | --- | --- |
-| ![Remote sign-in (SSH)](docs/images/ssh.png) | ![Remote desktop (VNC)](docs/images/vnc.png) |
+| ![Remote sign-in (SSH)](docs/images/ssh.png) | ![Remote desktop (RDP)](docs/images/rdp.png) |
 
 ## Good to know
 
 - **It asks first.** Nothing is changed without a question, and the question says what will be done. The pages that only show things change nothing.
 - **You can go back.** Before the toolbox changes a settings file it keeps a copy, and **Toolbox > Put it back** undoes the change. A new address that nobody confirms is taken back by itself, so a wrong one does not lock you out.
-- **Where it was tested.** In full on Ubuntu 24.04 and 26.04, Server and Desktop. Every page was also tried on Kali 2026.3, on Red Hat Enterprise Linux 9.0 and 10.3 and on Rocky Linux 9.9 and 10.3, including what needs a network, for example joining a Windows domain and a shared folder on a Windows server. [The guide](docs/GUIDE.md#where-it-was-tested) says what was done on which system. It runs on other Linux systems, too: it works with the programs that it finds there, and says so when one is missing. For VNC on Red Hat and Rocky Linux a small desktop comes from outside the system, on version 10 a VNC server as well: the question says so before anything is installed.
+- **Where it was tested.** In full on Ubuntu 24.04 and 26.04, Server and Desktop. Every page was also tried on Kali 2026.3, on Red Hat Enterprise Linux 9.0 and 10.3 and on Rocky Linux 9.9 and 10.3, including what needs a network, for example joining a Windows domain and a shared folder on a Windows server. [The guide](docs/GUIDE.md#where-it-was-tested) says what was done on which system. It runs on other Linux systems, too: it works with the programs that it finds there, and says so when one is missing. For RDP and VNC on Red Hat and Rocky Linux some programs come from outside the system: the question says so before anything is installed. RDP is not possible on version 10 of the two, and Red Hat Enterprise Linux 9 has to be newer than 9.0 for it.
 - **Something went wrong?** The toolbox says what happened in plain words. **Toolbox > Support bundle** collects the state of the VM in one file that you can send. Passwords you type are never written to the log. The toolbox keeps none of them, with two exceptions: the VNC password, scrambled in a file of your own account, and the password of a shared folder that comes back after a restart, in a file that only root can read.
 
 ## Contact
