@@ -75,6 +75,9 @@ your VM:
 - In the settings of the VM, "Allow RDP" is on.
 - The user name and the password that CloudShare has for the VM are the ones of the Linux account (**Edit environment > Edit users
   & access**). If you change the password on the VM, change it there, too.
+- To open the VM with an account of a [Windows domain](GUIDE.md#windows-domain), add it to the domain in CloudShare as well (**Edit
+  environment > Edit Domains**). CloudShare only takes a VM whose operating system is set to Windows there, so set it like that for
+  this VM.
 - Under **Edit Networks** > the adapter > **More Details**, "Internal IP" is the address that the VM really has, and "Inbound
   Access" is not "No Access".
 - If any port is entered in the [list of allowed ports](GUIDE.md#cloudshare-the-list-of-allowed-ports), 3389 is in it too.
@@ -85,6 +88,10 @@ your VM:
 2. It asks about the certificate, because the VM made it itself. That is normal here: go on with **Yes**.
 3. A window **Login to ...** asks for the user name and the password when your program has not sent them along. Type the ones of
    the Linux account, and leave **Session** at **Xorg**.
+
+Is the VM a member of a [Windows domain](GUIDE.md#windows-domain)? Then people of the domain can sign in as well. They type the
+domain with their name, like `anna@lab.local` or `LAB\anna`, and their password in the domain. Some programs have a separate field
+for the domain: that works, too. Leave it empty for an account of the VM itself.
 
 ## The Lite and the Full desktop
 
@@ -126,7 +133,8 @@ to find out more:
 | Nothing opens, or the program says that the computer cannot be reached | Press **W** and connect again. Nothing arrives? Then the cause is outside the VM: the address, the network, or the settings above |
 | The VM was restarted a moment ago | Wait a minute: the RDP service starts when the network is there |
 | The sign-in window comes back every time | The name or the password is wrong. **T** shows whether the password is right |
-| An account of a Windows domain is refused, but the accounts of the VM get in | Let in the members of one group: menu **9 > 1** ([Windows domain](GUIDE.md#windows-domain)), **P**, "Only the members of one group of the domain", for example `Domain Users`. With "Every account of the domain", RDP refuses them |
+| An account of a Windows domain is refused, but the accounts of the VM get in | Press **F**: it lets the accounts of the domain in, too. Who of them may sign in is set under menu **9 > 1** ([Windows domain](GUIDE.md#windows-domain)), **P** |
+| "User does not exist, or could not be authenticated" or "login failed for user ..." with an account of a Windows domain | The password is wrong, or the name came without its domain: **W** says which. For the second, press **F** and connect again: RDP then uses the domain that the program sends. If it sends none, type the name like `anna@lab.local` |
 | A desktop comes up and closes at once | Press **F**: it gives RDP a start file that stays |
 | The old desktop comes instead of the new one | It is still open. Sign out inside it, then connect again |
 | The program insists on a sign-in before the desktop opens (NLA) | The RDP service of the VM does not have that. Switch NLA off in the settings of that program |

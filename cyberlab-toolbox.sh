@@ -40,7 +40,7 @@ umask 022
 export -n COLUMNS LINES 2>/dev/null
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.8.0'
+CL_VERSION='1.8.1'
 CL_DATE='2026-12-31'
 
 # ======================================================================================
@@ -3699,6 +3699,11 @@ cl_unit_active() {
     systemctl is-active --quiet "$1" 2>/dev/null
 }
 
+cl_unit_failed() {
+    # 0 when the unit was to run, and could not start or ended with an error (one that somebody has stopped has not failed)
+    systemctl is-failed --quiet "$1" 2>/dev/null
+}
+
 cl_unit_enabled() {
     # 0 when the unit starts by itself with the computer
     local state
@@ -4484,14 +4489,16 @@ cl_put_back() {
 # ---- accounts -------------------------------------------------------------------------
 
 cl_password_state() {
-    # cl_password_state NAME -> CL_OUT: has (a usable password), locked, none, or unknown
+    # cl_password_state NAME -> CL_OUT: has (a usable password), locked, none, or unknown (this computer keeps no password for it, for example: an account of a Windows domain)
     local out status
     CL_OUT='unknown'
     out=$(LC_ALL=C passwd -S "$1" 2>/dev/null) || return 1
-    status=$(printf '%s' "$out" | awk '{print $2}')
+    read -r _ status out <<<"$out"
     case $status in
         P | PS) CL_OUT='has' ;;
-        L | LK) CL_OUT='locked' ;;
+        # (nothing but the name and an L, without the dates behind it: that is how Ubuntu 24.04 answers for an account whose password is kept somewhere else. Rocky Linux 9 and
+        # Ubuntu 26.04 give no answer for one)
+        L | LK) [ -z "$out" ] || CL_OUT='locked' ;;
         NP) CL_OUT='none' ;;
     esac
     return 0
@@ -22059,10 +22066,17 @@ RD_FILE='/etc/xrdp/cyberlab-desktop'
 RD_DESK=''; RD_DESK_STATE=''; RD_DESK_WHY=''; RD_SMALL=''; RD_GDM=0; RD_GNOME=0; RD_SNAP=0; RD_AT_SCREEN=''
 RD_GATE=''; RD_GATE_NEW=''; RD_GATE_ON=0
 RD_FW='none'; RD_FW_OPEN=1; RD_FW_NOTE=''; RD_FW_DENY=0; RD_FW_RULE=''; RD_FW_ZONES=''; RD_FW_BANS=''
-RD_ROOTSELF=0; RD_HOME=''; RD_PW='unknown'
+RD_ROOTSELF=0; RD_HOME=''; RD_PW='unknown'          # RD_PW: has | none | locked | unknown (cl_password_state), or domain: it is an account of the Windows domain RD_DOM_NAME
+RD_DOM=''; RD_DOM_NAME=''                          # do people of a Windows domain get in? '' | in | out | theirs | nobody | unread (cl_domain_rdp_look)
+RD_DOM_DOWN=0                                      # 1: the sign-in service (sssd) does not run, so none of them gets in
+RD_DOM_SHORT=0                                     # 1: they also go by their name alone on this computer, without the domain behind it
+RD_ONLY=''                                         # the group whose members alone get in over RDP ('': everybody)
+RD_SEP=''                                          # what xrdp puts between the name and the domain that a program sends in two fields. '': it passes over the domain (cl_rdp_names)
+RD_SEP_MARK='; CyberLAB toolbox: a program that sends a name and its Windows domain in two fields gets in with this line.'
+RD_SEP_BACK='RDP ignores a domain again that a program sends in a field of its own.'
 RD_D_USER=(); RD_D_DISP=(); RD_D_PID=(); RD_OPEN=''
 RD_PROBLEMS=(); RD_FIXES=(); RD_HAND=0; RD_UNREAD=0; RD_WHY=''
-RD_EV=''; RD_EV_ADDR=''; RD_EV_NAME=''; RD_EV_WHEN=''
+RD_EV=''; RD_EV_ADDR=''; RD_EV_NAME=''; RD_EV_WHEN=''; RD_ECHO=''; RD_RULES=''; RD_FAILED=''; RD_BARE=''; RD_LONG=''
 RD_W_SEEN=(); RD_W_ARR=0; RD_W_SELF=0; RD_W_BEST=0
 
 # What the toolbox asks an RDP port: the first question of every RDP program ("which encryption do you offer?") and nothing more. It never signs in.
@@ -22138,6 +22152,26 @@ cl_rdp_set() {
     cl_vnc_put_file "$RD_ROOT$1" "$CL_OUT" || { RD_WHY="the file $1 could not be written"; return 1; }
 }
 
+cl_rdp_names() {
+    # cl_rdp_names on|off|own - a program can send the name and the Windows domain in two fields. xrdp passes over the domain then and looks for an account of this computer; with this setting
+    # it puts the domain behind the name (anna@lab.local), as the sign-in service knows it. It reads the file anew for every connection. on: only where nobody has set it. off: only the
+    # line of the toolbox goes. own: 0 when that line is there. 1 and RD_WHY
+    local text line=$'\n'"$RD_SEP_MARK"$'\ndomain_user_separator=@\n'
+    if [ "$1" != 'on' ] && [ ! -e "$RD_ROOT$RD_INI" ]; then [ "$1" = 'off' ]; return; fi
+    cl_vnc_text "$RD_ROOT$RD_INI" && [ -n "$CL_OUT" ] || { RD_WHY="the file $RD_INI could not be read"; return 1; }
+    text="${CL_OUT%$'\n'}"$'\n'
+    if [ "$1" != 'on' ]; then
+        if [ "$1" = 'own' ] || [[ $text != *"$line"* ]]; then [[ $1 == 'off' || $text == *"$line"* ]]; return; fi
+        text=${text/"$line"/$'\n'}
+    else
+        cl_rdp_ini "$RD_INI" || { RD_WHY="the file $RD_INI could not be read"; return 1; }
+        [ -z "${RD_K[globals/domain_user_separator]-}" ] || return 0
+        cl_rdp_ini_with "$text" globals domain_user_separator @ || { RD_WHY="the file $RD_INI has no part [globals], so the toolbox does not know it"; return 1; }
+        text=${CL_OUT/$'\ndomain_user_separator=@\n'/"$line"}
+    fi
+    cl_vnc_put_file "$RD_ROOT$RD_INI" "$text" || { RD_WHY="the file $RD_INI could not be written"; return 1; }
+}
+
 cl_rdp_logs() {
     # -> RD_LOG, RD_SLOG: the logs of the two services (the settings can name another place)
     RD_LOG="$RD_ROOT/var/log/xrdp.log"; RD_SLOG="$RD_ROOT/var/log/xrdp-sesman.log"
@@ -22184,6 +22218,7 @@ cl_rdp_read_empty() {
 cl_rdp_read() {
     # Everything the page says. It changes nothing; the port gets one question (cl_rdp_ask)
     cl_rdp_read_you
+    cl_rdp_read_domain
     cl_rdp_read_empty
     cl_rdp_read_server
     cl_rdp_read_port
@@ -22205,6 +22240,33 @@ cl_rdp_read_you() {
     RD_OWN=" ${CL_OUT//$'\n'/ } "
 }
 
+cl_rdp_domain() {
+    # cl_rdp_domain look | own | on | off [again] - what the part about the Windows domain does for RDP (58-domain.sh), for the computer of this page
+    local J_ROOT=$RD_ROOT
+    "cl_domain_rdp_$1" ${2:+"$2"}
+}
+
+cl_rdp_domain_back() {
+    # -> CL_OUT: what "Put it back" does with the settings file that lets people of the Windows domain in over RDP, as a sentence. '' when it is gone already (L deletes it)
+    cl_rdp_domain look
+    if [ ! -e "$RD_ROOT$J_RDP_FILE" ] && [ ! -L "$RD_ROOT$J_RDP_FILE" ]; then CL_OUT=''
+    elif ! cl_rdp_domain own; then CL_OUT="The settings file $J_RDP_FILE stays, because somebody has changed it."
+    # (with one group or with nobody, the list in that file is not asked)
+    elif [ "${#J_RDP_PARTS[@]}" -gt 0 ]; then CL_OUT='RDP refuses the accounts of the Windows domain again.'
+    else CL_OUT="The settings file $J_RDP_FILE is deleted. It has let every account of the Windows domain in over RDP; with the rule of now (Windows domain > P) it does nothing."; fi
+}
+
+cl_rdp_read_domain() {
+    # -> RD_DOM, RD_DOM_NAME (J_RDP_WHY and J_RDP_HOW say more), RD_DOM_DOWN: 1 when the sign-in service does not run, so nobody of the domain gets in at all. RD_PW is "domain" when
+    # the person who started the toolbox works with an account of that domain: this computer does not keep its password. The other accounts stand in /etc/passwd
+    local J_ROOT=$RD_ROOT
+    cl_rdp_domain look
+    RD_DOM=$J_RDP; RD_DOM_NAME=$J_RDP_NAME; RD_DOM_DOWN=0; RD_DOM_SHORT=$J_RDP_SHORT
+    case $RD_DOM in in | out | theirs) cl_unit_active sssd.service || RD_DOM_DOWN=1 ;; esac
+    if [ -n "$RD_DOM_NAME" ] && [ "$RD_PW" = 'unknown' ] && [ "$RD_ROOTSELF" = 0 ] && cl_read cat -- "$RD_ROOT/etc/passwd" && [[ $'\n'$CL_OUT != *$'\n'"$CL_PERSON:"* ]]; then RD_PW='domain'; fi
+    return 0
+}
+
 cl_rdp_port_of() {
     # cl_rdp_port_of VALUE -> RD_PORT, RD_SCOPE: where xrdp listens by its setting "port": 3389 | tcp://:3389 | tcp://127.0.0.1:3389 | vsock://... and
     # several of them in one line. The first one that others can reach counts
@@ -22224,7 +22286,7 @@ cl_rdp_port_of() {
 cl_rdp_read_server() {
     local file unit as='' group='' owner='' mode='' re='^xrdp ([0-9][0-9.]*)'
     RD_HAVE=0; RD_VER=''; RD_XORG=0; RD_SYSTEMD=0; RD_ACTIVE=0; RD_COMING=0; RD_SESMAN=0; RD_ENABLED=0; RD_MASKED=''; RD_CONF=0; RD_PORT=3389; RD_SCOPE='all'; RD_PORT_SAYS=''
-    RD_WM=''; RD_PERSON_WM=''; RD_ROOT_IN=''; RD_GROUP=''; RD_MEMBER='ok'; RD_TLS=''; RD_KEY=''; RD_LAYER=''; RD_LOG_SAYS=''; RD_SLOG_SAYS=''; RD_NOPKG=0
+    RD_WM=''; RD_PERSON_WM=''; RD_ROOT_IN=''; RD_GROUP=''; RD_MEMBER='ok'; RD_TLS=''; RD_KEY=''; RD_LAYER=''; RD_SEP=''; RD_ONLY=''; RD_LOG_SAYS=''; RD_SLOG_SAYS=''; RD_NOPKG=0
     if [ -d "$RD_ROOT/run/systemd/system" ] && cl_have systemctl; then RD_SYSTEMD=1; fi
     if cl_have xrdp; then RD_HAVE=1; fi
     # (the part of the X server that draws for xrdp: a package of its own)
@@ -22250,6 +22312,7 @@ cl_rdp_read_server() {
         RD_PORT_SAYS=${RD_K[globals/port]-3389}
         cl_rdp_port_of "$RD_PORT_SAYS"
         RD_LOG_SAYS=${RD_K[logging/logfile]-}
+        RD_SEP=${RD_K[globals/domain_user_separator]-}
         file=${RD_K[globals/key_file]:-/etc/xrdp/key.pem}; as=${RD_K[globals/runtime_user]-}; RD_LAYER=${RD_K[globals/security_layer]-negotiate}
     fi
     # Its key for the encryption belongs to a group (ssl-cert) on Ubuntu, Debian and Kali. A service that runs as the account xrdp has to be in it, else it
@@ -22281,10 +22344,12 @@ cl_rdp_read_server() {
         esac
         # may only some people in? The group counts when it exists, or when the settings say that it must be looked at
         RD_GROUP=${RD_K[security/terminalserverusers]-}
+        if [ -n "$RD_GROUP" ] && cl_read getent group "$RD_GROUP"; then RD_ONLY=$RD_GROUP; fi
         if [ -n "$RD_GROUP" ] && [ "$RD_ROOTSELF" = 0 ]; then
-            if cl_read getent group "$RD_GROUP"; then
+            if [ -n "$RD_ONLY" ]; then
                 if cl_read id -nG -- "$CL_PERSON" && [[ " $CL_OUT " != *" $RD_GROUP "* ]]; then RD_MEMBER='missing'; fi
-            else case ${RD_K[security/alwaysgroupcheck]-false} in 1 | [Yy]es | [Tt]rue | [Oo]n) RD_MEMBER='nogroup' ;; esac; fi
+            # (away: it can be a group of the domain, and while the sign-in service does not run, the system does not know those)
+            else case ${RD_K[security/alwaysgroupcheck]-false} in 1 | [Yy]es | [Tt]rue | [Oo]n) RD_MEMBER='nogroup'; [ "$RD_DOM_DOWN" = 0 ] || RD_MEMBER='away' ;; esac; fi
         fi
     fi
     cl_rdp_logs
@@ -22643,12 +22708,28 @@ cl_rdp_judge() {
     case $RD_MEMBER in
         missing) RD_PROBLEMS+=("Only members of the group $RD_GROUP may sign in over RDP here, and you are not one of them."); RD_FIXES+=('member') ;;
         nogroup) RD_PROBLEMS+=("The settings of xrdp let only members of the group $RD_GROUP in, and there is no such group."); RD_HAND=$((RD_HAND + 1)) ;;
+        # (F starts that service, and then the system knows the group again)
+        away) RD_PROBLEMS+=("The settings of xrdp let only members of the group $RD_GROUP in, and this computer does not know that group while its sign-in service (sssd) is not running.") ;;
     esac
     case $RD_PW in
         none) RD_PROBLEMS+=('Your account has no password. RDP signs in with the name and the password of the Linux account.'); RD_FIXES+=('password') ;;
         locked) RD_PROBLEMS+=('Your account cannot sign in with a password (it has none that works). RDP needs one.'); RD_FIXES+=('password') ;;
         unknown) if [ "$RD_ROOTSELF" = 0 ]; then RD_UNREAD=$((RD_UNREAD + 1)); fi ;;
     esac
+    # (people of a Windows domain: that they are kept out stops nobody else, so it is a fault only when the person here is one of them)
+    case $RD_DOM in
+        out) RD_FIXES+=('sssd'); if [ "$RD_PW" = 'domain' ]; then RD_PROBLEMS+=("RDP refuses the accounts of the Windows domain $RD_DOM_NAME, and yours is one of them."); fi ;;
+        theirs) if [ "$RD_PW" = 'domain' ]; then RD_PROBLEMS+=("RDP refuses the accounts of the Windows domain $RD_DOM_NAME, and yours is one of them: $J_RDP_WHY."); RD_HAND=$((RD_HAND + 1)); fi ;;
+        nobody) if [ "$RD_PW" = 'domain' ]; then RD_PROBLEMS+=("Nobody of the Windows domain $RD_DOM_NAME may sign in on this computer at the moment, and your account is one of that domain."); RD_HAND=$((RD_HAND + 1)); fi ;;
+        unread) RD_UNREAD=$((RD_UNREAD + 1)) ;;
+    esac
+    # (that they get in only with the domain behind the name is no fault, but many a program sends it in a field of its own. Where the name alone is enough, that is no trouble)
+    case $RD_DOM$RD_HAVE$RD_CONF in in11 | out11 | in0? | out0?) [ -n "$RD_SEP" ] || [ "$RD_DOM_SHORT" = 1 ] || RD_FIXES+=('names') ;; esac
+    if [ "$RD_DOM_DOWN" = 1 ]; then
+        # (the step that lets them in over RDP starts that service, too)
+        [ "$RD_DOM" = 'out' ] || RD_FIXES+=('signin')
+        if [ "$RD_PW" = 'domain' ]; then RD_PROBLEMS+=("The sign-in service of this computer (sssd) is not running, so no account of the Windows domain $RD_DOM_NAME gets in, and yours is one of them."); fi
+    fi
     if [ "$start" = 1 ] || [ "$RD_HAVE" = 0 ]; then RD_FIXES+=('start'); elif [ "$restart" = 1 ]; then RD_FIXES+=('restart'); fi
     case $RD_FW in
         ufw | firewalld)
@@ -22788,14 +22869,41 @@ cl_rdp_page() {
             has) cl_line OK 'Your account has a password. RDP signs in with your user name and this password. T tries it.' ;;
             none) cl_line FAIL 'Your account has no password, and RDP needs one. F asks you for a new one.' ;;
             locked) cl_line FAIL 'Your account cannot sign in with a password (it has none that works), and RDP needs one. F asks you for a new one.' ;;
+            domain)
+                text="Your account is one of the Windows domain $RD_DOM_NAME."
+                [ "$RD_DOM_DOWN" = 0 ] || cl_line FAIL "$text None of those can sign in here at the moment, over RDP or any other way: the sign-in service of this computer (sssd) is not running. F starts it."
+                case $RD_HAVE$RD_DOM in
+                    *in) if [ "$RD_DOM_DOWN" = 0 ]; then cl_line OK "$text RDP signs in with this name and with its password in the domain. T tries it."; fi ;;
+                    1out) cl_line FAIL "$text RDP refuses those at the moment, with the right password as well: the sign-in service of this computer (sssd) does not know the RDP service yet. F sets that right." ;;
+                    ?theirs) cl_line FAIL "$text RDP refuses those: $J_RDP_WHY. Somebody has set that, so the toolbox leaves it as it is. To let them in: $J_RDP_HOW" ;;
+                    ?nobody) cl_line FAIL "$text Nobody of that domain may sign in on this computer at the moment, so RDP refuses it, too. Windows domain > P changes that." ;;
+                    *) [ "$RD_DOM_DOWN" = 1 ] || cl_line OK "$text RDP signs in with this name and with its password in the domain. T tries it." ;;
+                esac
+                ;;
             *) cl_line '??' 'Whether your account has a password that works could not be read (that is so for an account of a Windows domain). T tries it.' ;;
         esac
         case $RD_MEMBER in
             missing) cl_line FAIL "Only members of the group $RD_GROUP may sign in over RDP here, and you are not one of them. F puts you into it." ;;
             nogroup) cl_line FAIL "The settings of xrdp ($RD_SES) let only members of the group $RD_GROUP in, and there is no such group on this computer: nobody can sign in. Somebody has set that on purpose (AlwaysGroupCheck), so the toolbox leaves it. To let people in: sudo groupadd $RD_GROUP, then press F." ;;
+            away) cl_line FAIL "The settings of xrdp ($RD_SES) let only members of the group $RD_GROUP in, and this computer does not know that group at the moment, so nobody can sign in. It can be a group of the Windows domain: the sign-in service of this computer (sssd) is not running. F starts it." ;;
         esac
     fi
 
+    if [ "$RD_HAVE" = 1 ] && [ "$RD_PW" != 'domain' ]; then
+        [ "$RD_DOM_DOWN" = 0 ] || cl_line WARN "Nobody of the Windows domain $RD_DOM_NAME can sign in here at the moment, over RDP or any other way: the sign-in service of this computer (sssd) is not running. F starts it."
+        case $RD_DOM in
+            in)
+                if [ "$RD_DOM_DOWN" = 0 ] && [ "$RD_MEMBER" != 'nogroup' ]; then
+                    cl_line OK "People of the Windows domain $RD_DOM_NAME can sign in over RDP as well, with their name (like anna@${RD_DOM_NAME%%,*}) and their password in the domain. Who of them may: Windows domain > P.${RD_ONLY:+ Over RDP only members of the group $RD_ONLY get in here.}"
+                fi
+                ;;
+            out) cl_line WARN "People of the Windows domain $RD_DOM_NAME are refused over RDP, with the right password as well: the sign-in service of this computer (sssd) does not know the RDP service yet. F lets them in." ;;
+            theirs) cl_line INFO "People of the Windows domain $RD_DOM_NAME are refused over RDP: $J_RDP_WHY. Somebody has set that, so the toolbox leaves it as it is. To let them in: $J_RDP_HOW" ;;
+            nobody) cl_line INFO "Nobody of the Windows domain $RD_DOM_NAME may sign in on this computer at the moment, so RDP refuses them, too. Windows domain > P changes that." ;;
+            unread) cl_line '??' 'Whether people of a Windows domain can sign in over RDP could not be read (/etc/sssd).' ;;
+        esac
+    fi
+    if [ "$RD_HAVE" = 1 ] && cl_rdp_fix names; then cl_line WARN 'Some programs send the name and the domain in two fields. RDP ignores the domain then and looks for an account of this computer, so the sign-in fails. F sets that right.'; fi
     [ -z "$RD_EMPTY" ] || cl_line WARN "An empty password: $RD_EMPTY. Over RDP anybody who reaches this computer can sign in under that name, without a password. Users and passwords > P sets one."
 
     cl_head 'How to connect'
@@ -22805,6 +22913,7 @@ cl_rdp_page() {
         line=''
         while IFS= read -r addr; do line+="${line:+ or }$addr"; [ "$RD_PORT" = 3389 ] || line+=":$RD_PORT"; done <<<"$addrs"
         text="User name: $CL_PERSON. Password: the one of this Linux account."
+        [ "$RD_PW" != 'domain' ] || text="User name: $CL_PERSON. Password: the one that this account has in the Windows domain."
         [ "$RD_ROOTSELF" = 0 ] || text='User name and password: those of a Linux account of this computer (not root).'
         [ "$RD_LISTEN" != 'gnome' ] || text="User name and password: as long as GNOME's own remote desktop has the port, the ones that were set up there."
         cl_line '' "From another computer: RDP to $line. $text"
@@ -22817,11 +22926,13 @@ cl_rdp_page() {
     cl_head 'If this is a CloudShare machine'
     cl_line '' '- Choose RDP as the connection type of the VM. "Allow RDP" must be ON in the settings of the VM.'
     cl_line '' '- The user name and password that CloudShare has for the VM must be the ones of the Linux account (Edit environment > Edit users & access). A password that is changed here must be changed there, too.'
+    # (its viewer sends the name and the domain in two fields)
+    case $RD_DOM in in | out) cl_line '' "- To open the VM there with an account of the Windows domain $RD_DOM_NAME, the VM must be in that domain in CloudShare, too (Edit environment > Edit Domains). CloudShare only takes a VM whose operating system is set to Windows there." ;; esac
     cl_cloud_net
     cl_line '' "- $CL_OUT"
     cl_cloud_ports "$RD_PORT" tcp RDP
     cl_line '' "- $CL_OUT"
-    cl_line '' '- The toolbox cannot see or change any of that; W shows whether a connection from there arrives. What stands here about networks and ports comes from the help pages of CloudShare. The console of the VM works whatever RDP does.'
+    cl_line '' '- The toolbox cannot see or change any of that; W shows whether a connection from there arrives. What stands here about networks, ports and domains comes from the help pages of CloudShare. The console of the VM works whatever RDP does.'
     cl_blank
     cl_line '' 'Never done by this page: a sign-in for root, an account without a password, the firewall switched off, a password shown or written to the log.'
 }
@@ -22830,7 +22941,8 @@ cl_rdp_page() {
 
 cl_rdp_log_line() {
     # cl_rdp_log_line LINE - one line of one of the two logs -> RD_EV: arrive | talk (it speaks RDP) | broke (it broke off at the encryption) | wrong | in | desk (the desktop is
-    # there) | closed (the desktop closed at once) | nodesk (none could be started) | denied (may not sign in), or '' (nothing for a person); RD_EV_ADDR, RD_EV_NAME, RD_EV_WHEN.
+    # there) | closed (the desktop closed at once) | nodesk (none could be started) | denied (may not sign in) | rules and fail (the second half
+    # of the service: the password was right and the sign-in rules said no; this person is refused), or '' (nothing for a person); RD_EV_ADDR, RD_EV_NAME, RD_EV_WHEN.
     # xrdp 0.9 writes [20261230-08:22:18] and 0.10 [2026-12-30T08:22:18.474+0000], both then [INFO ] and the text
     local text addr='' months='JanFebMarAprMayJunJulAugSepOctNovDec'
     local re='^\[([0-9]{4})-?([0-9]{2})-?([0-9]{2})[T-]([0-9]{2}:[0-9]{2}):[^]]*\] \[[A-Z]+ *\] (.*)$'
@@ -22852,6 +22964,11 @@ cl_rdp_log_line() {
         'xrdp_wm_log_msg: login was successful'*) RD_EV='in' ;;
         'xrdp_wm_log_msg: login failed for user '*) RD_EV='wrong'; RD_EV_NAME=${text#*for user } ;;
         'xrdp_wm_log_msg: User does not exist, or could not be authenticated'*) RD_EV='wrong' ;;
+        # (0.10: the password was right, and the sign-in rules of the system or of xrdp say no. 0.9 writes "login failed" for that, too)
+        'xrdp_wm_log_msg: User is not authorized'*) RD_EV='denied' ;;
+        'pam_acct_mgmt failed: '*) RD_EV='rules' ;;
+        # (a name can hold any words, so the address is the one behind the last " ip=". A try that did not come over RDP, like T, has none)
+        'AUTHFAIL: user='*) RD_EV='fail'; RD_EV_NAME=${text#AUTHFAIL: user=}; RD_EV_NAME=${RD_EV_NAME% ip=*}; addr=${text##* ip=}; addr=${addr%% time=*}; [[ $addr != *unknown* ]] || addr='' ;;
         'xrdp_wm_log_msg: session is available on display '*) RD_EV='desk'; RD_EV_NAME=${text#* for user } ;;
         "xrdp_wm_log_msg: Can't create session for user "* | 'X server failed to start'* | 'Timed out waiting for X server'* | 'Error starting X server'*) RD_EV='nodesk' ;;
         # (one that was open for some seconds was closed by somebody, for example by T)
@@ -22863,7 +22980,7 @@ cl_rdp_log_line() {
     [ -n "$RD_EV" ] || return 0
     addr=${addr#\[}; addr=${addr%\]}; addr=${addr#::ffff:}
     cl_clean "${addr:0:46}"; RD_EV_ADDR=$CL_OUT
-    cl_clean "${RD_EV_NAME:0:40}"; RD_EV_NAME=$CL_OUT
+    cl_clean "${RD_EV_NAME:0:80}"; RD_EV_NAME=$CL_OUT
     return 0
 }
 
@@ -22882,7 +22999,8 @@ cl_rdp_self() {
 
 cl_rdp_tries() {
     # LAST TRIES FROM OUTSIDE -> page lines
-    local line arrive=0 in=0 wrong=0 broke=0 near=0 out=0 last='' last_wrong='' text where='the log'
+    local line arrive=0 in=0 wrong=0 denied=0 broke=0 near=0 out=0 last='' last_wrong='' text where='the log' rules=0 key
+    local -A shut=()
     cl_head 'Last tries from outside'
     if [ ! -r "$RD_LOG" ]; then
         if [ "$RD_HAVE" = 0 ]; then cl_line INFO 'None yet: there is no RDP service that could write them down.'
@@ -22891,15 +23009,31 @@ cl_rdp_tries() {
         else cl_line '??' "The log of the service ($RD_LOG) could not be read."; fi
         return 0
     fi
+    # (0.9 writes the same words for a wrong password and for an account that is not let in. The log of the other half of the service has the reason. shut: how many of those there were,
+    # by minute and name. The name comes from outside: it is only ever a quoted key here, never part of a sum)
+    if [ -r "$RD_SLOG" ]; then
+        while IFS= read -r line; do
+            cl_rdp_log_line "$line"
+            if { [ "$RD_EV$rules" = 'fail1' ] && ! cl_rdp_self "$RD_EV_ADDR"; } || { [ "$RD_EV" = 'denied' ] && [ -n "$RD_EV_NAME" ]; }; then
+                key="$RD_EV_WHEN $RD_EV_NAME"; text=${shut["$key"]:-0}; shut["$key"]=$((text + 1))
+            fi
+            if [ "$RD_EV" = 'rules' ]; then rules=1; else rules=0; fi
+        done < <(LC_ALL=C tail -n 3000 -- "$RD_SLOG" 2>/dev/null | tr -d '\000\r' | grep -E -A 1 '\] (pam_acct_mgmt failed|Username okay but group problem|Access denied for user|ROOT login attempted)')
+    fi
     # (near: the last connection came from another computer. out: the last one that spoke RDP did, and a sign-in belongs to that one: the toolbox's own question to the port can
     # come in between while somebody is at the sign-in window)
     while IFS= read -r line; do
         cl_rdp_log_line "$line"
+        if [ "$RD_EV" = 'wrong' ] && [ -n "$RD_EV_NAME" ]; then
+            key="$RD_EV_WHEN $RD_EV_NAME"; text=${shut["$key"]:-0}
+            if [ "$text" -gt 0 ]; then shut["$key"]=$((text - 1)); RD_EV='denied'; fi
+        fi
         case $RD_EV in
             arrive) if cl_rdp_self "$RD_EV_ADDR"; then near=0; else near=1; out=1; arrive=$((arrive + 1)); last="$RD_EV_WHEN from $RD_EV_ADDR"; fi ;;
             talk) if cl_rdp_self "$RD_EV_ADDR"; then out=0; else out=1; fi ;;
             in) in=$((in + out)) ;;
             wrong) if [ "$out" = 1 ]; then wrong=$((wrong + 1)); last_wrong=$RD_EV_WHEN; fi ;;
+            denied) denied=$((denied + out)) ;;
             broke) broke=$((broke + near)) ;;
         esac
     done < <(LC_ALL=C tail -n 3000 -- "$RD_LOG" 2>/dev/null | tr -d '\000\r' | grep -E '\] (Socket [0-9]+:|(Non-)?TLS connection established|xrdp_wm_log_msg: (login|User)|SSL_accept: Failure|Processing \[ITU-T T.125\] Connect-Initial failed)' | tail -n 400)
@@ -22913,9 +23047,10 @@ cl_rdp_tries() {
     if [ "$arrive" = 1 ]; then text='One connection from another computer reached the RDP service'; else text="$arrive connections from other computers reached the RDP service"; fi
     [ "$in" = 0 ] || text+=", $in signed in"
     [ "$wrong" = 0 ] || text+=", $wrong with a name or password that was not accepted (the last refused one: $last_wrong)"
+    [ "$denied" = 0 ] || text+=", $denied with the right password, but with an account that is not let in"
     cl_line INFO "$text. The last connection: $last."
     # (Remote Desktop Connection of Windows fetches the certificate with a first connection, ends that one and asks. It comes back after a Yes: measured with Windows Server 2022)
-    if [ "$broke" -gt 0 ] && [ "$((in + wrong))" = 0 ]; then cl_line WARN 'None of them got as far as a sign-in. Remote Desktop Connection of Windows breaks off like that while it asks about the certificate: say Yes there. A program that insists on NLA (a sign-in before the desktop) does it, too: this RDP service (xrdp) has no NLA, so it has to be off in the settings of that program.'; fi
+    if [ "$broke" -gt 0 ] && [ "$((in + wrong + denied))" = 0 ]; then cl_line WARN 'None of them got as far as a sign-in. Remote Desktop Connection of Windows breaks off like that while it asks about the certificate: say Yes there. A program that insists on NLA (a sign-in before the desktop) does it, too: this RDP service (xrdp) has no NLA, so it has to be off in the settings of that program.'; fi
     if [ "$RD_SHUT" = 1 ]; then
         text='The last desktop that RDP started closed again right after the sign-in.'
         if cl_rdp_fix desk; then text+=' F gives RDP a start file that stays.'
@@ -23035,7 +23170,7 @@ cl_rdp_only_desk() {
 cl_rdp_force() {
     # cl_rdp_force [desk] - "Force RDP on": everything on the list of fixes, after one question. When RDP gets a desktop and nobody has chosen one yet, it asks first which one.
     # desk (key D): it asks that in any case, and then does only what the other desktop needs
-    local only=${1:-} fix n=0 text line size='' rh=0 port rc confirm='cl_confirm' fw=0 noted=0 reload=0 new=0 noroot=0 password='' how first='' why='' here here_name here_prog manager='' told='' shown=0 title='Set up RDP on this computer now?'
+    local only=${1:-} fix n=0 text line size='' rh=0 port rc confirm='cl_confirm' fw=0 noted=0 reload=0 new=0 noroot=0 password='' how first='' record='' why='' here here_name here_prog manager='' told='' shown=0 title='Set up RDP on this computer now?'
     local -a plan=() did=() failed=() files=()
     if cl_vnc_rh; then rh=1; fi
     cl_busy 'Reading again what RDP needs on this computer...'
@@ -23063,7 +23198,14 @@ cl_rdp_force() {
             if [ "${#RD_PROBLEMS[@]}" -gt 0 ]; then cl_note INFO 'Nothing the toolbox can set right by itself' "${RD_PROBLEMS[0]}" 'This one needs a person: the page says what it is. Nothing was changed.'
             elif [ "$RD_SHUT" = 1 ]; then cl_note INFO 'Nothing the toolbox can set right by itself' "Everything RDP needs on this computer is in place, but the last desktop that it started closed again right after the sign-in. The toolbox does not know why. What the service wrote about it stands in $RD_SLOG." 'T tries whether it stays now. Nothing was changed.'
             elif [ "$RD_UNREAD" -gt 0 ]; then cl_note INFO 'Nothing to do' 'The toolbox found nothing to set right. It could not read everything, though: look at the lines marked [ ?? ] on the page. Nothing was changed.'
-            else cl_note OK 'Nothing to do' "Everything RDP needs on this computer is in place: the service answers on port $RD_PORT. If a connection still does not arrive, the cause is outside this computer: the address, the lab network, or the settings of the lab platform." "Nothing was changed.$(if [ "$RD_DESK_STATE" != 'theirs' ]; then printf ' D shows another desktop.'; fi)"; fi
+            else
+                text=''
+                case $RD_DOM in
+                    nobody) text="Accounts of the Windows domain $RD_DOM_NAME are refused here: nobody of that domain may sign in on this computer at the moment. Windows domain > P changes that." ;;
+                    theirs) text="Accounts of the Windows domain $RD_DOM_NAME are refused here: $J_RDP_WHY. To let them in: $J_RDP_HOW" ;;
+                esac
+                cl_note OK 'Nothing to do' "Everything RDP needs on this computer is in place: the service answers on port $RD_PORT. If a connection still does not arrive, the cause is outside this computer: the address, the lab network, or the settings of the lab platform." ${text:+"$text"} "Nothing was changed.$(if [ "$RD_DESK_STATE" != 'theirs' ]; then printf ' D shows another desktop.'; fi)"
+            fi
             return 0
         fi
         if { cl_rdp_fix restart || cl_rdp_fix start; } && cl_rdp_inside; then
@@ -23139,6 +23281,13 @@ cl_rdp_force() {
     if cl_rdp_fix port; then n=$((n + 1)); plan+=("$n. Let the service listen for other computers: port=$port in $RD_INI."); fi
     if cl_rdp_fix tls && [ "$RD_TLS" = 'group' ]; then n=$((n + 1)); plan+=("$n. Let the service read its own key (the account xrdp goes into the group ssl-cert), so that it uses the better encryption (TLS)."); fi
     if cl_rdp_fix member; then n=$((n + 1)); plan+=("$n. Put you ($CL_PERSON) into the group $RD_GROUP. Only its members may sign in over RDP here."); fi
+    if cl_rdp_fix sssd; then
+        n=$((n + 1)); plan+=("$n. Let the accounts of the Windows domain $RD_DOM_NAME in over RDP, as over SSH: the sign-in service of this computer (sssd) gets a small settings file that names RDP as a remote sign-in ($J_RDP_FILE), and is started again. Who of the domain may sign in here stays as it is (Windows domain > P).")
+    fi
+    if cl_rdp_fix names; then
+        n=$((n + 1)); plan+=("$n. Use the domain that a program sends in a field of its own: RDP puts it behind the name (domain_user_separator=@ in $RD_INI). At the moment it ignores that field. For an account of this computer itself, the field has to stay empty then.")
+    fi
+    if cl_rdp_fix signin; then n=$((n + 1)); plan+=("$n. Start the sign-in service of this computer (sssd). It is not running, and without it nobody of the Windows domain $RD_DOM_NAME can sign in."); fi
     if cl_rdp_fix free; then
         n=$((n + 1)); plan+=("$n. Switch off GNOME's own remote desktop (\"Remote Login\" in its settings), because it has port $port. Nobody can connect with it any more, and a connection that is open right now ends. U switches it on again.")
         confirm='cl_confirm_no'
@@ -23183,7 +23332,9 @@ cl_rdp_force() {
     if [ "$only" = 'desk' ] || cl_rdp_only_desk; then
         title='Let RDP show another desktop?'
         if [ -z "$RD_WANT" ] || [ "$RD_WANT" = "$RD_PICK" ]; then title='Bring the RDP desktop in order?'; fi
-    fi
+    elif [[ $RD_HAVE${RD_FIXES[*]} == 1sssd || $RD_HAVE${RD_FIXES[*]} == '1sssd names' ]]; then title='Let the accounts of the Windows domain in over RDP?'
+    elif [ "$RD_HAVE${RD_FIXES[*]}" = '1names' ]; then title='Use the domain that a program sends with the name?'
+    elif [ "$RD_HAVE${RD_FIXES[*]}" = '1signin' ]; then title='Start the sign-in service (sssd)?'; fi
     "$confirm" "$title" 'This is what the toolbox will do:' "${plan[@]}" "$line" "$text" ${told:+"$told To try that again later: D, and the same choice."} 'U on this page puts back what the toolbox changes here.' || return 0
 
     if { cl_rdp_fix restart || cl_rdp_fix start; } && ! cl_rdp_same_open; then return 0; fi
@@ -23243,7 +23394,8 @@ cl_rdp_force() {
     if [ "$new" = 1 ] && [ "$RD_ACTIVE" = 1 ]; then text+=' The RDP service runs already, with the settings that it came with.'; fi
     [ -z "$text" ] || text="What was done before that: $text"
     line=''
-    for fix in ${RD_FIXES[@]+"${RD_FIXES[@]}"}; do case $fix in install | desk | root | gate | ungate | close) ;; *) line="Remote desktop (RDP): set up on port $port" ;; esac; done
+    for fix in ${RD_FIXES[@]+"${RD_FIXES[@]}"}; do case $fix in install | desk | root | gate | ungate | close | sssd | names | signin) ;; *) line="Remote desktop (RDP): set up on port $port" ;; esac; done
+    case ${RD_FIXES[*]-} in sssd | 'sssd names') line='Remote desktop (RDP): lets people of the Windows domain in' ;; names) line='Remote desktop (RDP): uses the domain that a program sends' ;; esac
     if [ -z "$line" ]; then line='Remote desktop (RDP): set in order'; if [ -n "$RD_WANT" ]; then cl_rdp_desk_name "$RD_WANT" short; line="Remote desktop (RDP): shows $CL_OUT"; fi; fi
     if ! cl_undo_begin rdp "$line"; then cl_note FAIL 'Not set up' 'The record for "Put it back" could not be made, so the toolbox changed no settings.' "$text"; return 0; fi
     if cl_rdp_fix desk; then
@@ -23256,6 +23408,8 @@ cl_rdp_force() {
     if cl_rdp_fix ungate; then cl_undo_note ungate 1; noted=1; fi
     if cl_rdp_fix tls && [ "$RD_TLS" = 'group' ]; then cl_undo_note group 'xrdp ssl-cert'; noted=1; fi
     if cl_rdp_fix member; then cl_undo_note member "$CL_PERSON $RD_GROUP"; noted=1; fi
+    if cl_rdp_fix sssd; then cl_undo_note sssd 1; noted=1; fi
+    if cl_rdp_fix names; then cl_undo_note names 1; noted=1; fi
     # (how the service was: off | stopped: only not running, it does start with the computer | noboot: the other way round. Right after an installation it can
     # run already, but it was not there before)
     if [ "$new" = 1 ]; then cl_undo_note service off; noted=1
@@ -23287,6 +23441,7 @@ cl_rdp_force() {
         esac
     fi
     if [ "${#files[@]}" -gt 0 ] && ! cl_undo_save "${files[@]}"; then cl_undo_drop; cl_note FAIL 'Not set up' 'A copy of the settings as they are now could not be saved, so the toolbox changed no settings.' "$text"; return 0; fi
+    case ${RD_FIXES[*]-} in sssd | names | 'sssd names') record=$CL_UNDO_DIR ;; esac
     if [ "$noted" = 0 ] && [ "${#files[@]}" -eq 0 ]; then cl_undo_drop; else cl_undo_end; fi
     # (this record says what the one from before the installation says, and more)
     if [ -n "$first" ]; then CL_UNDO_DIR=$first; cl_undo_drop; fi
@@ -23320,6 +23475,20 @@ cl_rdp_force() {
     if cl_rdp_fix member; then
         if cl_run gpasswd -a "$CL_PERSON" "$RD_GROUP"; then did+=("You are in the group $RD_GROUP now."); else failed+=("You could not be put into the group $RD_GROUP."); fi
     fi
+    if cl_rdp_fix sssd; then
+        cl_busy 'Letting the accounts of the Windows domain in...'
+        if cl_rdp_domain on; then did+=("People of the Windows domain get in over RDP now, with their name (like anna@${RD_DOM_NAME%%,*}) and their password in the domain.${RD_ONLY:+ Only members of the group $RD_ONLY do: the settings of RDP say so.}"); else failed+=("People of the Windows domain are still refused over RDP: $J_RDP_WHY."); fi
+    fi
+    if cl_rdp_fix names; then
+        if cl_rdp_names on; then did+=('RDP uses the domain now that a program sends in a field of its own.'); else failed+=("RDP still ignores the domain that a program sends in a field of its own: $RD_WHY."); fi
+    fi
+    if cl_rdp_fix signin; then
+        cl_busy 'Starting the sign-in service...'
+        if cl_domain_sssd_again; then
+            if [ "$RD_DOM" = 'theirs' ]; then did+=("The sign-in service (sssd) runs again. Over RDP the accounts of the Windows domain are still refused: $J_RDP_WHY.")
+            else did+=('The sign-in service (sssd) runs again, so accounts of the Windows domain can sign in.'); fi
+        else failed+=('The sign-in service (sssd) did not start. Its log says why: journalctl -u sssd'); fi
+    fi
     if cl_rdp_fix boot; then
         if cl_run systemctl enable xrdp.service; then did+=('The RDP service starts with the computer now.'); else failed+=('The RDP service still does not start with the computer.'); fi
     fi
@@ -23347,6 +23516,9 @@ cl_rdp_force() {
         else failed+=("Port $port could not be opened in the firewall ($RD_FW).${CL_OUT:+ It said: ${CL_OUT:0:200}}"); fi
     fi
 
+    # (each of these two brings everything back by itself when it does not work: nothing was changed, so there is nothing to put back. A settings file that could not be deleted again stays)
+    if [ -n "$record" ] && [ "${#did[@]}" -eq 0 ] && [ "$CL_DRYRUN" != 1 ] && ! { cl_rdp_fix sssd && cl_rdp_domain own; }; then CL_UNDO_DIR=$record; cl_undo_drop; fi
+
     # ---- look again and say what is ready ----
     cl_busy 'Checking again...'
     cl_rdp_read
@@ -23362,8 +23534,10 @@ cl_rdp_force() {
         cl_note OK 'Done' "$text" "${why:-It comes with the next sign-in over RDP.}" "$line" 'D changes the desktop again. U puts back everything that this page has changed; installed programs stay.'
     elif [ "${#failed[@]}" -eq 0 ] && [ "${#RD_PROBLEMS[@]}" -eq 0 ] && [ "$RD_UNREAD" -eq 0 ]; then
         cl_rdp_address; line=$CL_OUT
-        how='those of your Linux account'; [ "$RD_ROOTSELF" = 0 ] || how='those of a Linux account of this computer (not root)'
-        cl_note OK 'RDP is on' "$text" "Connect to ${line:-this computer} with RDP. In CloudShare: choose RDP as the connection type. The user name and the password are $how." "$why" 'T tries your password, W shows whether a connection from outside arrives. U puts back everything that this page has changed; installed programs stay.'
+        how=' In CloudShare: choose RDP as the connection type. The user name and the password are those of your Linux account.'
+        [ "$RD_ROOTSELF" = 0 ] || how=' In CloudShare: choose RDP as the connection type. The user name and the password are those of a Linux account of this computer (not root).'
+        [ "$RD_PW" != 'domain' ] || how=" User name: $CL_PERSON. Password: the one that this account has in the Windows domain."
+        cl_note OK 'RDP is on' "$text" "Connect to ${line:-this computer} with RDP.$how" "$why" 'T tries your password, W shows whether a connection from outside arrives. U puts back everything that this page has changed; installed programs stay.'
     elif [ "${#failed[@]}" -eq 0 ] && [ "${#RD_PROBLEMS[@]}" -eq 0 ]; then
         cl_note WARN 'Done, but not everything could be read' "$text" "$why" 'What the page could not read is marked [ ?? ] there. So the toolbox cannot say that RDP is ready.' 'T tries your password, W shows whether a connection from outside arrives. U puts back everything that this page has changed; installed programs stay.'
     else
@@ -23426,19 +23600,22 @@ cl_rdp_restart_key() {
 }
 
 cl_rdp_own_try() {
-    # cl_rdp_own_try NAME LINES - what the log of the service that signs people in says, behind its first LINES lines, about the sign-in of T itself -> CL_OUT: password | group |
-    # denied | nodesk. 1: nothing. The test program has no address there and a try from outside has one; and each line is recognised by how it begins, because somebody outside
+    # cl_rdp_own_try NAME LINES - what the log of the service that signs people in says, behind its first LINES lines, about the sign-in of T itself -> CL_OUT: password | rules (the
+    # password was right, and the sign-in rules of the system said no) | group | denied | nodesk. 1: nothing. The test program has no address there and a try from outside has one; and each line is recognised by how it begins, because somebody outside
     # can type any words as a name
-    local line why='' re='^\[[^]]*\] \[[A-Z]+ *\] (.*)$'
+    local line why='' rules=0 re='^\[[^]]*\] \[[A-Z]+ *\] (.*)$'
     while IFS= read -r line; do
         [[ $line =~ $re ]] || continue
+        # (0.9 writes this line without a name, and the one with the name right behind it)
+        if [[ ${BASH_REMATCH[1]} == 'pam_acct_mgmt failed: '* ]]; then rules=1; continue; fi
         # (all but the time at the end is compared: the name that somebody types outside can be "anna ip=unknown time=1")
         case ${BASH_REMATCH[1]% time=*} in
-            "AUTHFAIL: user=$1 ip=unknown" | "AUTHFAIL: user=$1 ip=<unknown>") why='password' ;;
+            "AUTHFAIL: user=$1 ip=unknown" | "AUTHFAIL: user=$1 ip=<unknown>") why='password'; [ "$rules" = 0 ] || why='rules' ;;
             "Username okay but group problem for user: $1") why='group' ;;
             "Access denied for user $1 by "*) why='denied' ;;
-            'X server failed to start'* | 'Timed out waiting for X server'* | 'Error starting X server'*) why='nodesk' ;;
+            'X server failed to start'* | 'Timed out waiting for X server'* | 'Error starting X server'*) [ -n "$why" ] || why='nodesk' ;;           # (it has no name: it can be the one of somebody else)
         esac
+        rules=0
     done < <(LC_ALL=C tail -n "+$(($2 + 1))" -- "$RD_SLOG" 2>/dev/null | tr -d '\000\r')
     CL_OUT=$why
     [ -n "$why" ]
@@ -23454,7 +23631,13 @@ cl_rdp_try() {
     if ! cl_have xrdp-sesrun; then cl_note INFO 'Not possible here' 'The test program of the RDP service (xrdp-sesrun) is not on this computer. Try the sign-in from another computer and watch it with W.'; return 0; fi
     if [ "$RD_COMING" = 1 ]; then cl_note INFO 'Not yet' "$RD_COMING_SAYS"; return 0; fi
     if ! cl_unit_active xrdp-sesman.service; then cl_rdp_starts; cl_note INFO 'The RDP service is not running' "So a sign-in cannot be tried. $CL_OUT"; return 0; fi
-    case $RD_PW in none | locked) cl_note INFO 'Nothing to try' 'Your account has no password that works, and RDP needs one. F asks you for a new one.'; return 0 ;; esac
+    if [ "$RD_PW$RD_DOM_DOWN" = 'domain1' ]; then cl_note INFO 'Nothing to try' "Your account is one of the Windows domain $RD_DOM_NAME, and none of those can sign in at the moment: the sign-in service of this computer (sssd) is not running. F starts it; after that T tries yours."; return 0; fi
+    case $RD_PW:$RD_DOM in
+        none:* | locked:*) cl_note INFO 'Nothing to try' 'Your account has no password that works, and RDP needs one. F asks you for a new one.'; return 0 ;;
+        domain:out) cl_note INFO 'Nothing to try' "Your account is one of the Windows domain $RD_DOM_NAME, and RDP refuses those at the moment, whatever the password is. F sets that right; after that T tries yours."; return 0 ;;
+        domain:theirs) cl_note INFO 'Nothing to try' "Your account is one of the Windows domain $RD_DOM_NAME, and RDP refuses those here, whatever the password is: $J_RDP_WHY."; return 0 ;;
+        domain:nobody) cl_note INFO 'Nothing to try' "Your account is one of the Windows domain $RD_DOM_NAME, and nobody of that domain may sign in on this computer at the moment. Windows domain > P changes that."; return 0 ;;
+    esac
     cl_ask_secret "Password of $name (one real sign-in; a wrong password counts as a wrong try)" || return 0
     if [ -z "$CL_SECRET" ]; then cl_note INFO 'Not tried' 'No password was typed.'; return 0; fi
     if [ "$CL_DRYRUN" = 1 ] && [ -z "$RD_ROOT" ]; then CL_SECRET=''; cl_note INFO 'Trial run' 'T opens a real desktop for a moment, so a trial run leaves it out.'; return 0; fi
@@ -23473,7 +23656,9 @@ cl_rdp_try() {
     [[ $lines =~ ^[0-9]+$ ]] || lines=0
     cl_log INFO "rdp: T, one sign-in as $name with a typed password (the password is not written down)"
     cl_busy 'Signing in...'
-    coproc RD_RUN { LC_ALL=C exec timeout -k 2 40 xrdp-sesrun "${args[@]}" "$name" 2>&1; }
+    # (setsid: without a terminal. After a wrong password 0.10 asks for another one there, as a program in the background: the system stops it for that, and on Ubuntu 26.04 "timeout"
+    # as well, and then nothing ends either of them)
+    coproc RD_RUN { LC_ALL=C exec setsid timeout -k 2 40 xrdp-sesrun "${args[@]}" "$name" 2>&1; }
     pid=$RD_RUN_PID
     # (copies of the two ends: the shell takes its own away as soon as the program is gone)
     exec {fd_out}<&"${RD_RUN[0]}" {fd_in}>&"${RD_RUN[1]}"
@@ -23547,15 +23732,21 @@ cl_rdp_try() {
             ;;
         *)
             cl_rdp_own_try "$name" "$lines"; line=$CL_OUT
-            # (what the test program itself says about it)
-            case $result$said in nodesk* | *'X server'*) line='nodesk' ;; *'enied'* | *'Login failed'*) line=${line:-password} ;; esac
+            # (what the test program itself says about it. Where it was refused, the X server in the log is the one of somebody else)
+            case $said in *'not authorized'* | *'enied'* | *'Login failed'*) [ "$line" != 'nodesk' ] || line='' ;; esac
+            case $result$said in nodesk* | *'X server'*) line='nodesk' ;; *'not authorized'*) line=${line:-rules} ;; *'enied'* | *'Login failed'*) line=${line:-password} ;; esac
             case $line in
                 group)
                     text='F puts you into it.'; [ "$RD_MEMBER" = 'missing' ] || text='The page says what to do.'
                     cl_note WARN 'Not signed in' "The password is right, but $name may not sign in over RDP: only members of the group ${RD_GROUP:-in the settings} may. $text"
                     ;;
                 denied) cl_note WARN 'Not signed in' "The settings of xrdp ($RD_SES) do not let $name in." ;;
-                password) cl_note WARN 'Not signed in' 'RDP refused this name and password. Most often the password is wrong. An account that is locked or whose password has run out looks the same.' ;;
+                rules)
+                    text='An account that is closed looks like that (Users and passwords shows it), and so does one whose password has run out (Users and passwords > P sets a new one).'
+                    [ "$RD_PW" != 'domain' ] || text='Windows domain > P says who of the domain may sign in on this computer. The domain can have rules of its own for remote sign-ins as well.'
+                    cl_note WARN 'Not signed in' "The password is right, but the sign-in rules of this computer do not let $name in." "$text"
+                    ;;
+                password) cl_note WARN 'Not signed in' 'RDP refused this name and password. Most often the password is wrong. An account that is locked looks the same.' ;;
                 nodesk) cl_note WARN 'The password is right, but no desktop could be started' 'The part that draws the desktop did not come up. F looks whether something is missing.' "What the service wrote about it stands in $RD_SLOG." ;;
                 *) cl_hide "${said:0:300}"; cl_clean "$CL_OUT"; cl_note WARN 'Not signed in' "The sign-in ended in a way the toolbox does not know.${CL_OUT:+ The test program said: ${CL_OUT:0:200}}" ;;
             esac
@@ -23570,6 +23761,20 @@ cl_rdp_say() {
     cl_rdp_log_line "$1"
     [ -n "$RD_EV" ] || return 1
     if [ "$RD_EV$2" = 'arrive2' ]; then return 1; fi
+    # (0.9: "login failed" comes for a right password, too, when the sign-in rules say no. Its second half has written that before, in two lines: the reason, and then who it was)
+    case $RD_EV in
+        rules) RD_RULES='next'; return 1 ;;
+        fail) if [ "$RD_RULES" = 'next' ]; then RD_RULES=":$RD_EV_NAME"; else RD_RULES=''; fi; RD_FAILED=$RD_EV_NAME; return 1 ;;
+        wrong)
+            # (0.10 does not say here who it was; its second half has written that just before)
+            if [ "$RD_RULES" = ":$RD_EV_NAME" ]; then RD_EV='denied'; RD_RULES=''; elif [ -z "$RD_EV_NAME" ]; then RD_EV_NAME=$RD_FAILED; fi
+            RD_FAILED=''
+            ;;
+    esac
+    # (when the settings of xrdp let somebody not in, both halves write it. The second one comes first and says who and why, so the line of the other one is not shown: 0.10 writes it
+    # without the name, 0.9 as a "login failed")
+    if [ "$RD_EV$2" = 'denied2' ]; then RD_ECHO=":$RD_EV_NAME"
+    elif [ -n "$RD_ECHO" ] && [[ $RD_EV:$RD_EV_NAME == 'denied:' || $RD_EV:$RD_EV_NAME == "wrong$RD_ECHO" ]]; then RD_ECHO=''; return 1; fi
     case $RD_EV in arrive | talk) RD_FROM=${RD_EV_ADDR:-127.0.0.1} ;; esac
     # (RD_FROM '': the connection was there before the toolbox began to watch. xrdp shows its sign-in window first, and the name is typed there)
     RD_OUT=1; if [ -n "$RD_FROM" ] && cl_rdp_self "$RD_FROM"; then RD_OUT=0; fi
@@ -23583,10 +23788,7 @@ cl_rdp_say() {
         broke) RD_SAY='It broke off while the encryption was being agreed.'; RD_RANK=2 ;;
         wrong)
             # (what was typed as a name is shown only when it is one: it can be a password in the wrong field. A long one was cut)
-            if [[ ${#RD_EV_NAME} -ge 40 || $RD_EV_NAME == -* ]]; then RD_EV_NAME=''
-            elif [ -n "$RD_EV_NAME" ] && ! cl_read getent passwd "$RD_EV_NAME"; then RD_EV_NAME='there is no account of that name here'
-            elif [ "${CL_OUT%%:*}" != "$RD_EV_NAME" ]; then RD_EV_NAME=''; fi          # (a number finds the account with that number)
-            RD_SAY="The name or the password was not accepted${RD_EV_NAME:+ ($RD_EV_NAME)}."; RD_RANK=3
+            RD_RANK=3; cl_rdp_say_wrong
             ;;
         denied) RD_SAY="The password was right, but ${RD_EV_NAME:-this account} may not sign in over RDP."; RD_RANK=4 ;;
         closed) RD_SAY='The desktop closed again right after the sign-in.'; RD_RANK=5 ;;
@@ -23598,9 +23800,34 @@ cl_rdp_say() {
     return 0
 }
 
+cl_rdp_say_wrong() {
+    # A sign-in with a wrong name or password (RD_EV_NAME) in plain words -> RD_SAY. What was typed as a name is shown only when it is one: it can be a password in the wrong field. A long one
+    # was cut. Two more things happen: the name of an account of the Windows domain comes without its domain (-> RD_BARE: how it is called), or an account of this computer comes with one
+    # (-> RD_LONG: without it. What stood behind the @ is not shown)
+    local name=$RD_EV_NAME
+    RD_SAY='The name or the password was not accepted.'; RD_BARE=''; RD_LONG=''          # (the last try counts)
+    if [ -z "$name" ] || [[ ${#name} -ge 80 || $name == -* ]]; then return 0; fi
+    if cl_read getent passwd "$name"; then
+        # (a number finds the account with that number, and a domain has several ways to write one name)
+        if [[ ${CL_OUT%%:*} == "$name" || $name == *[@\\]* ]]; then RD_SAY="The name or the password was not accepted (${CL_OUT%%:*})."; fi
+    elif [ -n "$RD_DOM_NAME" ] && [[ $name != *[@\\]* ]] && cl_read -t 8 getent passwd "$name@${RD_DOM_NAME%%,*}"; then
+        RD_BARE=${CL_OUT%%:*}
+        RD_SAY="The name came without its domain: $name. This computer itself has no account of that name."
+    # (while the sign-in service does not run, the system does not know the accounts of the domain: so nothing is said about the name then)
+    elif [ "$RD_DOM_DOWN" = 1 ]; then return 0
+    # (root does not get in over RDP anyway)
+    elif [[ $name == ?*@?* && ${name%@*} != root ]] && cl_read cat -- "$RD_ROOT/etc/passwd" && [[ $'\n'$CL_OUT == *$'\n'"${name%@*}:"* ]]; then
+        RD_LONG=${name%@*}
+        RD_SAY="The name came with a domain behind it, and the account $RD_LONG of this computer has none."
+        # (without that setting xrdp puts nothing behind a name: then somebody has typed it like that, as for SSH)
+        [ -n "$RD_SEP" ] || RD_SAY="The name came with an @ and more behind it. The account of this computer is called just $RD_LONG."
+    else RD_SAY='The name or the password was not accepted (there is no account of that name here).'; fi
+    return 0
+}
+
 cl_rdp_wait() {
     # W: follows the two logs of the service for up to RD_WAIT seconds, or until a key, and says in plain words what arrives. It only reads.
-    local secs=60 fd pid rc end left last=-1 began shown='' text i addr RD_FROM='' RD_SAY='' RD_OUT=0 RD_RANK=0 best=0 closed=0 half=1
+    local secs=60 fd pid rc end left last=-1 began shown='' text more='' i addr RD_FROM='' RD_SAY='' RD_OUT=0 RD_RANK=0 best=0 closed=0 half=1
     local -a seen=()
     if [[ $RD_WAIT =~ ^[0-9]{1,3}$ ]] && [ "$RD_WAIT" -gt 0 ]; then secs=$RD_WAIT; fi
     if [ "$RD_HAVE" = 0 ]; then cl_note INFO 'RDP is not installed' 'No connection can arrive yet. F installs it and switches it on.'; return 0; fi
@@ -23609,7 +23836,7 @@ cl_rdp_wait() {
     if [ ! -r "$RD_LOG" ]; then cl_note INFO 'Cannot watch' "The log of the RDP service ($RD_LOG) could not be read, so the toolbox cannot show what arrives."; return 0; fi
     cl_rdp_address; addr=$CL_OUT
     cl_drain_keys
-    RD_W_ARR=0; RD_W_SELF=0
+    RD_W_ARR=0; RD_W_SELF=0; RD_ECHO=''; RD_RULES=''; RD_FAILED=''; RD_BARE=''; RD_LONG=''
     cl_log INFO "rdp: W, following the logs of the RDP service for $secs seconds"
     # (tail names the file before the lines of another one: ==> FILE <==)
     exec {fd}< <(LC_ALL=C exec timeout $((secs + 15)) tail -v -n 0 -F -- "$RD_LOG" "$RD_SLOG" 2>/dev/null </dev/null)
@@ -23661,12 +23888,32 @@ $shown}"
             7 | 5) text='The way from outside is open, and the sign-in works.' ;;
             6) text='The way from outside is open, and the sign-in works, but the desktop does not come up.' ;;
             4) text='The way from outside is open, and the password was right, but that account is not let in over RDP. Sign in with another one.' ;;
-            3) text='The way from outside is open. The sign-in is what fails: name and password must be the ones of the Linux account (in CloudShare: the ones that are entered there for this VM).' ;;
+            3) text='The way from outside is open. The sign-in is what fails: name and password must be the ones of the Linux account (in CloudShare: the ones that are entered there for this VM).'
+               [ "$RD_PW" != 'domain' ] || text="The way from outside is open. The sign-in is what fails: the user name must be $CL_PERSON, and the password the one that this account has in the Windows domain." ;;
             2) text='The way from outside is open, and the other side speaks RDP, but nobody has signed in yet. Does Remote Desktop Connection ask about the certificate? Say Yes there. Does a window "Login to ..." stand there? Type the name and the password. A program that insists on NLA (a sign-in before the desktop) breaks off, too: switch NLA off in the settings of that program.' ;;
             *) text='The way from outside is open: a connection arrived. It did not speak RDP, or broke off at once.' ;;
         esac
+        case $best:$RD_DOM$RD_DOM_DOWN in
+            [34]:*1) more="Was it an account of the Windows domain $RD_DOM_NAME? None of those can sign in here at the moment: the sign-in service of this computer (sssd) is not running. F starts it." ;;
+            [34]:out0) more="Was it an account of the Windows domain $RD_DOM_NAME? RDP refuses all of those at the moment: F lets them in." ;;
+            [34]:theirs0) more="Was it an account of the Windows domain $RD_DOM_NAME? RDP refuses all of those here: $J_RDP_WHY." ;;
+            [34]:nobody0) more="Was it an account of the Windows domain $RD_DOM_NAME? Nobody of that domain may sign in on this computer at the moment. Windows domain > P changes that." ;;
+            3:in0) [ "$RD_PW" = 'domain' ] || more="An account of the Windows domain signs in with the domain behind its name, like anna@${RD_DOM_NAME%%,*}, and with its password in the domain." ;;
+        esac
+        if [ "$best" = 3 ] && [ -n "$RD_BARE" ]; then
+            text="The way from outside is open. The sign-in is what fails: an account of the Windows domain gets in only with its domain, like $RD_BARE."
+            # (nobody of the domain gets in, or somebody has shut them out: then the domain behind the name does not help either, and that is said already)
+            case $RD_DOM in nobody | theirs) ;; *)
+                if cl_rdp_fix names; then more='A program can send the domain in a field of its own, and RDP ignores that field at the moment. F sets that right.'
+                else more='The program has sent no domain. Type it behind the name, or into the field that the program has for it.'; fi
+                [ "$RD_DOM" != 'out' ] || more+=' RDP also refuses all accounts of that domain at the moment. F lets them in.'
+            esac
+        elif [ "$best" = 3 ] && [ -n "$RD_LONG" ]; then
+            text="The way from outside is open. The sign-in is what fails: $RD_LONG is an account of this computer, and it signs in without a domain."; more="Type only $RD_LONG as the user name."
+            [ -z "$RD_SEP" ] || more="Type only $RD_LONG as the user name, and leave the field for the domain empty."
+        fi
     fi
-    cl_note OK 'This arrived' "$shown" "$text"
+    cl_note OK 'This arrived' "$shown" "$text" ${more:+"$more"}
     return 0
 }
 
@@ -23679,7 +23926,7 @@ cl_rdp_back_cuts() {
 
 cl_rdp_putback() {
     # U: puts back what this page changed (the records of the tag "rdp"), newest first
-    local i text='' warn='' more='' desk='' look='' off='' left='' stay='Installed programs stay.' epel='' bad='' n=0 cuts=0
+    local i text='' warn='' more='' desk='' look='' off='' left='' stay='Installed programs stay.' epel='' bad='' domain='' names='' n=0 cuts=0
     local -a dirs=()
     cl_undo_list
     for i in "${!CL_U_DIR[@]}"; do
@@ -23689,6 +23936,8 @@ cl_rdp_putback() {
         if cl_undo_get "${CL_U_DIR[i]}" gnome; then more="GNOME's own remote desktop is switched on again."; fi
         if cl_undo_get "${CL_U_DIR[i]}" desk; then desk='RDP shows the desktop that it showed before, from the next sign-in on.'; fi
         if cl_undo_get "${CL_U_DIR[i]}" look; then look=1; fi
+        if cl_undo_get "${CL_U_DIR[i]}" sssd; then cl_rdp_domain_back; domain=$CL_OUT; fi
+        if cl_undo_get "${CL_U_DIR[i]}" names && cl_rdp_names own; then names=$RD_SEP_BACK; fi
         if cl_undo_get "${CL_U_DIR[i]}" password; then stay='Installed programs stay, and so does the new password of your account.'; fi
         if cl_undo_get "${CL_U_DIR[i]}" service; then case $CL_OUT in off | stopped) off=$CL_OUT ;; esac; fi
         text+="${text:+$'\n'}- ${CL_U_WHEN[i]}  ${CL_U_TEXT[i]}"
@@ -23705,7 +23954,7 @@ cl_rdp_putback() {
         stopped) desk='The RDP service is stopped then, as it was before: nobody can connect over RDP until the computer starts the next time. To change only the desktop: No, and then D.' ;;
     esac
     [ -z "$look" ] || desk+="${desk:+ }The look of Lite and Full is taken away, too, when no other setting needs it."
-    cl_confirm_no "Put back what this page changed (${#dirs[@]})?" "$text" "$desk" 'The settings of RDP get their old content, and the port is closed again where this page opened it. What somebody changed in those files since then is lost.' "$more" "$warn" "$stay" "$epel" || return 0
+    cl_confirm_no "Put back what this page changed (${#dirs[@]})?" "$text" "$desk" 'The settings of RDP get their old content, and the port is closed again where this page opened it. What somebody changed in those files since then is lost.' "$more" "$domain${names:+${domain:+ }$names}" "$warn" "$stay" "$epel" || return 0
     [ "$cuts" = 0 ] || cl_rdp_same_open || return 0
     local RD_LOOKED=1
     cl_busy 'Putting it back...'
@@ -23735,6 +23984,8 @@ cl_rdp_back_says() {
     if cl_undo_get "$dir" ungate; then text+="The two lines of the toolbox go back into the sign-in file of RDP ($RD_PAM)."$'\n'; fi
     if cl_undo_get "$dir" member; then text+="${CL_OUT% *} leaves the group ${CL_OUT##* } again."$'\n'; fi
     if cl_undo_get "$dir" gnome; then text+="GNOME's own remote desktop is switched on again."$'\n'; fi
+    if cl_undo_get "$dir" sssd; then cl_rdp_domain_back; [ -z "$CL_OUT" ] || text+=$CL_OUT$'\n'; fi
+    if cl_undo_get "$dir" names && cl_rdp_names own; then text+=$RD_SEP_BACK$'\n'; fi
     CL_OUT=$text
 }
 
@@ -23779,7 +24030,7 @@ cl_rdp_look_goes() {
     RD_WHY="the folder $LK_DIR could not be taken away"
     if [ -n "$RD_OPEN" ]; then RD_WHY="the look of Lite and Full is still in use by the RDP desktops that are open ($RD_OPEN)"; elif cl_look_away "$RD_ROOT"; then RD_WHY=''; return 0; fi
     if [ ! -s "$1/files.tsv" ] && [ "$(grep -vc '^look' "$1/notes.tsv" 2>/dev/null)" = 0 ]; then return 75; fi
-    [ -z "$RD_OPEN" ] || RD_LEFT="The look of Lite and Full stays as long as RDP desktops are open ($RD_OPEN). When they are signed out, U takes it away, too."
+    [ -z "$RD_OPEN" ] || RD_LEFT+="${RD_LEFT:+ }The look of Lite and Full stays as long as RDP desktops are open ($RD_OPEN). When they are signed out, U takes it away, too."
     [ "$CL_DRYRUN" != 1 ] || return 0
     if ! { cl_undo_begin rdp 'Remote desktop (RDP): the look of Lite and Full (it is still there)' && cl_undo_note look 1 && cl_undo_end; }; then cl_undo_drop; return 1; fi
     [ -n "$RD_OPEN" ]
@@ -23797,14 +24048,28 @@ cl_undo_after_rdp() {
         local RD_GDM=1 RD_HAVE=1
         cl_rdp_gate_on || { rc=1; why="${why:+$why; }$RD_WHY"; }
     fi
+    # (the settings of xrdp that have just come back can be older than the way out of the domain, and have the line for it again)
+    if cl_undo_get "$dir" names || { cl_rdp_domain look; [ -z "$J_RDP" ] && cl_rdp_names own; }; then
+        cl_rdp_names off || { rc=1; why="${why:+$why; }$RD_WHY"; }
+    fi
     for unit in member group; do
         cl_undo_get "$dir" "$unit" || continue
         name=${CL_OUT% *}; group=${CL_OUT##* }
-        # (an account of a Windows domain can be called LAB\anna)
-        if [[ $name != -* && $group != -* ]] && cl_read id -nG -- "$name" && [[ " $CL_OUT " == *" $group "* ]]; then
+        # (an account of a Windows domain can be called LAB\anna. The group is asked who is in it, not the account: while the sign-in service does not run, or after the way out of the
+        # domain, the system does not know that one)
+        if [[ $name != -* && $group != -* ]] && cl_read getent group "$group" && [[ ",${CL_OUT##*:}," == *",$name,"* ]]; then
             cl_run gpasswd -d "$name" "$group" || { rc=1; why="${why:+$why; }$name is still in the group $group"; }
         fi
     done
+    # (behind the groups: when the sign-in service does not come back, the system no longer knows an account of the domain)
+    if cl_undo_get "$dir" sssd; then
+        cl_rdp_domain off again
+        case $? in
+            0) RD_LEFT=$CL_OUT ;;
+            2) rc=1; why="${why:+$why; }the sign-in service (sssd) did not start again, so nobody of the Windows domain can sign in" ;;
+            *) rc=1; why="${why:+$why; }the file $J_RDP_FILE could not be deleted, so the accounts of the Windows domain still get in over RDP" ;;
+        esac
+    fi
     if cl_undo_get "$dir" service; then was=$CL_OUT; fi
     if [ -n "$was" ] && ! cl_unit_exists xrdp.service; then :              # (somebody has taken xrdp away since then: there is nothing to switch off)
     elif [ "$was" = 'off' ] || [ "$was" = 'stopped' ]; then
@@ -25737,6 +26002,16 @@ J_ALL=0             # 1: all names are asked at the server that J sets, not only
 declare -A J_KEPT=()    # what was typed (never a password): the suggestions of the next try, until one works
 J_DNS_FILE='/etc/systemd/resolved.conf.d/zz-cyberlab-domain.conf'
 J_SSH=''            # on, off or '': see cl_domain_ssh
+J_RDP=''            # in, out, theirs, nobody, unread or '': see cl_domain_rdp_look
+J_RDP_NAME=''       # the Windows domains that the sign-in service (sssd) looks after here, with ", " between them
+J_RDP_PARTS=()      # those of them that need the line of the toolbox for RDP
+J_RDP_WHY=''
+J_RDP_HOW=''
+J_RDP_SHORT=0
+J_RDP_FILE='/etc/sssd/conf.d/cyberlab-rdp.conf'
+J_RDP_MARK='# Written by the CyberLAB toolbox: people of the Windows domain get in over RDP as they do over SSH.'
+J_RDP_LINE='ad_gpo_map_remote_interactive = +xrdp-sesman'
+declare -A J_SSS=() J_SSS_AT=()     # see cl_domain_sssd_set
 
 cl_sntp_offset() {
     # cl_sntp_offset HOST -> CL_OUT, how many seconds that computer's clock is ahead of this one (negative: behind).
@@ -26332,7 +26607,7 @@ cl_domain_stopped() {
 cl_domain_pin() {
     # cl_domain_pin [TEXT] - the domain controller has an address in DNS that this computer cannot reach: make this computer always use the
     # one that answers (a line in /etc/hosts). Asks first, with TEXT as the first sentence.
-    local addr=${J_DCGOOD%% *} short=${J_DCNAME%%.*} why='DNS gives this computer more than one address for it, and'
+    local addr=${J_DCGOOD%% *} short=${J_DCNAME%%.*} why='DNS gives this computer more than one address for it, and' down=0 more=''
     [ -z "${1:-}" ] || why='The likely reason: DNS gives more than one address for the domain controller, and'
     if [ -z "$J_DCNAME" ] || [ -z "$J_DCBAD" ] || [ -z "$addr" ] || [ "$J_PINNED" = 1 ]; then
         cl_note INFO 'Nothing to fix' 'Every address of the domain controller that DNS gives can be reached from this computer (or its address is fixed here already).'
@@ -26347,9 +26622,35 @@ cl_domain_pin() {
     cl_undo_end
     if ! cl_write_file /etc/hosts 0644 "$(cat /etc/hosts 2>/dev/null)
 $addr $J_DCNAME $short"; then cl_note FAIL 'Not changed' 'The file /etc/hosts could not be written.'; return 0; fi
-    if cl_unit_active sssd || cl_unit_enabled sssd; then cl_busy 'Starting the sign-in service again...'; cl_run systemctl restart sssd; fi
+    if cl_unit_active sssd || cl_unit_enabled sssd; then cl_busy 'Starting the sign-in service again...'; cl_domain_sssd_again || ! cl_domain_sssd_down || down=1; fi
     [ "$CL_DRYRUN" = 1 ] && { cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; }
-    cl_note OK 'Done' "This computer now uses $addr for $J_DCNAME." 'Look-ups of domain accounts should answer within half a minute: T tries one.'
+    # (before a join there are no settings for that service, and the system passes it over)
+    [ ! -e "$J_ROOT/etc/sssd/sssd.conf" ] || more='Look-ups of domain accounts should answer within half a minute: T tries one.'
+    if [ "$down" = 1 ]; then
+        cl_note WARN 'Done, but the sign-in service does not run' "This computer now uses $addr for $J_DCNAME, but the sign-in service (sssd) did not start again. Until it runs, nobody of the domain can sign in here. F on this page tries it again."
+        return 0
+    fi
+    cl_note OK 'Done' "This computer now uses $addr for $J_DCNAME." ${more:+"$more"}
+    return 0
+}
+
+cl_domain_sssd_start() {
+    # F: the sign-in service does not run, although this computer is a member of a domain
+    local why line
+    cl_confirm 'Start the sign-in service (sssd)?' 'It asks the domain for names and passwords. While it is not running, no account of the domain can sign in on this computer.' 'Yes only starts it. No setting is changed.' || return 0
+    cl_busy 'Starting the sign-in service...'
+    if cl_domain_sssd_again; then
+        [ "$CL_DRYRUN" = 1 ] && { cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; }
+        cl_note OK 'It is running again' 'Accounts of the domain can sign in again.' 'T looks up one of them.'
+        return 0
+    fi
+    why=$CL_OUT
+    # (what the service itself has said last, without the words of the system around it)
+    if cl_read journalctl -q -b -u sssd.service -n 12 -o cat --no-pager; then
+        while IFS= read -r line; do case $line in '' | *'sssd.service'* | *'System Security Services Daemon'* | 'Starting up'* | 'Shutting down'*) ;; *) why=$line ;; esac; done <<<"$CL_OUT"
+    fi
+    cl_clean "${why:0:300}"
+    cl_note FAIL 'It did not start' "${CL_OUT:+The system says: $CL_OUT}" 'More about the reason: journalctl -u sssd' 'Was a setting changed a moment ago? Toolbox > Put it back takes it back.'
     return 0
 }
 
@@ -26381,7 +26682,7 @@ cl_domain_page() {
             *) cl_line '??' "Who may sign in: the toolbox could not read that (${J_POLICY:-no answer}). P sets it." ;;
         esac
         if cl_unit_active sssd; then cl_line OK 'The service that asks the domain (sssd) is running.'
-        else cl_line FAIL 'The service that asks the domain (sssd) is not running, so no domain account can sign in. A restart of the computer usually brings it back; the log has the reason (journalctl -u sssd).'; fi
+        else cl_line FAIL 'The service that asks the domain (sssd) is not running, so no domain account can sign in. F starts it.'; fi
         # Ubuntu and Debian: pam_mkhomedir. Red Hat: a feature of authselect, and a service (oddjobd) that does it
         if grep -qs 'pam_mkhomedir' "$J_ROOT/etc/pam.d/common-session" ||
             { grep -Eqs '^[^#]*pam_(oddjob_)?mkhomedir' "$J_ROOT/etc/pam.d/system-auth" && cl_unit_active oddjobd; }; then cl_line OK 'A home folder is made for a domain account at its first sign-in.'
@@ -26396,6 +26697,20 @@ cl_domain_page() {
             off) cl_line INFO 'Sign-in with a password over SSH is off, so domain accounts cannot sign in over SSH yet. Switch it on: Remote sign-in (SSH) > P.' ;;
             *) cl_line '' 'Over SSH a domain account signs in with its password, so sign-in with a password must be on: Remote sign-in (SSH) > P.' ;;
         esac
+        if cl_domain_rdp_there; then
+            cl_domain_rdp_look
+            if ! cl_unit_active xrdp.service; then cl_line INFO 'RDP is set up here, but it does not run at the moment. Remote desktop (RDP) > F starts it.'; fi
+            case $J_RDP in
+                in)
+                    if ! cl_unit_active xrdp.service || ! cl_unit_active sssd; then :
+                    elif cl_domain_rdp_only; then cl_line OK "RDP is on. Whoever of the domain may sign in here can do that over RDP as well, with the password of the domain.${CL_OUT:+ Over RDP only members of the group $CL_OUT get in here.}"
+                    else cl_line WARN 'RDP is on, but its own settings let nobody in at the moment. The page Remote desktop (RDP) says more.'; fi
+                    ;;
+                out) cl_line WARN 'RDP refuses domain accounts at the moment, with the right password as well. Remote desktop (RDP) > F lets them in.' ;;
+                theirs) cl_line INFO "RDP refuses domain accounts: $J_RDP_WHY. Somebody has set that, so the toolbox leaves it as it is. To let them in: $J_RDP_HOW" ;;
+                unread) cl_line '??' 'Whether domain accounts can sign in over RDP could not be read (/etc/sssd).' ;;
+            esac
+        fi
     else
         cl_line INFO 'This computer is not a member of a domain. J joins one.'
         cl_head 'What a join needs'
@@ -26408,7 +26723,9 @@ cl_domain_page() {
         fi
     fi
     if [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then
-        cl_line WARN "DNS gives more than one address for the domain controller $J_DCNAME, and this computer cannot reach $J_DCBAD (it can reach $J_DCGOOD). Sign-in with domain accounts can fail because of that. F makes this computer always use the address that answers."
+        value='F makes this computer always use the address that answers.'
+        if [ -n "$J_DOMAIN" ] && ! cl_unit_active sssd; then value="Once the sign-in service (sssd) runs, $value"; fi
+        cl_line WARN "DNS gives more than one address for the domain controller $J_DCNAME, and this computer cannot reach $J_DCBAD (it can reach $J_DCGOOD). Sign-in with domain accounts can fail because of that. $value"
     elif [ -n "$J_DCBAD" ] && [ -z "$J_DCGOOD" ] && [ -n "$J_DOMAIN" ]; then
         cl_line FAIL "This computer cannot reach the domain controller $J_DCNAME at any of its addresses ($J_DCBAD). See Network and firewall > Connection test."
     fi
@@ -26467,23 +26784,45 @@ cl_domain_fail_text() {
 
 cl_undo_after_domain() {
     # After /etc/sssd/sssd.conf or the sudo file is back: the sign-in service reads its settings again.
-    if cl_unit_active sssd; then cl_run systemctl restart sssd; fi
-    return 0
+    local rc=0 why=''
+    if cl_undo_get "${1:-}" sssd && ! cl_domain_rdp_off; then rc=1; why="$J_RDP_FILE could not be deleted"; fi
+    if ! cl_domain_sssd_load; then rc=1; why+="${why:+, and }the sign-in service (sssd) did not start again"; fi
+    CL_OUT=$why
+    return "$rc"
 }
 
 cl_undo_warn_domain() {
-    # cl_undo_warn_domain RECORD_DIR -> CL_OUT, a warning for "Put it back" when the record no longer fits
+    # cl_undo_warn_domain RECORD_DIR -> CL_OUT, a warning for "Put it back": the record no longer fits, or RDP does not go along with the rule that comes back
+    local file="$J_ROOT$J_RDP_FILE" less='' n text=''
     CL_OUT=''
     if cl_have realm && [ -z "$(LC_ALL=C timeout 10 realm list --name-only 2>/dev/null)" ]; then
         CL_OUT='This computer is not a member of a domain any more, so these settings have no use now. Better leave this one alone.'
+        return 0
     fi
+    if cl_domain_rdp_there; then
+        if cl_undo_get "$1" sssd && [ -e "$file" ]; then
+            if cl_domain_rdp_own; then less=$file; else text="The settings file $J_RDP_FILE stays, because somebody has changed it. "; fi
+        fi
+        cl_domain_rdp_look
+        n=$(awk -F '\t' '$2 == "/etc/sssd/sssd.conf" && $3 == 1 { print $1; exit }' "$1/files.tsv" 2>/dev/null)
+        # (with one group, RDP needs no file. With every account of the domain it does, and it can be missing by now)
+        if [[ $J_RDP == in || $J_RDP == nobody ]] && [ -n "$n" ]; then
+            cl_domain_rdp_look '' "$1/files/$n" "$less"
+            case $J_RDP in
+                out) text+='RDP refuses the accounts of the domain then, with the right password as well. Remote desktop (RDP) > F lets them in.' ;;
+                theirs) text+="RDP refuses the accounts of the domain then: $J_RDP_WHY." ;;
+            esac
+        fi
+    fi
+    CL_OUT=${text% }
     return 0
 }
 
 cl_undo_after_dcpin() {
     # After /etc/hosts is back: the sign-in service looks the domain controller up again.
-    if cl_unit_active sssd; then cl_run systemctl restart sssd; fi
-    return 0
+    CL_OUT=''
+    cl_domain_sssd_load || { CL_OUT='the sign-in service (sssd) did not start again'; return 1; }
+    CL_OUT=''
 }
 
 cl_undo_warn_dcpin() {
@@ -26548,7 +26887,7 @@ cl_domain_quiet_sockets() {
     if [ "$pac" = 1 ]; then
         # this one is listening right now: close it, and let the sign-in service take the place over again
         cl_run systemctl stop sssd-pac.socket sssd-pac.service
-        cl_run systemctl try-restart sssd.service
+        if cl_unit_active sssd.service; then cl_domain_sssd_again; fi
     fi
     cl_run systemctl reset-failed "${units[@]}"
     cl_write_file "$CL_STATE_DIR/domain-sockets" 0600 "${units[*]}"
@@ -26661,6 +27000,190 @@ cl_domain_ssh_left() {
     return 0
 }
 
+# ---- people of the domain and RDP: the sign-in service has to know the RDP service ---------------------------------------------
+
+# As long as every account of the domain may sign in (access_provider = ad), the sign-in service (sssd) goes by the rules of the domain, and by a list that says which service of this
+# computer is which kind of sign-in. SSH stands on it as a remote sign-in. The RDP service (xrdp-sesman) does not stand on it, and then everybody of the domain is refused there, with the
+# right password as well: seen with sssd 2.9 and 2.12 on Ubuntu 24.04, Ubuntu 26.04 and Rocky Linux 9. One line puts it beside SSH, and from then on the rules of the domain count for both
+# in the same way. (With one group, or with nobody, that list is not asked)
+
+cl_domain_rdp_there() {
+    # 0 when RDP is on here: it runs, or it starts with the computer. (Where it is off, F of the RDP page does all of this when it switches RDP on)
+    cl_unit_active xrdp.service || cl_unit_enabled xrdp.service
+}
+
+cl_domain_rdp_only() {
+    # -> CL_OUT: the group whose members alone get in over RDP, by the settings of xrdp. '' when everybody does. 1: nobody does, because the settings insist on a group that is not there
+    local RD_ROOT=$J_ROOT group='' must=''
+    if cl_rdp_ini "$RD_SES"; then group=${RD_K[security/terminalserverusers]-}; must=${RD_K[security/alwaysgroupcheck]-}; fi
+    if [ -n "$group" ] && cl_read getent group "$group"; then CL_OUT=$group; return 0; fi
+    CL_OUT=''
+    [ -z "$group" ] || [[ ! $must =~ ^(1|[Yy]es|[Tt]rue|[Oo]n)$ ]]
+}
+
+cl_domain_rdp_names() {
+    # cl_domain_rdp_names on|off|own - RDP takes the name and the domain from a program that sends them in two fields (cl_rdp_names in 53-rdp.sh). J sets that, L takes it back
+    local RD_ROOT=$J_ROOT
+    cl_rdp_names "$1"
+}
+
+cl_domain_sssd_set() {
+    # cl_domain_sssd_set [MAIN [LESS]] -> J_SSS[part/name]: what the sign-in service is set to, and J_SSS_AT[part/name]: in which file. It reads /etc/sssd/sssd.conf and then the files in
+    # conf.d, in the order of their names; the last line for a setting counts. Only the names that are needed here are kept: another one can be a password. 1: a file could not be read
+    # MAIN: with this file as sssd.conf, LESS: without this one of conf.d (how will it be after "Put it back"?)
+    local file line part key rc=0 takes='?'
+    J_SSS=(); J_SSS_AT=()
+    for file in "${1:-$J_ROOT/etc/sssd/sssd.conf}" "$J_ROOT/etc/sssd/conf.d/"*.conf; do
+        [ -e "$file" ] && [ "$file" != "${2:-}" ] || continue
+        if [[ $file == "$J_ROOT/etc/sssd/conf.d/"* ]]; then
+            # (one that others can read is passed over without a word: sssd 2.9. This program of its own says which ones the service takes; no answer: all of them)
+            if [ "$takes" = '?' ]; then
+                cl_read -t 10 sssctl config-check; takes=''
+                [[ $CL_OUT != *'configuration snippet files'* ]] || takes=$'\n'$CL_OUT$'\n'
+            fi
+            [ -z "$takes" ] || [[ $takes == *$'\n'"${file#"$J_ROOT"}"$'\n'* ]] || continue
+        fi
+        [ -f "$file" ] && [ -r "$file" ] || { rc=1; continue; }
+        part=''
+        while IFS= read -r line || [ -n "$line" ]; do
+            if [[ $line =~ ^[[:space:]]*\[([^]]*)\] ]]; then cl_trim "${BASH_REMATCH[1]}"; part=$CL_OUT
+            elif [[ $line =~ ^[[:space:]]*([A-Za-z_]+)[[:space:]]*=(.*)$ ]]; then
+                key=${BASH_REMATCH[1],,}
+                case $key in domains | default_domain_suffix | id_provider | access_provider | use_fully_qualified_names | ad_gpo_*) ;; *) continue ;; esac
+                cl_trim "${BASH_REMATCH[2]}"
+                J_SSS[$part/$key]=$CL_OUT; J_SSS_AT[$part/$key]=${file#"$J_ROOT"}
+                # (a copy that "Put it back" holds stands there afterwards)
+                [ "$file" != "${1:-}" ] || J_SSS_AT[$part/$key]='/etc/sssd/sssd.conf'
+            fi
+        done <"$file"
+    done
+    return "$rc"
+}
+
+cl_domain_rdp_look() {
+    # cl_domain_rdp_look [ad] - do people of the Windows domain get in here over RDP, as far as the sign-in service has a say in it? It reads its settings only and asks nobody in the
+    # domain. ad: how will it be once every account of the domain may sign in (P)? cl_domain_rdp_look '' MAIN LESS: how will it be after "Put it back" (cl_domain_sssd_set)?
+    # -> J_RDP: ''  there is no Windows domain here through this service
+    #       nobody  the rule of this computer lets nobody of it sign in at all
+    #       in      nothing is set against RDP: whoever may sign in here gets in over RDP as well
+    #       out     the RDP service is not on the list, so everybody is refused there. cl_domain_rdp_on sets that right
+    #       theirs  somebody has set it like that: J_RDP_WHY, and J_RDP_HOW: how to change it by hand
+    #       unread  the settings could not be read
+    #    J_RDP_SHORT: 1 when the accounts of the domain also go by their name alone here. A join does not set it like that, somebody can have done it
+    local name part list now map hit
+    local -a names=()
+    J_RDP=''; J_RDP_NAME=''; J_RDP_PARTS=(); J_RDP_WHY=''; J_RDP_HOW=''; J_RDP_SHORT=0
+    [ -d "$J_ROOT/etc/sssd" ] || return 0
+    if [ ! -x "$J_ROOT/etc/sssd" ]; then if cl_unit_active sssd.service; then J_RDP='unread'; fi; return 0; fi
+    if ! cl_domain_sssd_set "${2:-}" "${3:-}"; then J_RDP='unread'; return 0; fi
+    list=${J_SSS[sssd/domains]:-}
+    read -ra names <<<"${list//,/ }"
+    for name in ${names[@]+"${names[@]}"}; do
+        part="domain/$name"
+        [ "${J_SSS[$part/id_provider]:-}" = 'ad' ] || [ "${J_SSS[$part/access_provider]:-}" = 'ad' ] || continue
+        cl_clean "$name"; J_RDP_NAME+="${J_RDP_NAME:+, }$CL_OUT"
+        # (default_domain_suffix: the domain for a name that comes without one. With it, all the other domains need theirs behind the name)
+        list=${J_SSS[sssd/default_domain_suffix]:-}; now=${J_SSS[$part/use_fully_qualified_names]:-false}
+        if [ "${list,,}" = "${name,,}" ] || [[ -z $list && ${now,,} == false ]]; then [ -n "$J_RDP" ] || J_RDP_SHORT=1; else J_RDP_SHORT=0; fi
+        now=${1:-${J_SSS[$part/access_provider]:-permit}}
+        list=${J_SSS[$part/ad_gpo_access_control]:-enforcing}
+        # (that the rules of the domain count, "enforcing", is the usual case)
+        if [ "$now" = 'deny' ]; then now='nobody'
+        elif [ "$now" != 'ad' ] || [[ ${list,,} == disabled || ${list,,} == permissive ]]; then now='in'
+        else
+            hit=''
+            # (the service parts such a list at the commas only, not at a blank: tried with sssd 2.9 and 2.12)
+            for map in deny remote_interactive interactive network batch service permit; do
+                list=${J_SSS[$part/ad_gpo_map_$map]:-}; list=",${list//[[:space:]]/},"
+                if [[ $list == *',xrdp-sesman,'* || $list == *',+xrdp-sesman,'* ]]; then hit=$map; break; fi
+            done
+            now='in'
+            if [ "$hit" = 'deny' ]; then
+                now='theirs'; J_RDP_WHY="the list ad_gpo_map_deny in ${J_SSS_AT[$part/ad_gpo_map_deny]} names the RDP service (xrdp-sesman)"; J_RDP_HOW='take xrdp-sesman off that list'
+            elif [ -n "$hit" ]; then
+                # (our own line: the file is written as a whole, so it has to keep the line for a second domain)
+                if [ "${J_SSS_AT[$part/ad_gpo_map_$hit]}" = "$J_RDP_FILE" ]; then J_RDP_PARTS+=("$name"); fi
+            elif [ "${J_SSS[$part/ad_gpo_default_right]:-deny}" = 'deny' ]; then
+                # (a service that is on no list is refused. A list of remote sign-ins that somebody has written themselves would count no more beside ours)
+                now='out'
+                if [ -n "${J_SSS[$part/ad_gpo_map_remote_interactive]:-}" ] && [ "${J_SSS_AT[$part/ad_gpo_map_remote_interactive]}" != "$J_RDP_FILE" ]; then
+                    now='theirs'; J_RDP_WHY="the list ad_gpo_map_remote_interactive in ${J_SSS_AT[$part/ad_gpo_map_remote_interactive]} does not name the RDP service (xrdp-sesman)"
+                    J_RDP_HOW='add +xrdp-sesman to that list (with a comma before it)'
+                fi
+            fi
+        fi
+        [ "$now" != 'out' ] || J_RDP_PARTS+=("$name")
+        # (of two domains the one with the trouble counts)
+        case $J_RDP:$now in out:* | theirs:in | ?*:nobody) ;; *) J_RDP=$now ;; esac
+    done
+    [ -z "$J_RDP_HOW" ] || J_RDP_HOW+=', then: sudo systemctl restart sssd'
+    return 0
+}
+
+cl_domain_sssd_again() {
+    # The sign-in service (sssd) starts anew and reads its settings. The system starts a service five times in 50 seconds at most; behind that it leaves it switched off, and everybody of the
+    # domain outside. The join tool starts this one at each of its steps, too. So the count begins anew first. 1: it does not run
+    cl_domain_sssd_count
+    cl_run systemctl restart sssd.service && { [ "$CL_DRYRUN" = 1 ] || cl_unit_active sssd.service; }
+}
+
+cl_domain_sssd_count() {
+    # That count alone, before a step of the join tool that starts the service
+    ! cl_unit_exists sssd.service || cl_run systemctl reset-failed sssd.service
+}
+
+cl_domain_sssd_load() {
+    # After a change of its settings: the service reads them. One that could not start tries it again, one that somebody has stopped stays stopped. 1: it should run, and does not
+    if cl_unit_active sssd.service || cl_unit_failed sssd.service; then cl_domain_sssd_again; fi
+}
+
+cl_domain_sssd_down() {
+    # 0 when the sign-in service does not run, although there are settings for it and it starts with the computer (without settings the system passes it over: no member of a domain)
+    ! cl_unit_active sssd.service && [ -e "$J_ROOT/etc/sssd/sssd.conf" ] && { cl_unit_enabled sssd.service || cl_unit_failed sssd.service; }
+}
+
+cl_domain_rdp_own() {
+    # 0 when the settings file for RDP has nothing in it but what the toolbox writes there. A link is somebody's own work
+    local file="$J_ROOT$J_RDP_FILE" line
+    [ -f "$file" ] && [ ! -L "$file" ] && [ -r "$file" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ -z $line || $line == "$J_RDP_MARK" || $line == "$J_RDP_LINE" || $line =~ ^\[domain/[^]]+\]$ ]] || return 1
+    done <"$file"
+}
+
+cl_domain_rdp_on() {
+    # Lets the people of the domain in over RDP, where only the list of the sign-in service keeps them out (J_RDP out; that is read anew): writes the settings file and starts the service
+    # again. Before that the caller makes the note "sssd" in a record, or it is J: then L takes the file away. 1 and J_RDP_WHY: it did not work, and everything is as before
+    local file="$J_ROOT$J_RDP_FILE" text=$J_RDP_MARK name
+    cl_domain_rdp_look
+    [ "$J_RDP" = 'out' ] || return 0
+    if { [ -e "$file" ] || [ -L "$file" ]; } && ! cl_domain_rdp_own; then J_RDP_WHY="there is a file $J_RDP_FILE already, and it is not the one of the toolbox"; return 1; fi
+    for name in "${J_RDP_PARTS[@]}"; do text+=$'\n'"[domain/$name]"$'\n'$J_RDP_LINE; done
+    cl_write_file "$file" 0600 "$text" || { J_RDP_WHY="the file $J_RDP_FILE could not be written"; return 1; }
+    # (the service passes over a file that it does not like, and starts without it. This program of its own says which files it takes, one in a line; a file that it does not take stands in a
+    # message. It also names old words in the settings of the join tool, with an exit code for that)
+    if [ "$CL_DRYRUN" != 1 ]; then cl_read -t 20 sssctl config-check; else CL_OUT=''; fi
+    if [[ $CL_OUT == *'configuration snippet files'* && $'\n'$CL_OUT$'\n' != *$'\n'"$J_RDP_FILE"$'\n'* ]]; then J_RDP_WHY="the sign-in service (sssd) does not take the file $J_RDP_FILE"; cl_run rm -f -- "$file"; return 1; fi
+    if cl_domain_sssd_again; then J_RDP='in'; return 0; fi
+    J_RDP_WHY='the sign-in service (sssd) did not start with it, so the file was taken away again'
+    cl_run rm -f -- "$file"
+    cl_domain_sssd_again || J_RDP_WHY="the sign-in service (sssd) does not start, neither with the file $J_RDP_FILE nor without it"
+    return 1
+}
+
+cl_domain_rdp_off() {
+    # cl_domain_rdp_off [again] - takes that file away (Put it back, and L). again: the sign-in service, which has read it, starts again. -> CL_OUT: what there is to say, else ''. 1: it is
+    # still there and could not be deleted. 2: it is gone, but the service did not start again
+    local file="$J_ROOT$J_RDP_FILE"
+    CL_OUT=''
+    [ -e "$file" ] || [ -L "$file" ] || return 0
+    if ! cl_domain_rdp_own; then CL_OUT="The settings file $J_RDP_FILE stays: somebody has changed it."; return 0; fi
+    if ! cl_run rm -f -- "$file"; then CL_OUT="The settings file $J_RDP_FILE could not be deleted. This does it: sudo rm $J_RDP_FILE"; return 1; fi
+    if [ "${1:-}" = 'again' ] && ! cl_domain_sssd_load; then CL_OUT='The sign-in service (sssd) did not start again.'; return 2; fi
+    CL_OUT=''
+    return 0
+}
+
 # ---- after leaving: the join tool leaves an empty settings file behind, and the sign-in service switched off ------------------
 
 cl_domain_sssd_empty() {
@@ -26760,6 +27283,10 @@ cl_domain_signin_packaged() {
     file='/etc/authselect/user-nsswitch.conf'
     if [ ! -r "$J_ROOT$file" ]; then CL_OUT="the file $file is missing"; return 2; fi
     [ "$(cl_domain_rules <"$J_ROOT/etc/nsswitch.conf")" != "$(cl_domain_rules <"$J_ROOT$file")" ] || return 0
+    # (the package nss-mdns, which comes along with a desktop, writes a word of its own into both of them. When it came while this computer was a member of a domain, only the copy has it
+    # after L: nobody's work, and the join takes it from the copy)
+    line=$(cl_domain_rules <"$J_ROOT$file" | sed '/^hosts:/ s/ mdns[46]\{0,1\}\(_minimal\( \[NOTFOUND=return\]\)\{0,1\}\)\{0,1\}//g')
+    [ "$(cl_domain_rules <"$J_ROOT/etc/nsswitch.conf")" != "$line" ] || return 0
     cl_read -t 30 rpm -qf --qf '[%{FILENAMES} %{FILEDIGESTS}\n]' /etc/nsswitch.conf
     line=$(awk '$1 == "/etc/nsswitch.conf" { print $2; exit }' <<<"$CL_OUT")
     cl_read sha256sum -- "$J_ROOT/etc/nsswitch.conf"
@@ -26917,7 +27444,7 @@ cl_domain_signin_back() {
 }
 
 cl_domain_join() {
-    local domain account password addr name text why signin='' copy='' off='' had=0 offer=0 known='' title='Not joined'
+    local domain account password addr name text why signin='' copy='' off='' had=0 offer=0 known='' title='Not joined' rdp='' who own='- the local accounts of this computer keep working as before'
     J_STAYS=''; J_DNS=''; J_TIME=''
     if [ -n "$J_DOMAIN" ]; then cl_note INFO 'Already a member' "This computer is a member of $J_DOMAIN. To join another domain, leave this one first (L)."; return 0; fi
     if [ "${#J_MISSING[@]}" -gt 0 ] && ! cl_pkg_can "${J_MISSING[@]}"; then
@@ -26994,11 +27521,17 @@ cl_domain_join() {
         cl_trim "${off/ with-mkhomedir / }"; off=$CL_OUT
         [ -z "$off" ] || text+=$'\n'"- off while it is a member: $off"
     fi
+    who="sign in here, as name@$domain (P changes that afterwards)"
+    # (from then on RDP puts a domain that a program sends behind every name, also behind the one of a local account: cl_rdp_names)
+    if cl_domain_rdp_there; then
+        rdp=1; own='- the local accounts keep working (over RDP without a domain)'
+        if cl_domain_rdp_only && [ -z "$CL_OUT" ]; then who="sign in here, also over RDP, as name@$domain (P changes that)"; fi
+    fi
     # (16 lines fit into the window of an 80 x 24 screen, also with the lines about the sign-in settings of a Red Hat)
     if ! cl_confirm "Join the domain $domain now?" "- this computer gets an account of its own in the domain, named ${name^^}
-- every account of the domain can then sign in here, as name@$domain (P changes that afterwards)
+- every account of the domain can then $who
 - each of them gets a home folder at the first sign-in
-- the local accounts of this computer keep working as before$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then password=''; cl_domain_stopped; return 0; fi
+$own$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then password=''; cl_domain_stopped; return 0; fi
     # the settings file of the sign-in service: L deletes the empty rest of it, a join that does not work only when there was no such file before
     if [ -e "$J_ROOT/etc/sssd/sssd.conf" ] || [ -L "$J_ROOT/etc/sssd/sssd.conf" ]; then had=1; fi
     [ "$CL_DRYRUN" = 1 ] || mkdir -p -m 0700 -- "$CL_STATE_DIR" 2>/dev/null
@@ -27031,6 +27564,7 @@ cl_domain_join() {
     cl_busy "Joining $domain... (this can take a minute)"
     cl_domain_realmd off
     cl_domain_realmd on
+    cl_domain_sssd_count
     cl_run_in "$password" realm join --verbose --user="$account" "$domain"
     password=''
     text=$CL_OUT; why=$CL_RC
@@ -27058,6 +27592,12 @@ cl_domain_join() {
     if [ -z "$signin" ] && cl_have pam-auth-update; then cl_run env DEBIAN_FRONTEND=noninteractive pam-auth-update --enable mkhomedir; fi
     [ -z "$off" ] || off="Off while this computer is a member: $off. To switch one of them on again now: sudo authselect enable-feature NAME"
     cl_domain_quiet_sockets
+    # (before the look-up below: that also shows whether the sign-in service is back)
+    if [ -n "$rdp" ]; then
+        if [ "$CL_DRYRUN" = 1 ]; then cl_log DRY "write $J_RDP_FILE (RDP lets people of the domain in), and start sssd.service again"
+        elif ! cl_domain_rdp_on; then cl_log WARN "RDP refuses the accounts of the domain: $J_RDP_WHY"; fi
+        cl_domain_rdp_names on || cl_log WARN "RDP ignores a domain that a program sends in a field of its own: $RD_WHY"
+    fi
     if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
     cl_busy 'Checking that the domain answers...'
     text=''
@@ -27077,6 +27617,19 @@ cl_domain_join() {
             # (where the toolbox cannot switch it on, the sentence stays, and P says why)
             off) if cl_ssh_password_way yes; then offer=1; text="People sign in as name@$domain."; fi ;;
         esac
+        if [ -n "$rdp" ]; then
+            case $J_RDP in
+                in)
+                    if ! cl_unit_active xrdp.service; then text+=' RDP does not run at the moment: Remote desktop (RDP) > F starts it.'
+                    elif cl_domain_rdp_only; then
+                        if [ -n "$CL_OUT" ]; then text+=" Over RDP only members of the group $CL_OUT get in, with their password."; else text+=' Over RDP they sign in with their password.'; fi
+                        text+=' There, an account of this computer leaves the field for the domain empty.'
+                    else text+=' RDP lets nobody in at the moment: the page Remote desktop (RDP) says why.'; fi
+                    ;;
+                out) text+=" RDP refuses them: $J_RDP_WHY. Remote desktop (RDP) > F tries it again." ;;
+                theirs) text+=" RDP refuses them: $J_RDP_WHY. To let them in: $J_RDP_HOW" ;;
+            esac
+        fi
         cl_note OK 'Joined' "This computer is now a member of $domain." "Checked: it can look up $account@$domain." "$text" ${known:+"$known"} ${off:+"$off"}
         [ "$offer" = 0 ] || cl_domain_ssh_offer "$domain"
         # the look-up can work now and fail later when DNS gives an address of the domain controller that cannot be
@@ -27116,7 +27669,7 @@ cl_domain_krb_back() {
 }
 
 cl_domain_leave() {
-    local account password out rc name kept=0 why kind='OK' signin='' dns='' clock='' left='' ssh=''
+    local account password out rc name kept=0 why kind='OK' signin='' dns='' clock='' left='' ssh='' rdp=''
     if [ -z "$J_DOMAIN" ]; then cl_note INFO 'Not a member' 'This computer is not a member of a domain.'; return 0; fi
     if cl_domain_authselect; then
         if [ -s "$CL_STATE_DIR/domain-signin" ]; then
@@ -27130,8 +27683,11 @@ cl_domain_leave() {
         0) dns="The DNS server that J has set for $J_DOMAIN ($CL_OUT) goes back as well." ;;
         2) dns='The DNS settings were changed after the join, so they stay as they are.' ;;
     esac
+    why='An empty settings file that the join tool leaves behind (/etc/sssd/sssd.conf) is deleted.'
+    if cl_domain_rdp_own; then why="What is left of its settings in /etc/sssd is deleted (sssd.conf, ${J_RDP_FILE#/etc/sssd/})."; fi
+    if cl_domain_rdp_names own; then why+=' RDP ignores a domain again that a program sends.'; fi
     # (16 lines fit into the window of an 80 x 24 screen, also with the lines about the sign-in settings of a Red Hat and the DNS server)
-    cl_confirm_no "Leave the domain $J_DOMAIN?" 'After that no account of the domain can sign in here any more. Their home folders and files stay on this computer. The local accounts keep working. An empty settings file that the join tool leaves behind (/etc/sssd/sssd.conf) is deleted.' ${signin:+"$signin"} ${dns:+"$dns"} '"Put it back" cannot undo this. J (join) is the way back.' || return 0
+    cl_confirm_no "Leave the domain $J_DOMAIN?" 'After that no account of the domain can sign in here any more. Their home folders and files stay on this computer. The local accounts keep working. '"$why" ${signin:+"$signin"} ${dns:+"$dns"} '"Put it back" cannot undo this. J (join) is the way back.' || return 0
     if cl_confirm_no 'Also delete the account of this computer in the domain?' 'Yes needs an account of the domain that may do that. No leaves the computer account in the domain (an administrator can delete it there later). Esc stops here, and the computer stays in the domain.'; then
         cl_ask 'An account of the domain that may remove computers (without the domain in front)' "${J_KEPT[account]:-Administrator}" cl_domain_is_account 'Type the account name only, like Administrator.' || return 0
         account=$CL_ANSWER
@@ -27189,9 +27745,12 @@ cl_domain_leave() {
     J_KEPT=()
     if [ -f "$J_SUDO_FILE" ]; then cl_run rm -f -- "$J_SUDO_FILE"; fi
     cl_domain_restore_sockets
-    # (first the file, then the service: with the file it would be started for no domain)
+    # (first the files, then the service: with one of them it would be started for no domain)
+    cl_domain_rdp_off || kind='WARN'
+    rdp=$CL_OUT
+    cl_domain_rdp_names off || { kind='WARN'; rdp+="${rdp:+ }$RD_WHY, so RDP still uses a domain that a program sends."; }
     cl_domain_sssd_tidy || kind='WARN'
-    left=$CL_OUT
+    left="$rdp${rdp:+${CL_OUT:+ }}$CL_OUT"
     if cl_domain_authselect; then cl_domain_signin_back || kind='WARN'; signin=$CL_OUT; else cl_domain_sssd_back; fi
     cl_domain_krb_back "$J_DOMAIN"
     # the saved sign-in settings of that membership must not come back later
@@ -27213,7 +27772,7 @@ cl_domain_leave() {
 
 cl_domain_permit() {
     # Who of the domain may sign in here. The rule of now is highlighted, or the one of a group that was not found.
-    local group now=0 text
+    local group now=0 text rdp=''
     if [ -z "$J_DOMAIN" ]; then cl_note INFO 'Not a member' 'This computer is not a member of a domain. Join one first (J).'; return 0; fi
     case $J_POLICY:$J_PERMITTED in
         allow-permitted-logins:?*) now=1 ;;
@@ -27229,8 +27788,17 @@ cl_domain_permit() {
                 allow-permitted-logins: | deny-any-login:*) text='At the moment nobody of the domain can.' ;;
                 *) text='' ;;
             esac
-            cl_confirm 'Let every account of the domain sign in here?' "$text" 'The local accounts of this computer stay as they are. Toolbox > Put it back undoes this.' || return 0
-            cl_domain_save "Domain: every account of $J_DOMAIN may sign in" || return 0
+            # (then the list of the sign-in service counts, and RDP has to stand on it)
+            if cl_domain_rdp_there; then
+                cl_domain_rdp_look ad
+                case $J_RDP in
+                    out) cl_domain_rdp_only; rdp="Also over RDP${CL_OUT:+, but there only members of the group $CL_OUT}: a small settings file for the sign-in service does that ($J_RDP_FILE)." ;;
+                    theirs) text+="${text:+ }RDP refuses them all the same: $J_RDP_WHY." ;;
+                esac
+            fi
+            cl_confirm 'Let every account of the domain sign in here?' "$text" ${rdp:+"$rdp"} 'The local accounts of this computer stay as they are. Toolbox > Put it back undoes this.' || return 0
+            cl_domain_save "Domain: every account of $J_DOMAIN may sign in" "$rdp" || return 0
+            cl_domain_sssd_count
             cl_run realm permit --all
             ;;
         1)
@@ -27244,24 +27812,40 @@ cl_domain_permit() {
             fi
             cl_confirm_no "Let only the members of $group sign in here?" 'Other accounts of the domain are refused. The local accounts of this computer keep working.' || return 0
             cl_domain_save "Domain: only the group $group of $J_DOMAIN may sign in" || return 0
+            cl_domain_sssd_count
             cl_run realm deny --all && cl_run realm permit -g "${group,,}@$J_DOMAIN"
             ;;
         *)
             cl_confirm_no 'Refuse every account of the domain here?' 'Only the local accounts of this computer can sign in then. The computer stays a member of the domain.' || return 0
             cl_domain_save "Domain: no account of $J_DOMAIN may sign in" || return 0
+            cl_domain_sssd_count
             cl_run realm deny --all
             ;;
     esac
     if [ "$CL_RC" -ne 0 ]; then cl_note FAIL 'Not changed' "The tool said: $(printf '%s' "$CL_OUT" | tail -n 1)" 'If something was half changed: Toolbox > Put it back.'; return 0; fi
     J_KEPT[group]=''
-    [ "$CL_DRYRUN" = 1 ] && { cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; }
+    if [ "$CL_DRYRUN" = 1 ]; then
+        [ -z "$rdp" ] || cl_log DRY "write $J_RDP_FILE (RDP lets people of the domain in), and start sssd.service again"
+        cl_note INFO 'Trial run' 'Nothing was changed.'
+        return 0
+    fi
+    # (the join tool says nothing when the sign-in service did not start again)
+    if cl_domain_sssd_down && ! cl_domain_sssd_again; then
+        cl_note WARN 'Changed, but the sign-in service does not run' 'The new rule is set, but the sign-in service (sssd) did not start again. Until it runs, nobody of the domain can sign in here.' 'F on this page tries it again. To take the rule back: Toolbox > Put it back.'
+        return 0
+    fi
+    if [ -n "$rdp" ] && ! cl_domain_rdp_on; then
+        cl_note WARN 'Changed, but not for RDP' "The new rule counts from the next sign-in. RDP still refuses the accounts of the domain: $J_RDP_WHY. Remote desktop (RDP) > F tries it again." 'To take the rule back: Toolbox > Put it back.'
+        return 0
+    fi
     cl_note OK 'Changed' 'The new rule counts from the next sign-in. To take it back: Toolbox > Put it back.'
     return 0
 }
 
 cl_domain_save() {
-    # cl_domain_save TEXT - an undo record of the sign-in service's settings file. 1 (after a note) when it cannot be saved.
-    if ! cl_undo_begin domain "$1" || ! cl_undo_save /etc/sssd/sssd.conf; then
+    # cl_domain_save TEXT [RDP] - an undo record of the sign-in service's settings file. RDP not empty: the file for RDP is going to be written as well, and goes away with it. 1 (after a
+    # note) when it cannot be saved.
+    if ! cl_undo_begin domain "$1" || ! cl_undo_save /etc/sssd/sssd.conf || { [ -n "${2:-}" ] && ! cl_undo_note sssd 1; }; then
         cl_undo_drop
         cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'
         return 1
@@ -27347,7 +27931,8 @@ cl_job_domain() {
         cl_domain_page
         # F is offered only while there is something to fix
         fix=''
-        if [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then fix='   F use the address that answers'; fi
+        if [ -n "$J_DOMAIN" ] && ! cl_unit_active sssd; then fix='   F start the sign-in service'
+        elif [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then fix='   F use the address that answers'; fi
         if [ -n "$J_DOMAIN" ]; then
             cl_page_show "P who may sign in   A admin rights for a group   T look up an account$fix   L leave   Esc back" "PATL${fix:+F}"
         else
@@ -27355,7 +27940,7 @@ cl_job_domain() {
         fi
         case $CL_KEY in
             J) cl_domain_join ;;
-            F) cl_domain_pin ;;
+            F) if [[ $fix == *'sign-in service' ]]; then cl_domain_sssd_start; else cl_domain_pin; fi ;;
             L) cl_domain_leave ;;
             P) cl_domain_permit ;;
             A) cl_domain_admins ;;

@@ -641,7 +641,7 @@ Good to know about the DNS server:
 
 One more key helps before or after a join:
 
-- **F** uses the address that answers. It is shown only when the domain controller has several addresses and this computer cannot reach all of them.
+- **F** repairs. It is shown only when there is something to repair. It starts the sign-in service when that is not running. Or it uses the address that answers, when the domain controller has several and this computer cannot reach all of them.
 
 Once the computer is a member:
 
@@ -650,9 +650,9 @@ Once the computer is a member:
 - **T** looks up a domain account: does this computer know it, and which groups is it in.
 - **L** leaves the domain and tidies up after the join. You are asked whether the computer account in the domain is deleted too. If **J** has switched on sign-in with a password over SSH, that stays on: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh) switches it off.
 
-People of the domain sign in with their name and the domain, for example `anna@lab.local`. Over SSH the address of the VM comes after that: `ssh anna@lab.local@10.0.0.11`. Their home folder is made at the first sign-in. The accounts of this computer keep working as before.
+People of the domain sign in with their name and the domain, for example `anna@lab.local`. Over SSH the address of the VM comes after that: `ssh anna@lab.local@10.0.0.11`. Their home folder is made at the first sign-in. The accounts of this computer keep working as before. If RDP is on, they leave a field for the domain empty there.
 
-Over [RDP](REMOTE-DESKTOP.md) they get in once **P** lets in only the members of one group, for example `Domain Users`. With "Every account of the domain", RDP refuses them.
+Over [RDP](REMOTE-DESKTOP.md) they get in with the same name and password. Does RDP refuse them, but not the accounts of this computer? Then press **F** on the page [Remote desktop (RDP)](REMOTE-DESKTOP.md). That can be needed on a computer that joined the domain with an older version of the toolbox.
 
 A join cannot be undone with Put it back. **L** is the way back.
 
@@ -807,7 +807,7 @@ With the installed command it is shorter: `sudo cyberlab --run overview`.
 - **Rocky Linux 9.9 and 10.3**: every page was tried, also what needs a network.
 - **Other Linux systems**, for example Debian, other Ubuntu versions, AlmaLinux, Fedora or openSUSE: the toolbox runs there, too, but nobody has tried every page. It works with the programs that it finds, and says so when one is missing. Read each question before you say yes.
 
-"What needs a network" means: joining a Windows domain, signing in with an account of the domain and leaving it again, a shared folder of a Windows server, sending the log to another computer, and SSH, RDP and VNC with **F** and back again. RDP was tried on Ubuntu, Kali and Rocky Linux 9.9, with real sign-ins from another VM, on Ubuntu also with Remote Desktop Connection of Windows. The Lite and the Full desktop were tried on Ubuntu 24.04 and 26.04 and on Rocky Linux 9.9. RDP and VNC beside the system's own desktop (GNOME) were tried on Ubuntu Desktop and Rocky Linux 9.9, VNC also on Red Hat Enterprise Linux 10.3.
+"What needs a network" means: joining a Windows domain, signing in with an account of the domain and leaving it again, a shared folder of a Windows server, sending the log to another computer, and SSH, RDP and VNC with **F** and back again. RDP was tried on Ubuntu, Kali and Rocky Linux 9.9, with real sign-ins from another VM, on Ubuntu also with Remote Desktop Connection of Windows. Accounts of a Windows domain were tried over RDP on Ubuntu 24.04 and 26.04, Kali and Rocky Linux 9.9, from another VM, on Ubuntu 24.04 also with Remote Desktop Connection of Windows. The Lite and the Full desktop were tried on Ubuntu 24.04 and 26.04 and on Rocky Linux 9.9. RDP and VNC beside the system's own desktop (GNOME) were tried on Ubuntu Desktop and Rocky Linux 9.9, VNC also on Red Hat Enterprise Linux 10.3.
 
 **In CloudShare.** RDP from CloudShare's viewer was tried on Ubuntu 24.04 and Rocky Linux 9. VNC from one VM of an environment to another was tried with TigerVNC Viewer, on Ubuntu 26.04 and Rocky Linux 9.
 
