@@ -40,8 +40,8 @@ umask 022
 export -n COLUMNS LINES 2>/dev/null
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.7.0'
-CL_DATE='2026-12-30'
+CL_VERSION='1.8.0'
+CL_DATE='2026-12-31'
 
 # ======================================================================================
 # 10-core.sh - the pieces every job uses: the log, running commands, which system this is,
@@ -868,7 +868,7 @@ cl_prog_name() {
 #   cl_note KIND TITLE TEXT           (KIND: OK WARN FAIL INFO)
 #   cl_confirm_timed SECONDS QUESTION [DETAIL]   -> 0 yes, 1 no, 2 no answer in time (cl_confirm_timed_no: No first)
 #   cl_busy TEXT                      a "working" line while a command runs
-#   cl_show_begin TITLE; cl_show_cmd COMMAND...; cl_show_end [TEXT]    long commands with their own output
+#   cl_show_begin TITLE; cl_show_cmd COMMAND...; cl_show_end [-w] [TEXT]    long commands with their own output (-w: wait for a key at the end)
 #   cl_run_bar TITLE TEXT COMMAND... <INPUT   -> CL_OUT, CL_RC, CL_BAR_END   a long command with a bar, that can be stopped
 # ======================================================================================
 
@@ -3121,7 +3121,7 @@ cl_confirm_timed() {
 }
 
 # ---- long commands with their own output ----------------------------------------------------
-# cl_show_begin TITLE; cl_show_cmd COMMAND...; (more cl_show_cmd); cl_show_end [LAST LINE]
+# cl_show_begin TITLE; cl_show_cmd COMMAND...; (more cl_show_cmd); cl_show_end [-w] [LAST LINE]
 
 cl_show_begin() {
     # Leaves the toolbox screen, so that what a long command prints can be read while it runs.
@@ -3163,18 +3163,28 @@ cl_show_cmd() {
 }
 
 cl_show_end() {
-    # cl_show_end [LAST LINE] - waits for Enter (Space, Esc and Left do the same) and goes back to the toolbox screen.
-    local line
+    # cl_show_end [-w] [LAST LINE] - back to the toolbox screen, by itself: the work goes on without a key. What the command printed stays on the normal
+    # screen (it is there again when the toolbox is left) and in the log.
+    # -w: first it waits for Enter (Space, Esc and Left do the same). Only for lines that a person has to read or to copy: when something went wrong
+    # and only the lines above say why.
+    local wait=0
+    if [ "${1:-}" = '-w' ]; then wait=1; shift; fi
     cl_show_text ''
     cl_show_text "=== ${1:-Finished.} ==="
     if [ "$CL_MODE" = 'tui' ]; then
-        printf 'Press Enter, Space, Esc or Left to go back to the toolbox. ' >&4
-        # an Enter that was pressed while the command still ran does not close its output unread
-        cl_drain_keys 0.25
-        while :; do
-            if cl_key 0.5; then case $CL_KEY in ENTER | ' ' | ESC | LEFT) break ;; esac; fi
-            [ "$CL_GONE" = 1 ] && cl_leave 0
-        done
+        if [ "$wait" = 1 ]; then
+            printf 'Press Enter, Space, Esc or Left to go back to the toolbox. ' >&4
+            # an Enter that was pressed while the command still ran does not close its output unread
+            cl_drain_keys 0.25
+            while :; do
+                if cl_key 0.5; then case $CL_KEY in ENTER | ' ' | ESC | LEFT) break ;; esac; fi
+                [ "$CL_GONE" = 1 ] && cl_leave 0
+            done
+        else
+            # (a moment for the last line. A key that was pressed while the command ran is not for the next screen)
+            sleep 1
+            cl_drain_keys
+        fi
         # the line ends here, so that the prompt of the shell does not land behind it when the toolbox is left
         printf '\n\e[?1049h\e[?25l' >&4
         CL_SHOWING=0
@@ -3190,7 +3200,7 @@ cl_show_run() {
     cl_show_begin "$title"
     cl_show_cmd "$@"
     rc=$CL_RC
-    if [ "$rc" -eq 0 ]; then cl_show_end 'Finished.'; else cl_show_end "This ended with an error (code $rc)."; fi
+    if [ "$rc" -eq 0 ]; then cl_show_end 'Finished.'; else cl_show_end -w "This ended with an error (code $rc)."; fi
     CL_RC=$rc
     return "$rc"
 }
@@ -3400,7 +3410,7 @@ cl_run_bar_show() {
 #
 # A job uses:   cl_undo_begin TAG TEXT; cl_undo_save FILE...; cl_undo_note NAME VALUE; cl_undo_end
 #               (cl_undo_save_own ACCOUNT FILE... for files in the home folder of a person)
-# A job may have, for its tag: cl_undo_warn_<tag> (a warning), cl_undo_before_<tag> (only looks; 75 = not now), cl_undo_after_<tag> (load the settings again;
+# A job may have, for its tag: cl_undo_warn_<tag> (a warning), cl_undo_before_<tag> (is it possible now? 75 = no), cl_undo_after_<tag> (load the settings again;
 #               75 = not possible right now, the record stays open), cl_undo_own_<tag> RECORD_DIR WARNING (its own question and its own
 #               result in "Put it back", for something that was made and not changed)
 # ======================================================================================
@@ -3734,7 +3744,8 @@ cl_unit_linked() {
 # those of yum, pacman, apk and xbps-install are from their manuals: a line that the toolbox does not know is never taken for a yes.
 
 CL_PKGS=()
-CL_PKG=''; CL_PKG_OWN=''; CL_PKG_FOR='-'; CL_DNF5=0; CL_PKG_CMD=(); CL_PKG_NOT=''
+CL_PKG=''; CL_PKG_OWN=''; CL_PKG_FOR='-'; CL_DNF5=0; CL_PKG_CMD=(); CL_PKG_NOT=''; CL_PKG_SAYS=0
+CL_PKG_ROOM=''             # what the last cl_pkg_plan needs on the disk, in bytes: the download and what gets installed ('': the package tool did not say)
 
 cl_pkg_tool() {
     # -> CL_PKG: the package program of this computer: apt, dnf, or '' when it has neither. Then CL_PKG_OWN is the one that it has ('' when that
@@ -3841,6 +3852,7 @@ cl_pkg_names() {
             case "$own $word" in
                 'dnf --no-install-recommends') word='--setopt=install_weak_deps=False' ;;
                 'zypper --no-install-recommends') word='--no-recommends' ;;
+                'dnf --enablerepo='*) ;;             # (a package source for this one call only)
                 *' -'*) continue ;;                  # --no-remove: dnf never removes a package for an installation unless it is told to
                 *' cloud-guest-utils') case $own in zypper) word='growpart' ;; pacman) ;; *) word='cloud-utils-growpart' ;; esac ;;
                 *' dnsutils' | *' bind9-dnsutils') case $own in pacman) word='bind' ;; apk) word='bind-tools' ;; *) word='bind-utils' ;; esac ;;
@@ -3867,7 +3879,12 @@ cl_pkg_installed() {
         apk) LC_ALL=C timeout 20 apk info -e -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null; return ;;
         xbps-install) LC_ALL=C timeout 20 xbps-query -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null; return ;;
     esac
-    if [ "$CL_PKG" = 'dnf' ] || { [ -z "$CL_PKG" ] && cl_have rpm; }; then LC_ALL=C timeout 20 rpm -q --quiet -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null; return; fi
+    if [ "$CL_PKG" = 'dnf' ] || { [ -z "$CL_PKG" ] && cl_have rpm; }; then
+        if LC_ALL=C timeout 20 rpm -q --quiet -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null; then return 0; fi
+        # (a package with another name can stand for it: on version 9 of Red Hat and Rocky Linux "dnf install konsole" brings konsole5)
+        LC_ALL=C timeout 20 rpm -q --quiet --whatprovides -- "${CL_PKGS[0]}" >/dev/null 2>&1 </dev/null
+        return
+    fi
     state=$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null) || return 1
     [ "$state" = 'installed' ]
 }
@@ -3902,8 +3919,10 @@ cl_dnf_bytes() {
 }
 
 cl_dnf_why() {
-    # cl_dnf_why TEXT RC - dnf could not do or say something: TEXT is what it printed -> CL_OUT: one plain sentence
+    # cl_dnf_why TEXT RC - dnf could not do or say something: TEXT is what it printed -> CL_OUT: one plain sentence, CL_PKG_NOT: the packages that no
+    # source here has, with blanks between them (all of them: the sentence names only the first ones of a long list)
     local text=$1 word line
+    CL_PKG_NOT=''
     # (dnf 5 does not find a package then, and says nothing about the sources)
     if [ "$CL_DNF5" = 1 ] && [[ $text == *'No match for argument: '* ]] && cl_dnf_nosource; then text='no enabled repositories'; fi
     case $text in
@@ -3913,7 +3932,7 @@ cl_dnf_why() {
             elif [ "$CL_DNF5" = 1 ]; then CL_OUT+=' None of its package sources is switched on. To see them: dnf repolist --all. To switch one on (NAME is the first word of its line there): sudo dnf config-manager enable NAME'
             else CL_OUT+=' Its package sources are the files in /etc/yum.repos.d, and none of them is switched on. To see them: dnf repolist --all. To switch one on (NAME is the first word of its line there): sudo dnf config-manager --set-enabled NAME, or set enabled=1 in its file'; fi ;;
         *'Unable to find a match: '*)
-            word=${text##*'Unable to find a match: '}; word=${word%%$'\n'*}
+            word=${text##*'Unable to find a match: '}; word=${word%%$'\n'*}; CL_PKG_NOT=$word
             CL_OUT="The package sources of this computer do not have: ${word:0:200}." ;;
         # (before the next one: a refusal also ends with "Failed to download metadata")
         *'403 for'* | *'Status code: 403'*)
@@ -3925,12 +3944,11 @@ cl_dnf_why() {
         *'No match for argument: '*)
             word=''
             while IFS= read -r line; do [[ $line != 'No match for argument: '* ]] || word+=" ${line#*: }"; done <<<"$text"
-            word=${word# }
+            word=${word# }; CL_PKG_NOT=$word
             CL_OUT="The package sources of this computer do not have: ${word:0:200}." ;;
         *'nothing provides '*' needed by '*)
-            # (a package of EPEL is made for the newest version of the system)
             word=${text#*'nothing provides '}; word=${word%%$'\n'*}; line=${word##*' needed by '}; line=${line%% *}; word=${word%%' needed by '*}
-            CL_OUT="The package ${line:0:80} needs ${word:0:80}, and the package sources of this computer do not have that. This system is probably older than the package: install the waiting updates first (Updates and software, U)." ;;
+            CL_OUT="The package ${line:0:80} needs ${word:0:80}, and no package source that is switched on here has that. It can be in a source that is switched off (on Rocky Linux and its relatives CRB is one), or this system is held at an older version than the package was made for." ;;
         *'Cache-only enabled but no cache'*) CL_OUT='The package tool has no list yet of what the package sources have. See Updates and software: C reads it.' ;;
         *'Waiting for process with pid'* | *'Waiting for a lock on the system repository'*) CL_OUT='Another package job is running right now. Try it again when that one is done.' ;;
         *) if [ "$2" = 124 ]; then CL_OUT='The package tool (dnf) gave no answer in time.'; else CL_OUT='The package tool (dnf) gave an answer that the toolbox cannot read.'; fi ;;
@@ -3994,7 +4012,7 @@ cl_dnf_plan() {
     # a package that does not exist, so the text counts.
     # (yum, its older sister, says the same with the same words)
     local out rc line word n more='[(][+]([0-9]{1,6}) Dependent'
-    CL_DNF_NEW=0; CL_DNF_UP=0; CL_DNF_OLD=0; CL_DNF_GONE=0; CL_DNF_LOAD=''; CL_DNF_DISK=''; CL_DNF_OFF=''; CL_DNF_SAID=''
+    CL_DNF_NEW=0; CL_DNF_UP=0; CL_DNF_OLD=0; CL_DNF_GONE=0; CL_DNF_LOAD=''; CL_DNF_DISK=''; CL_DNF_OFF=''; CL_DNF_SAID=''; CL_PKG_NOT=''
     # (a relative of Red Hat that is put together in another way, Fedora CoreOS for one)
     if [ "$CL_PKG" = 'dnf' ] && ! cl_have dnf; then CL_OUT='The package program dnf is not on this computer, so the toolbox cannot install anything here.'; return 1; fi
     out=$(LC_ALL=C timeout 90 "${CL_PKG:-$CL_PKG_OWN}" "$@" --assumeno 2>&1 </dev/null); rc=$?
@@ -4112,6 +4130,7 @@ cl_pkg_plan() {
     # no others, so that look-ahead would install before the person was asked (seen on the test system).
     local out line name count='' down=0 disk=0 sized=0 text
     local -a names=()
+    CL_PKG_ROOM=''
     cl_pkg_tool
     if [ "$CL_PKG" != 'apt' ]; then
         cl_pkg_names "$@"
@@ -4127,7 +4146,7 @@ cl_pkg_plan() {
         if [ "$CL_DNF_OLD" -eq 1 ]; then text+=', 1 older version'; elif [ "$CL_DNF_OLD" -gt 1 ]; then text+=", $CL_DNF_OLD older versions"; fi
         if [ -n "$CL_DNF_OFF" ]; then text+=", in the place of ${CL_DNF_OFF:0:120}"; fi
         if [ -n "$CL_DNF_LOAD" ]; then cl_human "$CL_DNF_LOAD"; text+=", $CL_OUT to download"; fi
-        if [ -n "$CL_DNF_DISK" ]; then cl_human "$CL_DNF_DISK"; text+=", about $CL_OUT on the disk"; fi
+        if [ -n "$CL_DNF_DISK" ]; then cl_human "$CL_DNF_DISK"; text+=", about $CL_OUT on the disk"; CL_PKG_ROOM=$((CL_DNF_DISK + ${CL_DNF_LOAD:-0})); fi
         CL_OUT=$text
         return 0
     fi
@@ -4166,6 +4185,7 @@ cl_pkg_plan() {
             text+=", $CL_OUT to download"
             cl_human "$disk"
             text+=", about $CL_OUT on the disk"
+            CL_PKG_ROOM=$((down + disk))
         fi
     fi
     CL_OUT=$text
@@ -4235,7 +4255,7 @@ cl_dnf() {
     if [ "${1:-}" = '-t' ]; then limit=$2; shift 2; fi
     # (dnf 5 has no such exit code: it would stand there for as long as the other one works)
     while [ "$CL_DNF5" = 1 ] && [ "$CL_DRYRUN" != 1 ] && cl_dnf_locked; do
-        if [ "$SECONDS" -ge "$end" ]; then cl_show_text 'Another package job is still running. Nothing was done.'; CL_RC=200; return 200; fi
+        if [ "$SECONDS" -ge "$end" ]; then cl_show_text 'Another package job is still running. Nothing was done.'; cl_log WARN "exit code 200 from: dnf $* (another package job was running)"; CL_RC=200; return 200; fi
         [ "${rc:-}" = 'told' ] || { cl_show_text 'Another package job is running: waiting for it, two minutes at most...'; rc='told'; }
         sleep 5
     done
@@ -4296,7 +4316,8 @@ cl_pkg_own_run() {
 
 cl_pkg_install() {
     # cl_pkg_install TITLE PACKAGE... - installs packages with their output on the screen. Ask BEFORE calling it.
-    # -> 0 when every package is installed afterwards. 1: not, and CL_OUT says why.
+    # -> 0 when every package is installed afterwards. 1: not, and CL_OUT says why. CL_PKG_SAYS=1 (a local variable of the page):
+    # the page gives the reason itself, so nobody has to read the lines and press a key first.
     local title=$1 pkg missing=0
     shift
     cl_pkg_tool
@@ -4318,9 +4339,15 @@ cl_pkg_install() {
             cl_pkg_installed "$pkg" || missing=1
         done
     fi
-    if [ "$missing" = 0 ]; then cl_show_end 'Installed.'; CL_OUT=''; return 0; fi
-    cl_show_end 'Not everything could be installed. The lines above say why.'
-    CL_OUT='Not everything could be installed. The reason is in the lines the package tool printed (also in the log).'
+    if [ "$missing" = 0 ]; then
+        if [ "$CL_DRYRUN" = 1 ]; then cl_show_end 'Trial run: nothing was installed.'; else cl_show_end 'Installed.'; fi
+        CL_OUT=''
+        return 0
+    fi
+    # (without -w where the page itself says the reason on its next screen)
+    if [ "$CL_PKG_SAYS" = 1 ]; then cl_show_end 'Not everything could be installed. The next screen says why.'
+    else cl_show_end -w 'Not everything could be installed. The lines above say why.'; fi
+    CL_OUT="Not everything could be installed. Every line the package tool printed is in the log: $CL_LOG"
     return 1
 }
 
@@ -9421,7 +9448,7 @@ cl_watch_go() {
 
 cl_watch_let() {
     # F: lets senders that were seen through the firewall, one rule for each
-    local i n key addr proto what names='' rule='' udp=0 rc done_='' bad='' had='' no='' why confirm='cl_confirm'
+    local i n key addr proto what names='' rule='' udp=0 rc done_='' bad='' had='' no='' why text confirm='cl_confirm'
     local -a offer=() items=() pick=()
     if [[ $WT_FW != ufw && $WT_FW != firewalld ]]; then
         what='ufw'; if cl_ports_door; then what='firewalld'; ! cl_have ufw || what='ufw or firewalld'; fi
@@ -9483,9 +9510,12 @@ cl_watch_let() {
     cl_watch_forget 'The firewall was changed since the last watch, so its numbers do not count any more.'
     [ -z "$had" ] || had="These were let in already, so nothing was changed for them:"$'\n'"${had%$'\n'}"
     if [ -n "$bad" ]; then cl_note FAIL 'Not everything worked' "${done_:+The firewall lets these in now:$'\n'${done_%$'\n'}}" "$had" "This did not work:"$'\n'"${bad%$'\n'}" 'U brings the old state back.'
-    elif [ -n "$done_" ]; then cl_note OK 'Let in' "The firewall of this computer lets these in now:"$'\n'"${done_%$'\n'}" "$had" 'U takes these rules away again.'
-    else cl_note INFO 'Nothing to change' "$had"; fi
-    if [ -n "$done_" ] && cl_confirm 'Watch again now?' "Then you see what becomes of the data now. Let the other computer send something in the meantime."; then cl_watch_go; fi
+    elif [ -z "$done_" ]; then cl_note INFO 'Nothing to change' "$had"; fi
+    [ -n "$done_" ] || return 0
+    # (when all went well the question says so itself)
+    text=''
+    if [ -z "$bad" ]; then text="The firewall of this computer lets these in now:"$'\n'"${done_%$'\n'}"; cl_log OK "$text"; [ -z "$had" ] || text+=$'\n'"$had"; text+=$'\n''U takes these rules away again.'; fi
+    if cl_confirm 'Watch again now?' "$text" 'Then you see what becomes of the data now. Let the other computer send something in the meantime.'; then cl_watch_go; fi
     return 0
 }
 
@@ -9566,7 +9596,7 @@ cl_watch_choose() {
     cl_hide "${row%$'\n'}"
     while IFS= read -r row; do items+=("$row"); done <<<"$CL_OUT"
     [ "${#items[@]}" = "${#ports[@]}" ] || items=("${ports[@]}")
-    row='Another port'; [ "$left" = 0 ] || row+=" ($left more are in use here)"
+    row='Another port: you type it'; [ "$left" = 0 ] || row+=" ($left more are in use here)"
     CL_PICK_OTHER=${#items[@]}
     cl_pick 'Which port should be watched?' "${items[@]}" "$row" || return 1
     if [ "$CL_PICK" -lt "${#ports[@]}" ]; then port=${ports[CL_PICK]}
@@ -10458,17 +10488,20 @@ cl_ports_port_page() {
 cl_ports_in_range() { cl_is_port "$1" && [ "$1" -ge "$PT_FROM_LO" ] && [ "$1" -le "$PT_FROM_HI" ]; }
 
 cl_ports_pick() {
-    # -> PT_PORT, PT_PROTO ('' when nothing waits at a typed port). 1 = given up
-    local n i tcp='' udp=''
-    local -a items=('Another port: type its number')
+    # -> PT_PORT, PT_PROTO ('' when nothing waits at a typed port). 1 = given up. Without a port in the table the number is typed at once
+    local n i tcp='' udp='' other='Another port: you type it'
+    local -a items=()
     for n in ${PT_AT[@]+"${!PT_AT[@]}"}; do
-        [ "$n" -lt "$PT_MAX" ] || break
+        if [ "$n" -ge "$PT_MAX" ]; then other+=" ($((${#PT_AT[@]} - PT_MAX)) more are in use here)"; break; fi
         cl_ports_row "$n" 25; items+=("$CL_OUT")
     done
-    CL_PICK_OTHER=0
-    cl_pick 'Which port?' "${items[@]}" || return 1
-    if [ "$CL_PICK" -gt 0 ]; then
-        n=$((CL_PICK - 1))
+    CL_TYPED=''; CL_PICK=0
+    if [ "${#items[@]}" -gt 0 ]; then
+        CL_PICK_OTHER=${#items[@]}
+        cl_pick 'Which port?' "${items[@]}" "$other" || return 1
+    fi
+    if [ "$CL_PICK" -lt "${#items[@]}" ]; then
+        n=$CL_PICK
         PT_PROTO=${CL_L_PROTO[PT_AT[n]]}; PT_PORT=${PT_LO[n]}
         if [ "${PT_HI[n]}" != "$PT_PORT" ]; then
             PT_FROM_LO=$PT_PORT; PT_FROM_HI=${PT_HI[n]}
@@ -10616,7 +10649,8 @@ cl_ports_open() {
     froms+=(any); items+=('For everybody')
     if [ "${#PT_NET[@]}" = 0 ] && [ "${CL_L_V6[PT_I]}" = 0 ]; then froms+=(''); items+=('For one address or network: type it'); fi
     [ "${#items[@]}" -le 9 ] || list=cl_pick                      # (a computer with a lot of networks)
-    "$list" "For whom should $PT_LABEL be open?" "${items[@]}" || return 0
+    CL_PICK=0
+    if [ "${#items[@]}" -gt 1 ]; then "$list" "For whom should $PT_LABEL be open?" "${items[@]}" || return 0; fi
     from=${froms[CL_PICK]}
     if [ -z "$from" ]; then
         cl_ask 'Address or network (like 10.0.0.5 or 10.0.0.0/24)' '' cl_ports_is_from 'Type an IPv4 address like 10.0.0.5, or a network like 10.0.0.0/24.' || return 0
@@ -10808,7 +10842,7 @@ cl_ports_putback() {
         cl_fw_back_text "${PT_DIRS[i]}"; warn+=$CL_OUT
         cl_ports_of "${PT_DIRS[i]}"; [[ $names == *"$CL_OUT"* ]] || names+="${names:+ and }$CL_OUT"
     done
-    cl_confirm_no "Put back everything this page changed (${#PT_DIRS[@]})?" "$(printf -- '- %s\n' "${PT_TEXTS[@]}")" "These rules are taken out of the firewall ($names). ${warn}Every other rule stays." 'Closing stops new connections. One that is already open runs on until it ends.' || return 0
+    cl_confirm_no "Put back what this page changed (${#PT_DIRS[@]})?" "$(printf -- '- %s\n' "${PT_TEXTS[@]}")" "These rules are taken out of the firewall ($names). ${warn}Every other rule stays." 'Closing stops new connections. One that is already open runs on until it ends.' || return 0
     cl_busy 'Putting it back ...'
     for i in "${!PT_DIRS[@]}"; do
         if cl_put_back "${PT_DIRS[i]}"; then n=$((n + 1)); else
@@ -14826,8 +14860,8 @@ $CL_OUT" "$guard"; then
                     cl_note OK 'Password sign-in is on' 'People can now sign in over SSH with their account name and password.' "For your own account ($CL_PERSON) the page says under \"You\" whether its password can be used."
                     return 0
                 fi
-                cl_note OK 'Password sign-in is on' "Your own account ($CL_PERSON) has no password yet, so it still cannot sign in with one."
-                if cl_confirm "Set a password for $CL_PERSON now?"; then
+                cl_log INFO 'sign-in with a password over SSH is on'
+                if cl_confirm "Set a password for $CL_PERSON now?" "Sign-in with a password over SSH is on now. Your own account ($CL_PERSON) has no password yet, so it still cannot sign in with one."; then
                     if cl_set_password "$CL_PERSON"; then
                         if [ "${#S_PROBLEMS[@]}" -gt 1 ]; then cl_note OK 'Password set' "$CL_PERSON has a password now. Other things still stand in the way: the page lists them."
                         else cl_note OK 'Password set' "$CL_PERSON can now sign in over SSH with that password."; fi
@@ -14886,7 +14920,7 @@ cl_ssh_putback() {
     fi
     warn='What the toolbox repaired is taken away again, newest first. If SSH only works because of these changes, it stops working for new connections.'
     if [ "$S_INSSH" = 1 ]; then warn+=' You are connected over SSH right now: your connection normally stays open, but afterwards you may not get in again. Then only the console of the VM is left, and the toolbox cannot undo a put-back by itself.'; fi
-    cl_confirm_no "Put back everything this page changed (${#dirs[@]})?" "${list%$'\n'}" "$warn" || return 0
+    cl_confirm_no "Put back what this page changed (${#dirs[@]})?" "${list%$'\n'}" "$warn" || return 0
     cl_busy 'Putting it back...'
     for i in "${!dirs[@]}"; do
         if cl_put_back "${dirs[i]}"; then n=$((n + 1))
@@ -15082,7 +15116,7 @@ cl_job_ssh() {
         cl_busy 'Checking what SSH needs on this computer...'
         cl_ssh_read
         cl_ssh_page
-        cl_page_show 'F force it on   P password on/off   R restart   T try my password   W wait for a connection   U put it back   Esc back' 'FPRTWU'
+        cl_page_show 'F force it on   P password on/off   R restart   T try my password   W wait for a connection   U put back   Esc back' 'FPRTWU'
         case $CL_KEY in
             F) cl_ssh_force ;;
             P) cl_ssh_password ;;
@@ -15312,6 +15346,7 @@ V_B_LIST=0                                         # 1: the person's name goes i
 V_B_OWN=()
 V_B_UNIT=''
 V_I_FILES=()
+V_I_WITH=()                     # words for dnf that only this installation gets (the RDP page: one more package source)
 V_I_NAMES=()
 V_I_EPEL=0
 V_I_EPEL_OWN=0                                     # 1: the system has the package that adds EPEL itself (Rocky Linux)
@@ -15319,6 +15354,7 @@ V_I_DESK=0
 V_I_XINIT=0
 V_I_SIZE=''
 V_I_DIR=''
+V_I_AGAIN=''                                       # a function of another page that looks at the names once more as soon as EPEL is there
 V_I_TITLE='Installing what VNC needs'             # the head over the lines of the installation (the page for RDP installs the same way and has its own)
 V_SECRET=''
 V_EV=''
@@ -17839,10 +17875,13 @@ export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" XDG_CURRENT_DESKTOP=XFCE DE
 export XDG_DATA_DIRS="/usr/share/xfce4:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
 export DISABLE_WAYLAND=1    # (programs from the snap store, like Firefox: open here, also while you are signed in at the screen)
+# (Xfce can write its look into the settings of GNOME, dconf, and your GNOME at the screen would show it: this desktop gets a store of its own for them)
+d="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cyberlab-dconf"
+if { echo 'user-db:cyberlab'; sed '/^user-db:/d' /etc/dconf/profile/user 2>/dev/null || :; } >"$d.$$" && mv -f "$d.$$" "$d"; then export DCONF_PROFILE="$d"; fi
 tigervncconfig -nowin &
 
-# When you have a desktop of this kind open over RDP, that one has the message bus of your account. Then this one gets a bus of its own
-# (programs from the snap store, like Firefox, do not start in it as long as that is so).
+# Does another desktop of this kind have the message bus of your account already? Then this one gets a bus of its own (programs from
+# the snap store, like Firefox, do not start in it as long as that is so).
 case $(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.xfce.SessionManager 2>/dev/null) in
     *'boolean true'*) if command -v dbus-run-session >/dev/null 2>&1; then exec dbus-run-session -- startxfce4; fi ;;
 esac
@@ -17859,6 +17898,9 @@ if [ "$screen" = 0 ]; then
     (while sleep 10 && kill -0 $$; do
         if systemctl --user is-active -q graphical-session.target; then systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service; exit; fi
     done) &
+else
+    # (startxfce4 of newer versions tells the services of your account that this is Xfce, and then the Settings of GNOME do not open at the screen)
+    export XDG_MENU_PREFIX=xfce-; exec xfce4-session
 fi
 exec startxfce4
 DESKTOP
@@ -18582,7 +18624,7 @@ cl_vnc_rh_need() {
     # V_I_SIZE, V_VER_NEXT: the version of the VNC server that comes from the system itself. 1: it cannot be done now, V_WHY = why
     local row name word none re='(^|[[:space:]])tigervnc-server[[:space:]]+[a-z0-9_]+[[:space:]]+([0-9]+:)?([0-9][0-9.]*)-'
     local -a own=() extra=()
-    V_I_FILES=(); V_I_NAMES=(); V_I_EPEL=0; V_I_EPEL_OWN=0; V_I_DESK=0; V_I_XINIT=0; V_I_SIZE=''; V_WHY=''
+    V_I_FILES=(); V_I_NAMES=(); V_I_WITH=(); V_I_EPEL=0; V_I_EPEL_OWN=0; V_I_DESK=0; V_I_XINIT=0; V_I_SIZE=''; V_WHY=''
     if [ -z "$V_KIND" ] && { ! cl_have systemctl || [ ! -d "$V_ROOT/run/systemd/system" ]; }; then
         V_WHY='The toolbox starts a VNC server through its service for systemd, and this system starts its services in another way.'
         return 1
@@ -18732,9 +18774,10 @@ cl_vnc_rh_install() {
         if [ "$CL_DRYRUN" != 1 ] && ! cl_pkg_installed epel-release; then missing='EPEL could not be added as a package source.'
         else note='EPEL is a package source of this computer now and stays one. To take it away: sudo dnf remove epel-release'; fi
     fi
+    if [ -z "$missing" ] && [ "$V_I_EPEL" = 1 ] && [ -n "$V_I_AGAIN" ]; then "$V_I_AGAIN"; fi
     if [ -z "$missing" ]; then
         # (dnf does not look at the signature of a file that is given by its name: the sum was the check)
-        cl_dnf install --setopt=install_weak_deps=False ${files[@]+"${files[@]}"} ${V_I_NAMES[@]+"${V_I_NAMES[@]}"}
+        cl_dnf install --setopt=install_weak_deps=False ${V_I_WITH[@]+"${V_I_WITH[@]}"} ${files[@]+"${files[@]}"} ${V_I_NAMES[@]+"${V_I_NAMES[@]}"}
         if [ "$CL_DRYRUN" != 1 ]; then
             for name in ${V_I_FILES[@]+"${V_I_FILES[@]%% *}"} ${V_I_NAMES[@]+"${V_I_NAMES[@]}"}; do
                 if cl_pkg_installed "$name"; then some='What was installed stays on the computer. '; else missing+="${missing:+, }$name"; fi
@@ -18746,11 +18789,12 @@ cl_vnc_rh_install() {
         fi
     fi
     cl_vnc_rh_clean
+    if [ -z "$missing" ] && [ "$CL_DRYRUN" = 1 ]; then cl_show_end 'Trial run: nothing was installed.'; return 0; fi
     if [ -z "$missing" ]; then cl_show_end 'Installed.'; return 0; fi
-    cl_show_end 'Not everything could be installed. The lines above say why.'
-    V_WHY="$missing The reason is in the lines the package tool printed (also in the log). $note"
+    cl_show_end -w 'Not everything could be installed. The lines above say why.'
+    V_WHY="$missing ${note:+$note }Every line the package tool printed is in the log: $CL_LOG"
     # (the reason in plain words, when the package tool gives one that the toolbox knows)
-    if [[ $missing == 'Not everything'* ]] && [ "${#V_I_NAMES[@]}" -gt 0 ] && ! cl_pkg_plan --no-install-recommends "${V_I_NAMES[@]}" && [[ $CL_OUT != *' cannot read.' ]]; then V_WHY="$missing $CL_OUT $note"; fi
+    if [[ $missing == 'Not everything'* ]] && [ "${#V_I_NAMES[@]}" -gt 0 ] && ! cl_pkg_plan --no-install-recommends ${V_I_WITH[@]+"${V_I_WITH[@]}"} "${V_I_NAMES[@]}" && [[ $CL_OUT != *' cannot read.' ]]; then V_WHY="$missing $CL_OUT $note"; fi
     return 1
 }
 
@@ -18828,7 +18872,7 @@ cl_vnc_force() {
                 size=$CL_OUT
                 cl_busy 'Trying whether the package servers answer...'
                 if ! cl_vnc_pkg_servers; then
-                    cl_note FAIL 'Not changed' "VNC needs programs that are not on this computer: $text ($size)." 'None of the package servers of this computer answers. In a closed lab network that is normal, and then nothing can be fetched from here.' 'Nothing was changed.'
+                    cl_note FAIL 'Not changed' "VNC needs programs that are not on this computer: $text ($size)." 'None of the package servers of this computer answers. In a closed lab network that is normal, and then nothing can be fetched from here. If this computer should have a way to the internet: Network and firewall > Connection test shows where it stops.' 'Nothing was changed.'
                     return 0
                 fi
                 line=''
@@ -18914,7 +18958,7 @@ and then the VNC program to localhost:$port." "U on this page puts back what the
 
     # ---- the password first: giving up here changes nothing ----
     if cl_vnc_fix password; then
-        if ! cl_vnc_ask_password; then cl_note INFO 'Nothing was changed' 'No VNC password was given, and the toolbox starts no VNC server without one.'; return 0; fi
+        cl_vnc_ask_password || return 0
     fi
 
     # ---- install (cannot be put back; the question said so) ----
@@ -19393,7 +19437,7 @@ cl_vnc_putback() {
     cl_vnc_stays; stay="What stays: programs that were installed, and a VNC password that took the place of an older one.${CL_OUT:+ $CL_OUT}"
     # (as in the question of F: a port that is open in firewalld stays open when this page has not opened it there)
     if [ "$opened" = 0 ]; then case $V_FW in firewalld) shut='' ;; unknown) [ -z "$V_FW_NOTE" ] || shut='' ;; esac; fi
-    cl_confirm_no 'Put back what this page changed?' "$text" "The files the toolbox wrote are taken away or get their old content,$shut and $its"' no longer starts with the computer. What somebody changed in those files since then is lost too.'"$list$own" "$warn" "$stay" ${theirs:+"What this page set up for $theirs stays, too. To put that back: Toolbox > Put it back."} || return 0
+    cl_confirm_no "Put back what this page changed (${#dirs[@]})?" "$text" "The files the toolbox wrote are taken away or get their old content,$shut and $its"' no longer starts with the computer. What somebody changed in those files since then is lost too.'"$list$own" "$warn" "$stay" ${theirs:+"What this page set up for $theirs stays, too. To put that back: Toolbox > Put it back."} || return 0
     cl_busy 'Putting it back...'
     V_GONE=''
     for i in "${!dirs[@]}"; do
@@ -19653,9 +19697,2323 @@ cl_job_vnc() {
 }
 
 # ======================================================================================
+# 53-look-data.sh - the texts of the look that the Lite and the Full desktop get (53-look.sh puts it in place): settings, colours, window frames, the
+# three pictures behind the windows, which the computer draws itself from their text, and the start file of the RDP desktop.
+#
+# This file is MADE, never changed by hand:   python3 -I tools/look/to-source.py
+# ======================================================================================
+
+# (another look has another number: so a computer with the look of an older toolbox is known)
+LK_STAMP='ee735f1a6bb7'
+# (its files: when one of them is missing or empty, the look is damaged)
+LK_FILES='
+full/baloofilerc full/breezerc full/dolphinrc full/gtk-3.0/settings.ini full/gtk-4.0/settings.ini full/kcminputrc full/kded5rc full/kded6rc
+full/kdeglobals full/konsolerc full/kscreenlockerrc full/ksmserverrc full/ksplashrc full/kwalletrc full/kwinrc full/plasmarc full/plasmashellrc
+full/spectaclerc full/startkderc lite/xfce4/panel/default.xml lite/xfce4/terminal/terminalrc lite/xfce4/whiskermenu/defaults.rc
+lite/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml lite/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+lite/xfce4/xfconf/xfce-perchannel-xml/xfce4-terminal.xml lite/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
+lite/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml share/applications/cyberlab-toolbox.desktop share/applications/xfce4-terminal.desktop
+share/color-schemes/CyberLAB.colors share/icons/CyberLAB/apps/Thunar.svg share/icons/CyberLAB/apps/nautilus.svg
+share/icons/CyberLAB/apps/org.gnome.Nautilus.svg share/icons/CyberLAB/apps/org.kde.dolphin.svg share/icons/CyberLAB/apps/org.xfce.thunar.svg
+share/icons/CyberLAB/apps/system-file-manager.svg share/icons/CyberLAB/apps/thunar.svg share/icons/CyberLAB/index.theme
+share/icons/CyberLAB/places/avatar-default.svg share/icons/CyberLAB/places/folder-desktop.svg share/icons/CyberLAB/places/folder-documents.svg
+share/icons/CyberLAB/places/folder-download.svg share/icons/CyberLAB/places/folder-downloads.svg share/icons/CyberLAB/places/folder-drag-accept.svg
+share/icons/CyberLAB/places/folder-image.svg share/icons/CyberLAB/places/folder-images.svg share/icons/CyberLAB/places/folder-music.svg
+share/icons/CyberLAB/places/folder-network.svg share/icons/CyberLAB/places/folder-open-recent.svg share/icons/CyberLAB/places/folder-open.svg
+share/icons/CyberLAB/places/folder-pictures.svg share/icons/CyberLAB/places/folder-public.svg share/icons/CyberLAB/places/folder-publicshare.svg
+share/icons/CyberLAB/places/folder-recent.svg share/icons/CyberLAB/places/folder-remote.svg share/icons/CyberLAB/places/folder-templates.svg
+share/icons/CyberLAB/places/folder-video.svg share/icons/CyberLAB/places/folder-videos.svg share/icons/CyberLAB/places/folder-visiting.svg
+share/icons/CyberLAB/places/folder.svg share/icons/CyberLAB/places/inode-directory.svg share/icons/CyberLAB/places/user-desktop.svg
+share/icons/CyberLAB/places/user-home.svg share/icons/CyberLAB/places/user-info.svg share/icons/hicolor/scalable/apps/cyberlab.svg
+share/konsole/CyberLAB.colorscheme share/konsole/CyberLAB.profile share/plasma/look-and-feel/org.cyberlab.desktop/contents/defaults
+share/plasma/look-and-feel/org.cyberlab.desktop/contents/layouts/org.kde.plasma.desktop-layout.js
+share/plasma/look-and-feel/org.cyberlab.desktop/metadata.desktop share/plasma/look-and-feel/org.cyberlab.desktop/metadata.json
+share/themes/CyberLAB/gtk-3.0/gtk.css share/themes/CyberLAB/index.theme share/themes/CyberLAB/xfwm4/bottom-active.svg
+share/themes/CyberLAB/xfwm4/bottom-inactive.svg share/themes/CyberLAB/xfwm4/bottom-left-active.svg
+share/themes/CyberLAB/xfwm4/bottom-left-inactive.svg share/themes/CyberLAB/xfwm4/bottom-right-active.svg
+share/themes/CyberLAB/xfwm4/bottom-right-inactive.svg share/themes/CyberLAB/xfwm4/close-active.svg share/themes/CyberLAB/xfwm4/close-inactive.svg
+share/themes/CyberLAB/xfwm4/close-prelight.svg share/themes/CyberLAB/xfwm4/close-pressed.svg share/themes/CyberLAB/xfwm4/hide-active.svg
+share/themes/CyberLAB/xfwm4/hide-inactive.svg share/themes/CyberLAB/xfwm4/hide-prelight.svg share/themes/CyberLAB/xfwm4/hide-pressed.svg
+share/themes/CyberLAB/xfwm4/left-active.svg share/themes/CyberLAB/xfwm4/left-inactive.svg share/themes/CyberLAB/xfwm4/maximize-active.svg
+share/themes/CyberLAB/xfwm4/maximize-inactive.svg share/themes/CyberLAB/xfwm4/maximize-prelight.svg share/themes/CyberLAB/xfwm4/maximize-pressed.svg
+share/themes/CyberLAB/xfwm4/maximize-toggled-active.svg share/themes/CyberLAB/xfwm4/maximize-toggled-inactive.svg
+share/themes/CyberLAB/xfwm4/maximize-toggled-prelight.svg share/themes/CyberLAB/xfwm4/maximize-toggled-pressed.svg
+share/themes/CyberLAB/xfwm4/menu-active.svg share/themes/CyberLAB/xfwm4/menu-inactive.svg share/themes/CyberLAB/xfwm4/menu-prelight.svg
+share/themes/CyberLAB/xfwm4/menu-pressed.svg share/themes/CyberLAB/xfwm4/right-active.svg share/themes/CyberLAB/xfwm4/right-inactive.svg
+share/themes/CyberLAB/xfwm4/shade-active.svg share/themes/CyberLAB/xfwm4/shade-inactive.svg share/themes/CyberLAB/xfwm4/shade-prelight.svg
+share/themes/CyberLAB/xfwm4/shade-pressed.svg share/themes/CyberLAB/xfwm4/shade-toggled-active.svg
+share/themes/CyberLAB/xfwm4/shade-toggled-inactive.svg share/themes/CyberLAB/xfwm4/shade-toggled-prelight.svg
+share/themes/CyberLAB/xfwm4/shade-toggled-pressed.svg share/themes/CyberLAB/xfwm4/stick-active.svg share/themes/CyberLAB/xfwm4/stick-inactive.svg
+share/themes/CyberLAB/xfwm4/stick-prelight.svg share/themes/CyberLAB/xfwm4/stick-pressed.svg share/themes/CyberLAB/xfwm4/stick-toggled-active.svg
+share/themes/CyberLAB/xfwm4/stick-toggled-inactive.svg share/themes/CyberLAB/xfwm4/stick-toggled-prelight.svg
+share/themes/CyberLAB/xfwm4/stick-toggled-pressed.svg share/themes/CyberLAB/xfwm4/themerc share/themes/CyberLAB/xfwm4/title-1-active.svg
+share/themes/CyberLAB/xfwm4/title-1-inactive.svg share/themes/CyberLAB/xfwm4/title-2-active.svg share/themes/CyberLAB/xfwm4/title-2-inactive.svg
+share/themes/CyberLAB/xfwm4/title-3-active.svg share/themes/CyberLAB/xfwm4/title-3-inactive.svg share/themes/CyberLAB/xfwm4/title-4-active.svg
+share/themes/CyberLAB/xfwm4/title-4-inactive.svg share/themes/CyberLAB/xfwm4/title-5-active.svg share/themes/CyberLAB/xfwm4/title-5-inactive.svg
+share/themes/CyberLAB/xfwm4/top-left-active.svg share/themes/CyberLAB/xfwm4/top-left-inactive.svg share/themes/CyberLAB/xfwm4/top-right-active.svg
+share/themes/CyberLAB/xfwm4/top-right-inactive.svg terminal'
+
+cl_look_text() {
+    # Prints every file of the look but the pictures, one after the other: a line "@@ NAME", then its text
+    cat <<'CLLOOK'
+@@ full/baloofilerc
+[Basic Settings]
+Indexing-Enabled=false
+@@ full/breezerc
+[Common]
+OutlineCloseButton=false
+ShadowColor=118,8,96
+ShadowSize=ShadowLarge
+ShadowStrength=170
+
+[Windeco]
+TitleAlignment=AlignCenter
+DrawTitleBarSeparator=false
+@@ full/dolphinrc
+[General]
+ShowFullPath=true
+FilterBar=false
+RememberOpenedTabs=false
+
+[IconsMode]
+PreviewSize=64
+@@ full/gtk-3.0/settings.ini
+[Settings]
+gtk-theme-name=CyberLAB
+gtk-icon-theme-name=CyberLAB
+gtk-font-name=Noto Sans 10
+gtk-cursor-theme-name=breeze_cursors
+gtk-cursor-theme-size=24
+gtk-application-prefer-dark-theme=true
+gtk-dialogs-use-header=false
+gtk-decoration-layout=:minimize,maximize,close
+@@ full/gtk-4.0/settings.ini
+[Settings]
+gtk-icon-theme-name=CyberLAB
+gtk-font-name=Noto Sans 10
+gtk-cursor-theme-name=breeze_cursors
+gtk-cursor-theme-size=24
+gtk-application-prefer-dark-theme=true
+gtk-decoration-layout=:minimize,maximize,close
+@@ full/kcminputrc
+[Mouse]
+cursorTheme=breeze_cursors
+cursorSize=24
+@@ full/kded5rc
+[Module-gtkconfig]
+autoload=false
+@@ full/kded6rc
+[Module-gtkconfig]
+autoload=false
+@@ full/kdeglobals
+[ColorEffects:Disabled]
+Color=26,23,53
+ColorAmount=0
+ColorEffect=0
+ContrastAmount=0.65
+ContrastEffect=1
+IntensityAmount=0.1
+IntensityEffect=2
+
+[ColorEffects:Inactive]
+ChangeSelectionColor=true
+Color=18,16,39
+ColorAmount=0.025
+ColorEffect=2
+ContrastAmount=0.1
+ContrastEffect=2
+Enable=false
+IntensityAmount=0
+IntensityEffect=0
+
+[Colors:Button]
+BackgroundAlternate=44,36,80
+BackgroundNormal=30,27,59
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Complementary]
+BackgroundAlternate=18,16,39
+BackgroundNormal=14,13,33
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Header]
+BackgroundAlternate=14,13,33
+BackgroundNormal=18,16,39
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Header][Inactive]
+BackgroundAlternate=18,16,39
+BackgroundNormal=14,13,33
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Selection]
+BackgroundAlternate=94,20,82
+BackgroundNormal=140,10,116
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=240,215,235
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=255,255,255
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Tooltip]
+BackgroundAlternate=18,16,39
+BackgroundNormal=26,23,53
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:View]
+BackgroundAlternate=18,16,39
+BackgroundNormal=11,11,28
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Window]
+BackgroundAlternate=14,13,33
+BackgroundNormal=18,16,39
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[General]
+ColorScheme=CyberLAB
+Name=CyberLAB
+AccentColor=201,60,179
+TerminalApplication=konsole
+TerminalService=org.kde.konsole.desktop
+font=Noto Sans,10,-1,5,50,0,0,0,0,0
+fixed=Fira Code,11,-1,5,50,0,0,0,0,0
+menuFont=Noto Sans,10,-1,5,50,0,0,0,0,0
+smallestReadableFont=Noto Sans,8,-1,5,50,0,0,0,0,0
+toolBarFont=Noto Sans,10,-1,5,50,0,0,0,0,0
+
+[Icons]
+Theme=CyberLAB
+
+[KDE]
+LookAndFeelPackage=org.cyberlab.desktop
+SingleClick=false
+widgetStyle=Breeze
+AnimationDurationFactor=0.5
+contrast=4
+
+[WM]
+activeFont=Noto Sans,10,-1,5,75,0,0,0,0,0
+activeBackground=18,16,39
+activeBlend=227,225,240
+activeForeground=246,242,251
+inactiveBackground=14,13,33
+inactiveBlend=116,113,143
+inactiveForeground=116,113,143
+@@ full/konsolerc
+[Desktop Entry]
+DefaultProfile=CyberLAB.profile
+
+[KonsoleWindow]
+RememberWindowSize=false
+ShowMenuBarByDefault=false
+
+[MainWindow]
+MenuBar=Disabled
+ToolBarsMovable=Disabled
+
+[MainWindow][Toolbar mainToolBar]
+Hidden=true
+
+[MainWindow][Toolbar sessionToolbar]
+Hidden=true
+
+[TabBar]
+TabBarVisibility=ShowTabBarWhenNeeded
+@@ full/kscreenlockerrc
+[Daemon]
+Autolock=false
+LockOnResume=false
+Timeout=0
+@@ full/ksmserverrc
+[General]
+confirmLogout=true
+loginMode=emptySession
+offerShutdown=false
+@@ full/ksplashrc
+[KSplash]
+Engine=none
+Theme=None
+@@ full/kwalletrc
+[Wallet]
+Enabled=false
+First Use=false
+@@ full/kwinrc
+[Compositing]
+LatencyPolicy=Low
+AnimationSpeed=2
+
+[Plugins]
+blurEnabled=false
+contrastEnabled=false
+wobblywindowsEnabled=false
+screenedgeEnabled=false
+
+[Effect-overview]
+BorderActivate=9
+
+[ElectricBorders]
+TopLeft=None
+
+[Desktops]
+Number=2
+Rows=1
+
+[org.kde.kdecoration2]
+library=org.kde.breeze
+theme=Breeze
+BorderSize=Tiny
+BorderSizeAuto=false
+ButtonsOnLeft=M
+ButtonsOnRight=IAX
+@@ full/plasmarc
+[Theme]
+name=default
+@@ full/plasmashellrc
+[PlasmaTransientsConfig]
+@@ full/spectaclerc
+[General]
+launchAction=DoNotTakeScreenshot
+@@ full/startkderc
+[General]
+systemdBoot=false
+@@ lite/xfce4/panel/default.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-panel" version="1.0">
+  <property name="configver" type="int" value="2"/>
+  <property name="panels" type="array">
+    <value type="int" value="1"/>
+    <property name="dark-mode" type="bool" value="true"/>
+    <property name="panel-1" type="empty">
+      <property name="position" type="string" value="p=8;x=0;y=0"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="length" type="uint" value="100"/>
+      <property name="size" type="uint" value="42"/>
+      <property name="icon-size" type="uint" value="24"/>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="101"/>
+        <value type="int" value="102"/>
+        <value type="int" value="103"/>
+        <value type="int" value="104"/>
+        <value type="int" value="105"/>
+        <value type="int" value="106"/>
+        <value type="int" value="108"/>
+        <value type="int" value="109"/>
+        <value type="int" value="110"/>
+        <value type="int" value="111"/>
+        <value type="int" value="112"/>
+        <value type="int" value="113"/>
+      </property>
+    </property>
+  </property>
+  <property name="plugins" type="empty">
+    <property name="plugin-101" type="string" value="whiskermenu">
+      <property name="button-icon" type="string" value="cyberlab"/>
+      <property name="show-button-icon" type="bool" value="true"/>
+      <property name="show-button-title" type="bool" value="false"/>
+      <property name="menu-width" type="int" value="520"/>
+      <property name="menu-height" type="int" value="560"/>
+      <property name="menu-opacity" type="int" value="100"/>
+      <property name="show-command-lockscreen" type="bool" value="false"/>
+      <property name="show-command-settings" type="bool" value="true"/>
+      <property name="show-command-logout" type="bool" value="true"/>
+      <property name="show-command-switchuser" type="bool" value="false"/>
+      <property name="show-command-menueditor" type="bool" value="false"/>
+      <property name="show-command-profile" type="bool" value="false"/>
+      <property name="favorites" type="array">
+        <value type="string" value="cyberlab-toolbox.desktop"/>
+        <value type="string" value="xfce4-terminal.desktop"/>
+        <value type="string" value="thunar.desktop"/>
+        <value type="string" value="xfce4-web-browser.desktop"/>
+        <value type="string" value="org.xfce.mousepad.desktop"/>
+        <value type="string" value="org.xfce.ristretto.desktop"/>
+        <value type="string" value="xfce4-screenshooter.desktop"/>
+        <value type="string" value="org.xfce.screenshooter.desktop"/>
+        <value type="string" value="xfce4-taskmanager.desktop"/>
+        <value type="string" value="org.xfce.taskmanager.desktop"/>
+        <value type="string" value="xfce-settings-manager.desktop"/>
+      </property>
+      <property name="launcher-icon-size" type="int" value="3"/>
+      <property name="category-icon-size" type="int" value="1"/>
+      <property name="position-categories-alternate" type="bool" value="false"/>
+    </property>
+    <property name="plugin-102" type="string" value="separator"><property name="style" type="uint" value="0"/></property>
+    <property name="plugin-103" type="string" value="launcher"><property name="items" type="array"><value type="string" value="xfce4-terminal.desktop"/></property></property>
+    <property name="plugin-104" type="string" value="launcher"><property name="items" type="array"><value type="string" value="thunar.desktop"/></property></property>
+    <property name="plugin-105" type="string" value="launcher"><property name="items" type="array"><value type="string" value="xfce4-web-browser.desktop"/></property></property>
+    <property name="plugin-106" type="string" value="launcher"><property name="items" type="array"><value type="string" value="org.xfce.mousepad.desktop"/></property></property>
+    <property name="plugin-108" type="string" value="separator"><property name="style" type="uint" value="0"/></property>
+    <property name="plugin-109" type="string" value="tasklist">
+      <property name="flat-buttons" type="bool" value="true"/>
+      <property name="show-handle" type="bool" value="false"/>
+      <property name="show-labels" type="bool" value="true"/>
+      <property name="grouping" type="uint" value="1"/>
+    </property>
+    <property name="plugin-110" type="string" value="separator"><property name="expand" type="bool" value="true"/><property name="style" type="uint" value="0"/></property>
+    <property name="plugin-111" type="string" value="systray"><property name="square-icons" type="bool" value="true"/></property>
+    <property name="plugin-112" type="string" value="clock">
+      <property name="mode" type="uint" value="2"/>
+      <property name="digital-layout" type="uint" value="1"/>
+      <property name="digital-time-format" type="string" value="%H:%M"/>
+      <property name="digital-date-format" type="string" value="%a %d %b"/>
+      <property name="digital-time-font" type="string" value="Noto Sans Bold 11"/>
+      <property name="digital-date-font" type="string" value="Noto Sans 8"/>
+    </property>
+    <property name="plugin-113" type="string" value="actions"><property name="appearance" type="uint" value="0"/>
+      <property name="items" type="array"><value type="string" value="+logout-dialog"/><value type="string" value="-lock-screen"/><value type="string" value="-switch-user"/><value type="string" value="-suspend"/><value type="string" value="-restart"/><value type="string" value="-shutdown"/></property>
+    </property>
+  </property>
+</channel>
+@@ lite/xfce4/terminal/terminalrc
+[Configuration]
+FontName=Fira Code 11
+ColorForeground=#e3e1f0
+ColorBackground=#0b0b1c
+ColorCursor=#d65cc4
+ColorCursorUseDefault=FALSE
+ColorSelectionBackground=#4f2352
+ColorSelectionUseDefault=FALSE
+ColorPalette=#26223f;#ff4d6d;#00f5a0;#ffcc66;#7d5cff;#c93cb3;#5fc3d6;#d3d0e3;#74718f;#ff7a93;#5dffc0;#ffe08a;#a893ff;#e88fd8;#a3e1ee;#f9f7ff
+BackgroundMode=TERMINAL_BACKGROUND_SOLID
+MiscCursorShape=TERMINAL_CURSOR_SHAPE_IBEAM
+MiscCursorBlinks=TRUE
+MiscMenubarDefault=FALSE
+MiscDefaultGeometry=104x28
+MiscConfirmClose=FALSE
+ScrollingBar=TERMINAL_SCROLLBAR_NONE
+ScrollingLines=10000
+@@ lite/xfce4/whiskermenu/defaults.rc
+button-icon=cyberlab
+show-button-icon=true
+show-button-title=false
+menu-width=520
+menu-height=560
+menu-opacity=100
+launcher-icon-size=3
+category-icon-size=1
+favorites=cyberlab-toolbox.desktop,xfce4-terminal.desktop,thunar.desktop,xfce4-web-browser.desktop,org.xfce.mousepad.desktop,org.xfce.ristretto.desktop,xfce4-screenshooter.desktop,org.xfce.screenshooter.desktop,xfce4-taskmanager.desktop,org.xfce.taskmanager.desktop,xfce-settings-manager.desktop
+show-command-lockscreen=false
+@@ lite/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-desktop" version="1.0">
+  <property name="backdrop" type="empty">
+    <property name="screen0" type="empty">
+      <property name="monitorrdp0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+      </property>
+      <property name="monitorrdp1" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+      </property>
+      <property name="monitorrdp2" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+      </property>
+      <property name="monitorrdp3" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+      </property>
+      <property name="monitorVNC-0" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+      </property>
+      <property name="monitorVirtual1" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+      </property>
+      <property name="monitorVirtual-1" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+      </property>
+      <property name="monitorscreen" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+        <property name="workspace1" type="empty">
+          <property name="color-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="5"/>
+          <property name="last-image" type="string" value="/usr/local/share/cyberlab-desktop/share/backgrounds/cyberlab-hex.png"/>
+        </property>
+      </property>
+    </property>
+  </property>
+  <property name="desktop-icons" type="empty">
+    <property name="style" type="int" value="2"/>
+    <property name="icon-size" type="uint" value="48"/>
+    <property name="font-size" type="double" value="10"/>
+    <property name="use-custom-font-size" type="bool" value="true"/>
+    <property name="file-icons" type="empty">
+      <property name="show-filesystem" type="bool" value="false"/>
+      <property name="show-home" type="bool" value="true"/>
+      <property name="show-trash" type="bool" value="true"/>
+      <property name="show-removable" type="bool" value="true"/>
+    </property>
+  </property>
+</channel>
+@@ lite/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-panel" version="1.0">
+  <property name="configver" type="int" value="2"/>
+  <property name="panels" type="array">
+    <value type="int" value="1"/>
+    <property name="dark-mode" type="bool" value="true"/>
+    <property name="panel-1" type="empty">
+      <property name="position" type="string" value="p=8;x=0;y=0"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="length" type="uint" value="100"/>
+      <property name="size" type="uint" value="42"/>
+      <property name="icon-size" type="uint" value="24"/>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="101"/>
+        <value type="int" value="102"/>
+        <value type="int" value="103"/>
+        <value type="int" value="104"/>
+        <value type="int" value="105"/>
+        <value type="int" value="106"/>
+        <value type="int" value="108"/>
+        <value type="int" value="109"/>
+        <value type="int" value="110"/>
+        <value type="int" value="111"/>
+        <value type="int" value="112"/>
+        <value type="int" value="113"/>
+      </property>
+    </property>
+  </property>
+  <property name="plugins" type="empty">
+    <property name="plugin-101" type="string" value="whiskermenu">
+      <property name="button-icon" type="string" value="cyberlab"/>
+      <property name="show-button-icon" type="bool" value="true"/>
+      <property name="show-button-title" type="bool" value="false"/>
+      <property name="menu-width" type="int" value="520"/>
+      <property name="menu-height" type="int" value="560"/>
+      <property name="menu-opacity" type="int" value="100"/>
+      <property name="show-command-lockscreen" type="bool" value="false"/>
+      <property name="show-command-settings" type="bool" value="true"/>
+      <property name="show-command-logout" type="bool" value="true"/>
+      <property name="show-command-switchuser" type="bool" value="false"/>
+      <property name="show-command-menueditor" type="bool" value="false"/>
+      <property name="show-command-profile" type="bool" value="false"/>
+      <property name="favorites" type="array">
+        <value type="string" value="cyberlab-toolbox.desktop"/>
+        <value type="string" value="xfce4-terminal.desktop"/>
+        <value type="string" value="thunar.desktop"/>
+        <value type="string" value="xfce4-web-browser.desktop"/>
+        <value type="string" value="org.xfce.mousepad.desktop"/>
+        <value type="string" value="org.xfce.ristretto.desktop"/>
+        <value type="string" value="xfce4-screenshooter.desktop"/>
+        <value type="string" value="org.xfce.screenshooter.desktop"/>
+        <value type="string" value="xfce4-taskmanager.desktop"/>
+        <value type="string" value="org.xfce.taskmanager.desktop"/>
+        <value type="string" value="xfce-settings-manager.desktop"/>
+      </property>
+      <property name="launcher-icon-size" type="int" value="3"/>
+      <property name="category-icon-size" type="int" value="1"/>
+      <property name="position-categories-alternate" type="bool" value="false"/>
+    </property>
+    <property name="plugin-102" type="string" value="separator"><property name="style" type="uint" value="0"/></property>
+    <property name="plugin-103" type="string" value="launcher"><property name="items" type="array"><value type="string" value="xfce4-terminal.desktop"/></property></property>
+    <property name="plugin-104" type="string" value="launcher"><property name="items" type="array"><value type="string" value="thunar.desktop"/></property></property>
+    <property name="plugin-105" type="string" value="launcher"><property name="items" type="array"><value type="string" value="xfce4-web-browser.desktop"/></property></property>
+    <property name="plugin-106" type="string" value="launcher"><property name="items" type="array"><value type="string" value="org.xfce.mousepad.desktop"/></property></property>
+    <property name="plugin-108" type="string" value="separator"><property name="style" type="uint" value="0"/></property>
+    <property name="plugin-109" type="string" value="tasklist">
+      <property name="flat-buttons" type="bool" value="true"/>
+      <property name="show-handle" type="bool" value="false"/>
+      <property name="show-labels" type="bool" value="true"/>
+      <property name="grouping" type="uint" value="1"/>
+    </property>
+    <property name="plugin-110" type="string" value="separator"><property name="expand" type="bool" value="true"/><property name="style" type="uint" value="0"/></property>
+    <property name="plugin-111" type="string" value="systray"><property name="square-icons" type="bool" value="true"/></property>
+    <property name="plugin-112" type="string" value="clock">
+      <property name="mode" type="uint" value="2"/>
+      <property name="digital-layout" type="uint" value="1"/>
+      <property name="digital-time-format" type="string" value="%H:%M"/>
+      <property name="digital-date-format" type="string" value="%a %d %b"/>
+      <property name="digital-time-font" type="string" value="Noto Sans Bold 11"/>
+      <property name="digital-date-font" type="string" value="Noto Sans 8"/>
+    </property>
+    <property name="plugin-113" type="string" value="actions"><property name="appearance" type="uint" value="0"/>
+      <property name="items" type="array"><value type="string" value="+logout-dialog"/><value type="string" value="-lock-screen"/><value type="string" value="-switch-user"/><value type="string" value="-suspend"/><value type="string" value="-restart"/><value type="string" value="-shutdown"/></property>
+    </property>
+  </property>
+</channel>
+@@ lite/xfce4/xfconf/xfce-perchannel-xml/xfce4-terminal.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-terminal" version="1.0">
+  <property name="font-name" type="string" value="Fira Code 11"/>
+  <property name="color-foreground" type="string" value="#e3e1f0"/>
+  <property name="color-background" type="string" value="#0b0b1c"/>
+  <property name="color-cursor" type="string" value="#d65cc4"/>
+  <property name="color-cursor-use-default" type="bool" value="false"/>
+  <property name="color-selection-background" type="string" value="#4f2352"/>
+  <property name="color-selection-use-default" type="bool" value="false"/>
+  <property name="color-palette" type="string" value="#26223f;#ff4d6d;#00f5a0;#ffcc66;#7d5cff;#c93cb3;#5fc3d6;#d3d0e3;#74718f;#ff7a93;#5dffc0;#ffe08a;#a893ff;#e88fd8;#a3e1ee;#f9f7ff"/>
+  <property name="background-mode" type="string" value="TERMINAL_BACKGROUND_SOLID"/>
+  <property name="misc-cursor-shape" type="string" value="TERMINAL_CURSOR_SHAPE_IBEAM"/>
+  <property name="misc-cursor-blinks" type="bool" value="true"/>
+  <property name="misc-menubar-default" type="bool" value="false"/>
+  <property name="misc-default-geometry" type="string" value="104x28"/>
+  <property name="misc-confirm-close" type="bool" value="false"/>
+  <property name="scrolling-bar" type="string" value="TERMINAL_SCROLLBAR_NONE"/>
+  <property name="scrolling-lines" type="uint" value="10000"/>
+  <property name="run-custom-command" type="bool" value="true"/>
+  <property name="custom-command" type="string" value="/usr/local/share/cyberlab-desktop/terminal"/>
+</channel>
+@@ lite/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="theme" type="string" value="CyberLAB"/>
+    <property name="title_font" type="string" value="Noto Sans Bold 10"/>
+    <property name="title_alignment" type="string" value="center"/>
+    <property name="button_layout" type="string" value="O|HMC"/>
+    <property name="workspace_count" type="int" value="2"/>
+    <property name="use_compositing" type="bool" value="true"/>
+    <property name="vblank_mode" type="string" value="off"/>
+    <property name="show_frame_shadow" type="bool" value="true"/>
+    <property name="show_popup_shadow" type="bool" value="true"/>
+    <property name="show_dock_shadow" type="bool" value="false"/>
+    <property name="shadow_opacity" type="int" value="60"/>
+    <property name="snap_to_border" type="bool" value="true"/>
+    <property name="snap_to_windows" type="bool" value="true"/>
+    <property name="tile_on_move" type="bool" value="true"/>
+    <property name="wrap_windows" type="bool" value="false"/>
+    <property name="mousewheel_rollup" type="bool" value="false"/>
+    <property name="zoom_desktop" type="bool" value="false"/>
+  </property>
+</channel>
+@@ lite/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml
+<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xsettings" version="1.0">
+  <property name="Net" type="empty">
+    <property name="ThemeName" type="string" value="CyberLAB"/>
+    <property name="IconThemeName" type="string" value="CyberLAB"/>
+    <property name="EnableEventSounds" type="bool" value="false"/>
+  </property>
+  <property name="Xft" type="empty">
+    <property name="Antialias" type="int" value="1"/>
+    <property name="Hinting" type="int" value="1"/>
+    <property name="HintStyle" type="string" value="hintslight"/>
+    <property name="RGBA" type="string" value="none"/>
+  </property>
+  <property name="Gtk" type="empty">
+    <property name="FontName" type="string" value="Noto Sans 10"/>
+    <property name="MonospaceFontName" type="string" value="Fira Code 11"/>
+    <property name="CursorThemeName" type="string" value="breeze_cursors"/>
+    <property name="CursorThemeSize" type="int" value="24"/>
+    <property name="DialogsUseHeader" type="bool" value="false"/>
+  </property>
+</channel>
+@@ share/applications/cyberlab-toolbox.desktop
+[Desktop Entry]
+Type=Application
+Name=CyberLAB Toolbox
+Comment=Everyday jobs on this Linux VM
+Icon=cyberlab
+TryExec=cyberlab
+Exec=sudo cyberlab
+Terminal=true
+Categories=System;
+@@ share/applications/xfce4-terminal.desktop
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Xfce Terminal
+GenericName=Terminal Emulator
+Comment=Terminal Emulator
+Keywords=terminal;command line;prompt;cli;cmd;xterm;bash;shell;dos;
+Icon=org.xfce.terminal
+TryExec=xfce4-terminal
+Exec=xfce4-terminal -x /usr/local/share/cyberlab-desktop/terminal
+Categories=GTK;System;TerminalEmulator;
+StartupNotify=true
+Actions=preferences;
+
+[Desktop Action preferences]
+Name=Terminal Preferences
+Exec=xfce4-terminal --preferences
+@@ share/color-schemes/CyberLAB.colors
+[ColorEffects:Disabled]
+Color=26,23,53
+ColorAmount=0
+ColorEffect=0
+ContrastAmount=0.65
+ContrastEffect=1
+IntensityAmount=0.1
+IntensityEffect=2
+
+[ColorEffects:Inactive]
+ChangeSelectionColor=true
+Color=18,16,39
+ColorAmount=0.025
+ColorEffect=2
+ContrastAmount=0.1
+ContrastEffect=2
+Enable=false
+IntensityAmount=0
+IntensityEffect=0
+
+[Colors:Button]
+BackgroundAlternate=44,36,80
+BackgroundNormal=30,27,59
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Complementary]
+BackgroundAlternate=18,16,39
+BackgroundNormal=14,13,33
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Header]
+BackgroundAlternate=14,13,33
+BackgroundNormal=18,16,39
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Header][Inactive]
+BackgroundAlternate=18,16,39
+BackgroundNormal=14,13,33
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Selection]
+BackgroundAlternate=94,20,82
+BackgroundNormal=140,10,116
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=240,215,235
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=255,255,255
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Tooltip]
+BackgroundAlternate=18,16,39
+BackgroundNormal=26,23,53
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:View]
+BackgroundAlternate=18,16,39
+BackgroundNormal=11,11,28
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[Colors:Window]
+BackgroundAlternate=14,13,33
+BackgroundNormal=18,16,39
+DecorationFocus=201,60,179
+DecorationHover=176,42,156
+ForegroundActive=226,140,214
+ForegroundInactive=166,167,195
+ForegroundLink=227,148,216
+ForegroundNegative=255,77,109
+ForegroundNeutral=255,204,102
+ForegroundNormal=227,225,240
+ForegroundPositive=0,245,160
+ForegroundVisited=168,147,255
+
+[General]
+ColorScheme=CyberLAB
+Name=CyberLAB
+shadeSortColumn=true
+
+[KDE]
+contrast=4
+
+[WM]
+activeBackground=18,16,39
+activeBlend=227,225,240
+activeForeground=246,242,251
+inactiveBackground=14,13,33
+inactiveBlend=116,113,143
+inactiveForeground=116,113,143
+@@ share/icons/CyberLAB/apps/Thunar.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#5c0a4d"/><path d="M10 21h44v14H10z" fill="#efe6ef"/><path d="M15 26h22M15 30h14" stroke="#c9a9c4" stroke-width="2"/><path d="M4 36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v9a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 37.200V36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v1.200c0-2-1-3-3-3H24.500l-4-5H7c-2 0-3 1-3 3z" fill="#e88fd8"/></svg>
+@@ share/icons/CyberLAB/apps/nautilus.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#5c0a4d"/><path d="M10 21h44v14H10z" fill="#efe6ef"/><path d="M15 26h22M15 30h14" stroke="#c9a9c4" stroke-width="2"/><path d="M4 36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v9a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 37.200V36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v1.200c0-2-1-3-3-3H24.500l-4-5H7c-2 0-3 1-3 3z" fill="#e88fd8"/></svg>
+@@ share/icons/CyberLAB/apps/org.gnome.Nautilus.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#5c0a4d"/><path d="M10 21h44v14H10z" fill="#efe6ef"/><path d="M15 26h22M15 30h14" stroke="#c9a9c4" stroke-width="2"/><path d="M4 36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v9a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 37.200V36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v1.200c0-2-1-3-3-3H24.500l-4-5H7c-2 0-3 1-3 3z" fill="#e88fd8"/></svg>
+@@ share/icons/CyberLAB/apps/org.kde.dolphin.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#5c0a4d"/><path d="M10 21h44v14H10z" fill="#efe6ef"/><path d="M15 26h22M15 30h14" stroke="#c9a9c4" stroke-width="2"/><path d="M4 36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v9a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 37.200V36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v1.200c0-2-1-3-3-3H24.500l-4-5H7c-2 0-3 1-3 3z" fill="#e88fd8"/></svg>
+@@ share/icons/CyberLAB/apps/org.xfce.thunar.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#5c0a4d"/><path d="M10 21h44v14H10z" fill="#efe6ef"/><path d="M15 26h22M15 30h14" stroke="#c9a9c4" stroke-width="2"/><path d="M4 36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v9a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 37.200V36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v1.200c0-2-1-3-3-3H24.500l-4-5H7c-2 0-3 1-3 3z" fill="#e88fd8"/></svg>
+@@ share/icons/CyberLAB/apps/system-file-manager.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#5c0a4d"/><path d="M10 21h44v14H10z" fill="#efe6ef"/><path d="M15 26h22M15 30h14" stroke="#c9a9c4" stroke-width="2"/><path d="M4 36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v9a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 37.200V36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v1.200c0-2-1-3-3-3H24.500l-4-5H7c-2 0-3 1-3 3z" fill="#e88fd8"/></svg>
+@@ share/icons/CyberLAB/apps/thunar.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#5c0a4d"/><path d="M10 21h44v14H10z" fill="#efe6ef"/><path d="M15 26h22M15 30h14" stroke="#c9a9c4" stroke-width="2"/><path d="M4 36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v9a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 37.200V36c0-2 1-3 3-3h14l4 5h32c2 0 3 1 3 3v1.200c0-2-1-3-3-3H24.500l-4-5H7c-2 0-3 1-3 3z" fill="#e88fd8"/></svg>
+@@ share/icons/CyberLAB/index.theme
+[Icon Theme]
+Name=CyberLAB
+Comment=Papirus with folders in purple
+Inherits=Papirus-Dark,breeze-dark,Adwaita,hicolor
+Directories=places,apps
+
+[places]
+Context=Places
+Size=64
+MinSize=8
+MaxSize=512
+Type=Scalable
+
+[apps]
+Context=Applications
+Size=64
+MinSize=8
+MaxSize=512
+Type=Scalable
+@@ share/icons/CyberLAB/places/avatar-default.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><circle cx="32" cy="32" r="28" fill="url(#g)"/><path d="M32 15a9.500 9.500 0 1 1 0 19 9.500 9.500 0 0 1 0-19zM15 49c1-8 8-12 17-12s16 4 17 12a24 24 0 0 1-34 0z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-desktop.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v36a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 15v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M4 46h56v4a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#3d0834"/><path d="M8 48.500h6v3H8zM17 48.500h6v3h-6z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-documents.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M25 30h9l6 6v13H25z" fill="#fbe6f7"/><path d="M34 30l6 6h-6z" fill="#b3259d"/><path d="M28 40h9M28 44h9" stroke="#8a0a72" stroke-width="1.600"/></svg>
+@@ share/icons/CyberLAB/places/folder-download.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M30 30h4v8h5l-7 7-7-7h5zM24 47h16v3H24z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-downloads.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M30 30h4v8h5l-7 7-7-7h5zM24 47h16v3H24z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-drag-accept.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/></svg>
+@@ share/icons/CyberLAB/places/folder-image.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path fill-rule="evenodd" d="M22 31h20v17H22zM24.500 45.500h15l-5-7-3.500 4.500-2-2.500zM27.500 34a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-images.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path fill-rule="evenodd" d="M22 31h20v17H22zM24.500 45.500h15l-5-7-3.500 4.500-2-2.500zM27.500 34a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-music.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M29 32l11-2v13.500a3.800 3.300 0 1 1-2.500-3.100V34.300l-6 1.100v10.100a3.800 3.300 0 1 1-2.500-3.100z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-network.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><g fill="none" stroke="#fbe6f7" stroke-width="2"><circle cx="32" cy="39.500" r="9"/><path d="M23 39.500h18M32 30.500c-6 5-6 13 0 18M32 30.500c6 5 6 13 0 18"/></g></svg>
+@@ share/icons/CyberLAB/places/folder-open-recent.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><g fill="none" stroke="#fbe6f7" stroke-width="2"><circle cx="32" cy="39.500" r="9"/><path d="M32 34v6l4 2.500" stroke-linecap="round"/></g></svg>
+@@ share/icons/CyberLAB/places/folder-open.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/></svg>
+@@ share/icons/CyberLAB/places/folder-pictures.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path fill-rule="evenodd" d="M22 31h20v17H22zM24.500 45.500h15l-5-7-3.500 4.500-2-2.500zM27.500 34a2 2 0 1 0 0 4 2 2 0 0 0 0-4z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-public.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M32 30a4.500 4.500 0 1 1 0 9 4.500 4.500 0 0 1 0-9zM23 49c0-5 4-8 9-8s9 3 9 8z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-publicshare.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M32 30a4.500 4.500 0 1 1 0 9 4.500 4.500 0 0 1 0-9zM23 49c0-5 4-8 9-8s9 3 9 8z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-recent.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><g fill="none" stroke="#fbe6f7" stroke-width="2"><circle cx="32" cy="39.500" r="9"/><path d="M32 34v6l4 2.500" stroke-linecap="round"/></g></svg>
+@@ share/icons/CyberLAB/places/folder-remote.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><g fill="none" stroke="#fbe6f7" stroke-width="2"><circle cx="32" cy="39.500" r="9"/><path d="M23 39.500h18M32 30.500c-6 5-6 13 0 18M32 30.500c6 5 6 13 0 18"/></g></svg>
+@@ share/icons/CyberLAB/places/folder-templates.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M26 31h8l5 5v13H26z" fill="none" stroke="#fbe6f7" stroke-width="2" stroke-dasharray="3 2"/></svg>
+@@ share/icons/CyberLAB/places/folder-video.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M22 32h14v5l6-4v13l-6-4v5H22z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-videos.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M22 32h14v5l6-4v13l-6-4v5H22z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/folder-visiting.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/></svg>
+@@ share/icons/CyberLAB/places/folder.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/></svg>
+@@ share/icons/CyberLAB/places/inode-directory.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/></svg>
+@@ share/icons/CyberLAB/places/user-desktop.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v36a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 15v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M4 46h56v4a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="#3d0834"/><path d="M8 48.500h6v3H8zM17 48.500h6v3h-6z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/user-home.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><path d="M4 14a4 4 0 0 1 4-4h15.500l6 6H56a4 4 0 0 1 4 4v8H4z" fill="#5c0a4d"/><path d="M8 20h48v8H8z" fill="#efe6ef"/><path d="M4 28a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z" fill="url(#g)"/><path d="M4 29v-1a4 4 0 0 1 4-4h48a4 4 0 0 1 4 4v1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4z" fill="#fff" fill-opacity=".28"/><path d="M32 29.500l11 9.500h-3v10h-5.500v-6h-5v6H24V39h-3z" fill="#fbe6f7"/></svg>
+@@ share/icons/CyberLAB/places/user-info.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b3259d"/><stop offset="1" stop-color="#8a0a72"/></linearGradient></defs><circle cx="32" cy="32" r="28" fill="url(#g)"/><path d="M32 15a9.500 9.500 0 1 1 0 19 9.500 9.500 0 0 1 0-19zM15 49c1-8 8-12 17-12s16 4 17 12a24 24 0 0 1-34 0z" fill="#fbe6f7"/></svg>
+@@ share/icons/hicolor/scalable/apps/cyberlab.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e88fd8"/><stop offset=".45" stop-color="#c02aa8"/><stop offset="1" stop-color="#7a2fd0"/></linearGradient>
+    <linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a0f3c"/><stop offset="1" stop-color="#0f0d22"/></linearGradient>
+  </defs>
+  <path d="M32 3 57 17.500v29L32 61 7 46.500v-29z" fill="url(#b)" stroke="url(#a)" stroke-width="3.800" stroke-linejoin="round"/>
+  <path d="M21 24l10 8-10 8" fill="none" stroke="#f6e9f4" stroke-width="4.600" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M34 41h10" fill="none" stroke="#d65cc4" stroke-width="4.600" stroke-linecap="round"/>
+</svg>
+@@ share/konsole/CyberLAB.colorscheme
+[General]
+Blur=false
+ColorRandomization=false
+Description=CyberLAB
+Opacity=0.95
+Wallpaper=
+
+[Background]
+Color=11,11,28
+
+[BackgroundIntense]
+Color=11,11,28
+
+[BackgroundFaint]
+Color=11,11,28
+
+[Foreground]
+Color=227,225,240
+
+[ForegroundIntense]
+Color=255,255,255
+
+[ForegroundFaint]
+Color=166,167,195
+
+[Color0]
+Color=38,34,63
+
+[Color0Intense]
+Color=116,113,143
+
+[Color0Faint]
+Color=38,34,63
+
+[Color1]
+Color=255,77,109
+
+[Color1Intense]
+Color=255,122,147
+
+[Color1Faint]
+Color=255,77,109
+
+[Color2]
+Color=0,245,160
+
+[Color2Intense]
+Color=93,255,192
+
+[Color2Faint]
+Color=0,245,160
+
+[Color3]
+Color=255,204,102
+
+[Color3Intense]
+Color=255,224,138
+
+[Color3Faint]
+Color=255,204,102
+
+[Color4]
+Color=125,92,255
+
+[Color4Intense]
+Color=168,147,255
+
+[Color4Faint]
+Color=125,92,255
+
+[Color5]
+Color=201,60,179
+
+[Color5Intense]
+Color=232,143,216
+
+[Color5Faint]
+Color=201,60,179
+
+[Color6]
+Color=95,195,214
+
+[Color6Intense]
+Color=163,225,238
+
+[Color6Faint]
+Color=95,195,214
+
+[Color7]
+Color=211,208,227
+
+[Color7Intense]
+Color=249,247,255
+
+[Color7Faint]
+Color=211,208,227
+@@ share/konsole/CyberLAB.profile
+[Appearance]
+ColorScheme=CyberLAB
+Font=Fira Code,11,-1,5,50,0,0,0,0,0
+LineSpacing=1
+
+[Cursor Options]
+CursorShape=1
+UseCustomCursorColor=true
+CustomCursorColor=214,92,196
+
+[General]
+Command=/usr/local/share/cyberlab-desktop/terminal
+Name=CyberLAB
+Parent=FALLBACK/
+TerminalColumns=104
+TerminalRows=28
+TerminalMargin=10
+
+[Interaction Options]
+AutoCopySelectedText=true
+UnderlineFilesEnabled=true
+
+[Scrolling]
+HistorySize=10000
+ScrollBarPosition=2
+
+[Terminal Features]
+BlinkingCursorEnabled=true
+@@ share/plasma/look-and-feel/org.cyberlab.desktop/contents/defaults
+[kdeglobals][KDE]
+widgetStyle=Breeze
+
+[kdeglobals][General]
+ColorScheme=CyberLAB
+
+[kdeglobals][Icons]
+Theme=CyberLAB
+
+[plasmarc][Theme]
+name=default
+
+[kcminputrc][Mouse]
+cursorTheme=breeze_cursors
+
+[kwinrc][org.kde.kdecoration2]
+library=org.kde.breeze
+theme=Breeze
+
+[Wallpaper]
+Image=/usr/local/share/cyberlab-desktop/share/wallpapers/cyberlab-horizon.png
+@@ share/plasma/look-and-feel/org.cyberlab.desktop/contents/layouts/org.kde.plasma.desktop-layout.js
+// the desktop of somebody who signs in for the first time: the picture, one panel
+var picture = "file:///usr/local/share/cyberlab-desktop/share/wallpapers/cyberlab-horizon.png";
+var all = desktops();
+for (var i = 0; i < all.length; i++) {
+    all[i].wallpaperPlugin = "org.kde.image";
+    all[i].currentConfigGroup = ["Wallpaper", "org.kde.image", "General"];
+    all[i].writeConfig("Image", picture);
+    all[i].writeConfig("FillMode", 2);
+    all[i].currentConfigGroup = ["General"];
+    all[i].writeConfig("iconSize", 3);
+}
+var panel = new Panel;
+panel.location = "bottom";
+panel.height = 2 * Math.floor(gridUnit * 2.6 / 2);
+var menu = panel.addWidget("org.kde.plasma.kickoff");
+menu.currentConfigGroup = ["General"];
+menu.writeConfig("icon", "cyberlab");
+menu.writeConfig("favoritesPortedToKAstats", false);
+menu.currentConfigGroup = ["Shortcuts"];
+menu.writeConfig("global", "Alt+F1");
+var tasks = panel.addWidget("org.kde.plasma.icontasks");
+tasks.currentConfigGroup = ["General"];
+tasks.writeConfig("launchers", ["applications:org.kde.konsole.desktop", "applications:org.kde.dolphin.desktop", "preferred://browser", "applications:org.kde.kate.desktop"]);
+panel.addWidget("org.kde.plasma.marginsseparator");
+panel.addWidget("org.kde.plasma.pager");
+panel.addWidget("org.kde.plasma.systemtray");
+var clock = panel.addWidget("org.kde.plasma.digitalclock");
+clock.currentConfigGroup = ["Appearance"];
+clock.writeConfig("showDate", true);
+clock.writeConfig("use24hFormat", 2);
+clock.writeConfig("dateFormat", "custom");
+clock.writeConfig("customDateFormat", "ddd d MMM");
+@@ share/plasma/look-and-feel/org.cyberlab.desktop/metadata.desktop
+[Desktop Entry]
+Name=CyberLAB
+Comment=Dark look of the CyberLAB toolbox
+Type=Service
+X-KDE-ServiceTypes=Plasma/LookAndFeel
+X-KDE-PluginInfo-Author=CyberLAB
+X-KDE-PluginInfo-Name=org.cyberlab.desktop
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-License=LGPL 2.1
+@@ share/plasma/look-and-feel/org.cyberlab.desktop/metadata.json
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "CyberLAB"
+            }
+        ],
+        "Category": "",
+        "Description": "Dark look of the CyberLAB toolbox",
+        "Id": "org.cyberlab.desktop",
+        "License": "LGPL 2.1",
+        "Name": "CyberLAB",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "X-Plasma-APIVersion": "2"
+}
+@@ share/themes/CyberLAB/gtk-3.0/gtk.css
+/* CyberLAB: the dark theme of GTK in other colours. Dark navy #0b0b1c #121027 #1a1735, text #e3e1f0, the purple #9c027d with its lighter shades #c93cb3 #e394d8, red #ff4d6d */
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained-dark.css");
+@define-color theme_bg_color #121027;
+@define-color theme_fg_color #e3e1f0;
+@define-color theme_base_color #0b0b1c;
+@define-color theme_text_color #e3e1f0;
+@define-color theme_selected_bg_color #8c0a74;
+@define-color theme_selected_fg_color #ffffff;
+@define-color insensitive_fg_color #74718f;
+@define-color borders #2e2a4b;
+@define-color warning_color #ffcc66;
+@define-color error_color #ff4d6d;
+@define-color success_color #00f5a0;
+
+window, window:backdrop, .background, .background:backdrop, dialog, dialog:backdrop, messagedialog, messagedialog:backdrop, assistant, assistant:backdrop, notebook > stack:not(:only-child), notebook > stack:not(:only-child):backdrop { background-color: #121027; color: #e3e1f0; }
+.view, .view:backdrop, iconview, iconview:backdrop, treeview.view, treeview.view:backdrop, textview text, textview text:backdrop, list, list:backdrop, .content-view, .content-view:backdrop, scrolledwindow viewport.frame, scrolledwindow viewport.frame:backdrop { background-color: #0b0b1c; color: #e3e1f0; }
+headerbar, headerbar:backdrop, .titlebar, .titlebar:backdrop, toolbar, toolbar:backdrop, .primary-toolbar, .primary-toolbar:backdrop, menubar, menubar:backdrop, .menubar, .menubar:backdrop, statusbar, statusbar:backdrop, actionbar > revealer > box, actionbar > revealer > box:backdrop, searchbar > revealer > box, searchbar > revealer > box:backdrop { background-image: none; background-color: #121027; border-color: #2e2a4b; box-shadow: none; color: #e3e1f0; }
+.sidebar, .sidebar:backdrop, placessidebar, placessidebar:backdrop, .sidebar .view, .sidebar .view:backdrop, .sidebar treeview.view, .sidebar treeview.view:backdrop { background-color: #0e0d21; border-color: #23203f; }
+paned > separator, paned > separator:backdrop { background-color: #23203f; }
+frame > border, frame > border:backdrop, .frame, .frame:backdrop, separator, separator:backdrop, scrolledwindow, scrolledwindow:backdrop, notebook > header, notebook > header:backdrop { border-color: #2e2a4b; }
+separator, separator:backdrop { background-color: #2e2a4b; }
+
+*:selected, *:selected:backdrop, .view:selected, .view:selected:backdrop, iconview:selected, iconview:selected:backdrop, treeview.view:selected, treeview.view:selected:backdrop, row:selected, row:selected:backdrop, textview text selection, textview text selection:backdrop, entry selection, entry selection:backdrop, label selection, label selection:backdrop, flowbox flowboxchild:selected, flowbox flowboxchild:selected:backdrop, modelbutton:selected, modelbutton:selected:backdrop { background-color: #8c0a74; color: #ffffff; }
+treeview.view header button, treeview.view header button:backdrop { background-image: none; background-color: #121027; color: #a6a7c3; border-color: #2e2a4b; box-shadow: none; }
+
+button, button:backdrop, spinbutton button, spinbutton button:backdrop, combobox button, combobox button:backdrop, .linked > button, .linked > button:backdrop { background-image: none; background-color: #1e1b3b; color: #e3e1f0; border: 1px solid #3b355c; border-radius: 6px; box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; }
+button:hover, button:hover:backdrop { background-color: #2c2450; border-color: #a3218f; }
+button:active, button:active:backdrop, button:checked, button:checked:backdrop { background-color: #5e1452; border-color: #c93cb3; color: #ffffff; }
+button:disabled, button:disabled:backdrop { background-color: #14122c; color: #74718f; border-color: #23203f; }
+button.flat, button.flat:backdrop, toolbar button, toolbar button:backdrop, headerbar button.flat, headerbar button.flat:backdrop, .titlebar button.titlebutton, .titlebar button.titlebutton:backdrop, menuitem button, menuitem button:backdrop { background-color: transparent; border-color: transparent; }
+button.flat:hover, button.flat:hover:backdrop, toolbar button:hover, toolbar button:hover:backdrop { background-image: none; background-color: #2c2450; }
+button.flat:checked, button.flat:checked:backdrop, button.flat:active, button.flat:active:backdrop { background-image: none; background-color: #5e1452; border-color: #a3218f; box-shadow: none; color: #ffffff; }
+button.suggested-action, button.suggested-action:backdrop { background-color: #9c027d; border-color: #c93cb3; color: #ffffff; }
+button.destructive-action, button.destructive-action:backdrop { background-color: #8a1c34; border-color: #ff4d6d; color: #ffffff; }
+
+entry, entry:backdrop, spinbutton, spinbutton:backdrop, searchentry, searchentry:backdrop { background-image: none; background-color: #0b0b1c; color: #e3e1f0; border: 1px solid #3b355c; border-radius: 6px; box-shadow: none; caret-color: #c93cb3; }
+entry:focus, entry:focus:backdrop, spinbutton:focus, spinbutton:focus:backdrop { border-color: #c93cb3; box-shadow: 0 0 0 1px alpha(#c93cb3, 0.35); }
+
+menu, menu:backdrop, .menu, .menu:backdrop, .context-menu, .context-menu:backdrop, popover, popover:backdrop, popover.background, popover.background:backdrop, .csd menu, .csd menu:backdrop { background-color: #151331; color: #e3e1f0; border: 1px solid #3b355c; }
+menuitem:hover, menuitem:hover:backdrop, .menu menuitem:hover, .menu menuitem:hover:backdrop, modelbutton:hover, modelbutton:hover:backdrop { background-color: #8c0a74; color: #ffffff; }
+tooltip, tooltip:backdrop, tooltip.background, tooltip.background:backdrop { background-color: #1a1735; color: #e3e1f0; border: 1px solid #a3218f; }
+
+notebook > header, notebook > header:backdrop { background-color: #0e0d21; }
+notebook > header tab, notebook > header tab:backdrop { background-image: none; color: #a6a7c3; border: none; }
+notebook > header tab:checked, notebook > header tab:checked:backdrop { color: #ffffff; box-shadow: inset 0 -2px #c93cb3; }
+
+check, check:backdrop, radio, radio:backdrop { background-image: none; background-color: #0b0b1c; border-color: #564d7c; color: #ffffff; box-shadow: none; }
+check:checked, check:checked:backdrop, radio:checked, radio:checked:backdrop, check:indeterminate, check:indeterminate:backdrop, radio:indeterminate, radio:indeterminate:backdrop { background-image: none; background-color: #c93cb3; border-color: #c93cb3; color: #ffffff; }
+switch, switch:backdrop { background-image: none; background-color: #1e1b3b; border-color: #3b355c; }
+switch:checked, switch:checked:backdrop { background-color: #9c027d; border-color: #c93cb3; }
+switch slider, switch slider:backdrop { background-image: none; background-color: #e3e1f0; border-color: #0b0b1c; }
+scale trough, scale trough:backdrop, progressbar trough, progressbar trough:backdrop, levelbar block, levelbar block:backdrop { background-image: none; background-color: #1e1b3b; border-color: #2e2a4b; }
+scale highlight, scale highlight:backdrop, progressbar progress, progressbar progress:backdrop, levelbar block.filled, levelbar block.filled:backdrop { background-image: none; background-color: #b02a9c; border-color: #b02a9c; }
+scale slider, scale slider:backdrop { background-image: none; background-color: #e3e1f0; border-color: #a3218f; }
+scrollbar, scrollbar:backdrop, scrollbar trough, scrollbar trough:backdrop { background-color: transparent; border-color: transparent; }
+scrollbar slider, scrollbar slider:backdrop { background-color: #4a436d; border-radius: 8px; }
+scrollbar slider:hover, scrollbar slider:hover:backdrop { background-color: #a3218f; }
+*:link, *:link:backdrop, link, link:backdrop { color: #e394d8; }
+
+/* the task bar */
+.xfce4-panel.background, .xfce4-panel.background:backdrop, .xfce4-panel, .xfce4-panel:backdrop { background-color: rgba(10, 9, 24, 0.94); color: #e3e1f0; border: none; }
+.xfce4-panel button, .xfce4-panel button:backdrop { background-image: none; box-shadow: none; background-color: transparent; border: none; border-radius: 0; padding: 0 5px; }
+.xfce4-panel button:hover, .xfce4-panel button:hover:backdrop { background-color: rgba(201, 60, 179, 0.13); }
+.xfce4-panel button:active, .xfce4-panel button:active:backdrop { background-color: rgba(201, 60, 179, 0.24); }
+.xfce4-panel button:checked, .xfce4-panel button:checked:backdrop { background-color: rgba(201, 60, 179, 0.13); color: #ffffff; box-shadow: inset 0 -2px #c93cb3; }
+.xfce4-panel separator, .xfce4-panel separator:backdrop { color: #3b355c; background-color: #3b355c; }
+.xfce4-panel .clock, .xfce4-panel .clock:backdrop, #clock-button, #clock-button:backdrop { color: #e3e1f0; }
+
+/* the menu */
+#whiskermenu-window, #whiskermenu-window:backdrop { background-color: rgba(17, 15, 38, 0.98); border: 1px solid rgba(201, 60, 179, 0.55); border-radius: 0; }
+#whiskermenu-window .view, #whiskermenu-window .view:backdrop, #whiskermenu-window iconview, #whiskermenu-window iconview:backdrop, #whiskermenu-window treeview.view, #whiskermenu-window treeview.view:backdrop { background-color: transparent; }
+
+/* icons on the desktop */
+XfdesktopIconView.view, XfdesktopIconView.view:backdrop { background-color: transparent; color: #f6f2fb; border-radius: 6px; -XfdesktopIconView-label-alpha: 0; }
+XfdesktopIconView.view .label, XfdesktopIconView.view .label:backdrop { background-color: transparent; color: #f6f2fb; text-shadow: 0 1px 3px #000000, 0 0 2px #000000; }
+XfdesktopIconView.view:active, XfdesktopIconView.view:active:backdrop, XfdesktopIconView.view .label:active, XfdesktopIconView.view .label:active:backdrop { background-color: rgba(201, 60, 179, 0.28); }
+
+/* the terminal (and the editor): some room between the text and the edge of the window. The terminal has no name of its own that a theme could use */
+window:not(.dialog) > box > notebook, window:not(.dialog) > box > notebook:backdrop { background-color: #0b0b1c; padding: 6px 8px 4px 10px; }
+@@ share/themes/CyberLAB/index.theme
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=CyberLAB
+Comment=Dark look of the CyberLAB toolbox
+Encoding=UTF-8
+
+[X-GNOME-Metatheme]
+GtkTheme=CyberLAB
+IconTheme=CyberLAB
+CursorTheme=breeze_cursors
+@@ share/themes/CyberLAB/xfwm4/bottom-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="2"><rect width="8" height="2" fill="#6d1a60"/></svg>
+@@ share/themes/CyberLAB/xfwm4/bottom-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="2"><rect width="8" height="2" fill="#23203f"/></svg>
+@@ share/themes/CyberLAB/xfwm4/bottom-left-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="2"><rect width="8" height="2" fill="#6d1a60"/></svg>
+@@ share/themes/CyberLAB/xfwm4/bottom-left-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="2"><rect width="8" height="2" fill="#23203f"/></svg>
+@@ share/themes/CyberLAB/xfwm4/bottom-right-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="2"><rect width="8" height="2" fill="#6d1a60"/></svg>
+@@ share/themes/CyberLAB/xfwm4/bottom-right-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="2"><rect width="8" height="2" fill="#23203f"/></svg>
+@@ share/themes/CyberLAB/xfwm4/close-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#ff4d6d" fill-opacity=".16" stroke="#ff4d6d" stroke-width="1.2"/><path transform="translate(1 1)" d="M8.5 12.5l5 5M13.5 12.5l-5 5" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ff4d6d"/></svg>
+@@ share/themes/CyberLAB/xfwm4/close-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#2e2a4b"/><circle cx="12" cy="16" r="7" fill="none" stroke="#4a436d" stroke-width="1.2"/></svg>
+@@ share/themes/CyberLAB/xfwm4/close-prelight.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7.6" fill="#ff4d6d"/><path transform="translate(1 1)" d="M8.5 12.5l5 5M13.5 12.5l-5 5" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/close-pressed.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#ff4d6d" fill-opacity=".6"/><path transform="translate(1 1)" d="M8.5 12.5l5 5M13.5 12.5l-5 5" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/hide-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#ffcc66" fill-opacity=".16" stroke="#ffcc66" stroke-width="1.2"/><path transform="translate(1 1)" d="M8.3 15h5.4" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffcc66"/></svg>
+@@ share/themes/CyberLAB/xfwm4/hide-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#2e2a4b"/><circle cx="12" cy="16" r="7" fill="none" stroke="#4a436d" stroke-width="1.2"/></svg>
+@@ share/themes/CyberLAB/xfwm4/hide-prelight.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7.6" fill="#ffcc66"/><path transform="translate(1 1)" d="M8.3 15h5.4" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#1a1024"/></svg>
+@@ share/themes/CyberLAB/xfwm4/hide-pressed.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#ffcc66" fill-opacity=".6"/><path transform="translate(1 1)" d="M8.3 15h5.4" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#1a1024"/></svg>
+@@ share/themes/CyberLAB/xfwm4/left-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="2" height="8"><rect width="2" height="8" fill="#6d1a60"/></svg>
+@@ share/themes/CyberLAB/xfwm4/left-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="2" height="8"><rect width="2" height="8" fill="#23203f"/></svg>
+@@ share/themes/CyberLAB/xfwm4/maximize-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#c93cb3" fill-opacity=".16" stroke="#c93cb3" stroke-width="1.2"/><path transform="translate(1 1)" d="M8.7 12.7h4.6v4.6h-4.6z" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#c93cb3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/maximize-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#2e2a4b"/><circle cx="12" cy="16" r="7" fill="none" stroke="#4a436d" stroke-width="1.2"/></svg>
+@@ share/themes/CyberLAB/xfwm4/maximize-prelight.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7.6" fill="#c93cb3"/><path transform="translate(1 1)" d="M8.7 12.7h4.6v4.6h-4.6z" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/maximize-pressed.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#c93cb3" fill-opacity=".6"/><path transform="translate(1 1)" d="M8.7 12.7h4.6v4.6h-4.6z" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/maximize-toggled-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#c93cb3" fill-opacity=".16" stroke="#c93cb3" stroke-width="1.2"/><path transform="translate(1 1)" d="M8.5 14h3.6v3.6h-3.6zM10 12.4h3.6v3.6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#c93cb3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/maximize-toggled-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#2e2a4b"/><circle cx="12" cy="16" r="7" fill="none" stroke="#4a436d" stroke-width="1.2"/></svg>
+@@ share/themes/CyberLAB/xfwm4/maximize-toggled-prelight.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7.6" fill="#c93cb3"/><path transform="translate(1 1)" d="M8.5 14h3.6v3.6h-3.6zM10 12.4h3.6v3.6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/maximize-toggled-pressed.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#c93cb3" fill-opacity=".6"/><path transform="translate(1 1)" d="M8.5 14h3.6v3.6h-3.6zM10 12.4h3.6v3.6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/menu-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".16" stroke="#a6a7c3" stroke-width="1.2"/><path transform="translate(1 1)" d="M8 13h6M8 15h6M8 17h6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#a6a7c3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/menu-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#2e2a4b"/><circle cx="12" cy="16" r="7" fill="none" stroke="#4a436d" stroke-width="1.2"/></svg>
+@@ share/themes/CyberLAB/xfwm4/menu-prelight.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7.6" fill="#a6a7c3"/><path transform="translate(1 1)" d="M8 13h6M8 15h6M8 17h6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/menu-pressed.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".6"/><path transform="translate(1 1)" d="M8 13h6M8 15h6M8 17h6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/right-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="2" height="8"><rect width="2" height="8" fill="#6d1a60"/></svg>
+@@ share/themes/CyberLAB/xfwm4/right-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="2" height="8"><rect width="2" height="8" fill="#23203f"/></svg>
+@@ share/themes/CyberLAB/xfwm4/shade-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".16" stroke="#a6a7c3" stroke-width="1.2"/><path transform="translate(1 1)" d="M8.5 16.3l2.5-2.6 2.5 2.6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#a6a7c3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/shade-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#2e2a4b"/><circle cx="12" cy="16" r="7" fill="none" stroke="#4a436d" stroke-width="1.2"/></svg>
+@@ share/themes/CyberLAB/xfwm4/shade-prelight.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7.6" fill="#a6a7c3"/><path transform="translate(1 1)" d="M8.5 16.3l2.5-2.6 2.5 2.6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/shade-pressed.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".6"/><path transform="translate(1 1)" d="M8.5 16.3l2.5-2.6 2.5 2.6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/shade-toggled-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".16" stroke="#a6a7c3" stroke-width="1.2"/><path transform="translate(1 1)" d="M8.5 13.7l2.5 2.6 2.5-2.6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#a6a7c3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/shade-toggled-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#2e2a4b"/><circle cx="12" cy="16" r="7" fill="none" stroke="#4a436d" stroke-width="1.2"/></svg>
+@@ share/themes/CyberLAB/xfwm4/shade-toggled-prelight.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7.6" fill="#a6a7c3"/><path transform="translate(1 1)" d="M8.5 13.7l2.5 2.6 2.5-2.6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/shade-toggled-pressed.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".6"/><path transform="translate(1 1)" d="M8.5 13.7l2.5 2.6 2.5-2.6" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/stick-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".16" stroke="#a6a7c3" stroke-width="1.2"/><path transform="translate(1 1)" d="M11 12.4v5.2M8.4 15h5.2" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#a6a7c3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/stick-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#2e2a4b"/><circle cx="12" cy="16" r="7" fill="none" stroke="#4a436d" stroke-width="1.2"/></svg>
+@@ share/themes/CyberLAB/xfwm4/stick-prelight.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7.6" fill="#a6a7c3"/><path transform="translate(1 1)" d="M11 12.4v5.2M8.4 15h5.2" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/stick-pressed.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".6"/><path transform="translate(1 1)" d="M11 12.4v5.2M8.4 15h5.2" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/stick-toggled-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".16" stroke="#a6a7c3" stroke-width="1.2"/><path transform="translate(1 1)" d="M8.4 15h5.2" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#a6a7c3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/stick-toggled-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#2e2a4b"/><circle cx="12" cy="16" r="7" fill="none" stroke="#4a436d" stroke-width="1.2"/></svg>
+@@ share/themes/CyberLAB/xfwm4/stick-toggled-prelight.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7.6" fill="#a6a7c3"/><path transform="translate(1 1)" d="M8.4 15h5.2" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/stick-toggled-pressed.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="24" height="30" fill="url(#g)"/><rect width="24" height="2" fill="#c93cb3"/><circle cx="12" cy="16" r="7" fill="#a6a7c3" fill-opacity=".6"/><path transform="translate(1 1)" d="M8.4 15h5.2" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke="#ffffff"/></svg>
+@@ share/themes/CyberLAB/xfwm4/themerc
+active_text_color=#f6f2fb
+inactive_text_color=#74718f
+title_shadow_active=false
+title_shadow_inactive=false
+title_vertical_offset_active=2
+title_vertical_offset_inactive=2
+full_width_title=true
+button_offset=6
+button_spacing=2
+maximized_offset=0
+show_app_icon=false
+shadow_delta_height=2
+shadow_delta_width=0
+shadow_delta_x=0
+shadow_delta_y=0
+@@ share/themes/CyberLAB/xfwm4/title-1-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#c93cb3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/title-1-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#2e2a4b"/></svg>
+@@ share/themes/CyberLAB/xfwm4/title-2-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#c93cb3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/title-2-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#2e2a4b"/></svg>
+@@ share/themes/CyberLAB/xfwm4/title-3-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#c93cb3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/title-3-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#2e2a4b"/></svg>
+@@ share/themes/CyberLAB/xfwm4/title-4-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#c93cb3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/title-4-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#2e2a4b"/></svg>
+@@ share/themes/CyberLAB/xfwm4/title-5-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#c93cb3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/title-5-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#2e2a4b"/></svg>
+@@ share/themes/CyberLAB/xfwm4/top-left-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#c93cb3"/><rect width="2" height="30" fill="#6d1a60"/><rect width="8" height="2" fill="#c93cb3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/top-left-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#2e2a4b"/><rect width="2" height="30" fill="#23203f"/><rect width="8" height="2" fill="#2e2a4b"/></svg>
+@@ share/themes/CyberLAB/xfwm4/top-right-active.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d1838"/><stop offset="1" stop-color="#100e25"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#c93cb3"/><rect x="6" width="2" height="30" fill="#6d1a60"/><rect width="8" height="2" fill="#c93cb3"/></svg>
+@@ share/themes/CyberLAB/xfwm4/top-right-inactive.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="30"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121027"/><stop offset="1" stop-color="#0e0d21"/></linearGradient></defs><rect width="100%" height="30" fill="url(#g)"/><rect width="100%" height="2" fill="#2e2a4b"/><rect x="6" width="2" height="30" fill="#23203f"/><rect width="8" height="2" fill="#2e2a4b"/></svg>
+@@ terminal
+#!/bin/bash
+# The terminal of the CyberLAB desktop: a short greeting, then the shell of the person as always
+(   # (in a shell of its own: so no variable of yours changes)
+c=$'\e[38;2;159;182;194m' m=$'\e[38;2;214;92;196m' g=$'\e[38;2;166;167;195m' b=$'\e[1m' z=$'\e[0m'
+. /etc/os-release 2>/dev/null
+ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+printf '\n  %s>_%s %sCyber%s%sLAB%s   %s%s%s\n' "$m$b" "$z" "$c$b" "$z" "$m$b" "$z" "$g" "${PRETTY_NAME:-Linux}" "$z"
+printf '     %s%s@%s%s%s\n\n' "$g" "${USER:-$(id -un)}" "${HOSTNAME%%.*}" "${ip:+  $ip}" "$z"
+)
+exec "${SHELL:-/bin/bash}"
+CLLOOK
+}
+
+cl_look_picture() {
+    # cl_look_picture hex|horizon|mesh - prints that picture as SVG text
+    case $1 in
+        hex)
+            cat <<'CLLOOK'
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2560" height="1440" viewBox="0 0 2560 1440" preserveAspectRatio="xMidYMid slice"><defs><radialGradient id="o" gradientUnits="userSpaceOnUse" cx="0" cy="0" gradientTransform="matrix(1.529 -1.284 .813 1.103 3840 1600)"/><radialGradient id="b" xlink:href="#o" r="1900"><stop offset="0" stop-color="#121331"/><stop offset=".45" stop-color="#0b0c20"/><stop offset="1" stop-color="#06060e"/></radialGradient><radialGradient id="a" xlink:href="#o" r="1100"><stop offset="0" stop-color="#551256" stop-opacity=".6"/><stop offset=".35" stop-color="#471147" stop-opacity=".4"/><stop offset=".7" stop-color="#2a1258" stop-opacity=".2"/><stop offset="1" stop-color="#2a1258" stop-opacity="0"/></radialGradient><radialGradient id="h" xlink:href="#o" r="680"><stop offset="0" stop-color="#da74d4"/><stop offset=".2" stop-color="#b41c9c" stop-opacity=".9"/><stop offset=".5" stop-color="#9c027d" stop-opacity=".4"/><stop offset=".8" stop-color="#5d2cb2" stop-opacity=".1"/><stop offset="1" stop-color="#5d2cb2" stop-opacity="0"/></radialGradient><radialGradient id="q" xlink:href="#o" r="1" gradientTransform="matrix(903 -1003 341 307 4600 800)"><stop offset="0" stop-color="#7c35c6" stop-opacity=".7"/><stop offset=".5" stop-color="#7c35c6" stop-opacity=".36"/><stop offset="1" stop-color="#5d2cb2" stop-opacity="0"/></radialGradient><radialGradient id="p" xlink:href="#o" r="1650"><stop offset="0" stop-color="#3c113d" stop-opacity=".93"/><stop offset=".2" stop-color="#0e103b" stop-opacity=".95"/><stop offset=".45" stop-color="#0b0c28" stop-opacity=".92"/><stop offset="1" stop-color="#080916" stop-opacity="0"/></radialGradient><radialGradient id="e" xlink:href="#o" r="1650"><stop offset="0" stop-color="#da74d4" stop-opacity=".55"/><stop offset=".25" stop-color="#9c027d" stop-opacity=".45"/><stop offset=".55" stop-color="#5b2378" stop-opacity=".3"/><stop offset="1" stop-color="#33215c" stop-opacity="0"/></radialGradient><radialGradient id="t" xlink:href="#o" r="1900"><stop offset="0" stop-color="#da74d4"/><stop offset=".25" stop-color="#b41c9c" stop-opacity=".85"/><stop offset=".5" stop-color="#9c027d" stop-opacity=".5"/><stop offset="1" stop-color="#5d2cb2" stop-opacity=".12"/></radialGradient><linearGradient id="g" x1="0" y1="0" x2=".7" y2="1"><stop offset="0" stop-color="#d9a8e6" stop-opacity=".22"/><stop offset=".6" stop-color="#d9a8e6" stop-opacity="0"/></linearGradient><linearGradient id="l" x1="1" y1="1" x2=".2" y2=".1"><stop offset="0" stop-color="#da74d4" stop-opacity=".9"/><stop offset="1" stop-color="#da74d4" stop-opacity=".15"/></linearGradient><filter id="f" filterUnits="userSpaceOnUse" x="1600" y="-200" width="3700" height="3200" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="20"/></filter><filter id="k" filterUnits="userSpaceOnUse" x="1600" y="-200" width="3700" height="3200" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="10"/></filter></defs><g transform="scale(.5)"><rect width="5120" height="2880" fill="url(#b)"/><rect width="5120" height="2880" fill="url(#a)"/><rect width="5120" height="2880" fill="url(#q)"/><rect width="5120" height="2880" fill="url(#h)"/><g fill="url(#p)" stroke="url(#e)" stroke-width="2.4"><path d="m1517 2973-114 27-4-131 105-154 112-31 9 127zm4 3 7 141 122-27 112-171-14-135-119 30zm540 30 25 156 146-28 115-191-33-150-141 33zm-6-4-135 29-19-145 109-169 131-34 27 140zm-50-289-21-130-123 34-105 160 14 136 126-31zm-254 61-118 30-10-126 103-152 115-34 16 122zm-132-99-112 31-6-119 100-145 109-33 11 114zm94-275-109 34-8-108 95-137 106-35 13 103zm4 3 97-144 113-36 17 110-100 150-115 34zm232-68 119-36 22 116-103 159-123 34-16-122zm146 83 127-37 28 125-106 167-131 34-21-130zm160 91 136-37 35 133-110 177-140 34-27-140zm67 277 34 150 152-33 112-188-42-144-146 38zm304-67 158-37 51 155-115 201-164 32-42-163zm387 85 63 170-118 214-178 31-53-177 116-201zm-433-243-146 37-35-133 104-166 141-41 42 128zm-186-99-136 37-28-124 101-157 131-41 35 120zm-169-90-127 37-23-117 98-149 124-40 28 112zm-80-336 24 105-99 149-119 37-17-110 95-142zm-139-62 19 99-96 142-112 36-13-103 93-136zm-128-57 15 93-93 136-106 36-10-98 91-130zm2-8-103 38-12-89 87-123 101-39 16 85zm4 2 15 94 110-39 91-134-20-90-107 41zm220-77 113-41 24 95-93 140-116 39-19-99zm261 13 30 101-96 147-123 40-24-105 94-141zm162 60 36 106-99 155-131 41-29-112 96-147zm177 65 42 113-100 164-141 41-35-119 98-155zm363 463-163 42-52-137 103-173 157-45 60 130zm845 375 111-224 222-48 123 183-113 241-235 41zm862 70-113 262-262 40-132-214 113-243 245-48zm14 5 274-47 181 226-112 287-294 37-162-239zm287-57 106-259 286-56 202 212-103 282-309 46zm-15-6-274 48-149-202 107-239 256-55 166 190zm-2354-859-136 44-35-107 93-145 132-46 42 101zm-177-65-127 44-29-101 91-139 123-45 36 96zm-161-59-120 43-24-95 89-133 116-44 30 91zm-85-272 25 86-89 132-112 41-21-89 88-127zm-238 2 104-42 20 81-87 127-106 41-17-85zm2-7-17-77 82-116 101-43 21 74-83 120zm238-2-109 43-21-81 84-121 106-44 26 78zm5 1 25 86 116-44 87-131-30-82-113 46zm299 89-123 45-30-91 87-131 120-46 36 86zm5 1 36 96 131-47 92-143-42-91-127 48zm173 51 91-144 136-49 49 96-93 151-141 48zm2331 424-100 234-256 56-138-172 101-218 239-61zm14 4 267-63 184 177-99 254-285 56-167-190zm-2-13 266-64 94-229-170-150-249 68-95 214zm-2074-844 48 86-89 142-135 49-42-90 87-136zm-178-31 42 81-88 135-126 49-36-86 85-130zm-164-29 36 77-85 129-120 47-30-81 83-125zm-151-27 31 74-84 124-113 45-26-78 83-119zm-140-25 26 70-82 119-106 45-22-74 80-115zm2-6-104 45-23-67 78-110 101-45 26 64zm4 1 26 70 110-47 80-117-31-67-106 47zm287 50-116 48-31-74 81-118 112-49 36 70zm5 1 36 77 123-49 83-128-41-74-119 51zm336 59-130 51-42-81 84-129 126-52 47 77zm2194 59-234 72-91 196 144 137 248-68 90-209zm-1937-458 53 72-83 133-134 54-48-77 82-127zm-183-14 47 69-82 126-126 53-41-73 80-122zm-168-13 41 66-80 121-120 51-35-70 78-117zm-156-12 35 63-78 116-113 49-30-67 77-112zm-145-12 31 61-77 112-107 47-26-64 76-108zm2-5-104 48-27-58 73-103 101-49 31 55zm4 0 31 61 110-50 75-111-35-57-106 50zm296 23-115 51-36-63 76-111 112-52 40 60zm6 0 40 66 123-53 78-120-46-62-119 54zm345 27-130 55-47-69 78-120 126-56 52 65zm6 0 53 72 139-57 80-130-59-68-134 58zm644 50-159 62-70-80 81-137 153-63 77 75zm1315-92-137-93 79-165 216-81 148 84-78 174zm-1680-80-59-67 77-124 138-61 65 63-78 129zm-65-67-134 58-52-65 76-118 129-59 58 60zm-192-7-126 56-45-62 75-113 122-57 50 58zm-177-6-118 54-41-59 74-110 115-54 45 55zm-164-5-112 52-35-57 73-106 109-52 39 53zm-152-5-106 50-31-55 72-102 103-51 35 52zm79-111-35-52 70-101 106-52 39 48-71 104zm153 1-39-54 71-104 112-55 44 50-73 108zm166 1-45-56 72-108 118-57 50 52-74 112zm178 1-51-58 73-112 125-59 56 54-74 116zm193 1-58-60 74-117 133-61 63 56-75 121zm209 2-65-63 75-122 141-64 72 58-76 127zm229 1-75-65 76-127 151-67 81 60-76 133zm250 2-85-68 76-133 162-70 92 62-77 139zm274 2-97-72 77-139 174-74 105 66-77 146zm303 2-111-76 77-145 188-78 120 68-76 154zm337 2-129-79 77-154 203-82 139 72-75 162zm92-534 130 61-73 151-203 82-121-69 74-143zm-317 24 114 59-74 143-187 78-106-66 74-137zm-288 21 100 57-74 137-174 73-92-62 73-131zm-263 20 88 55-74 130-161 70-81-60 73-125zm-240 18 77 53-73 125-151 67-71-58 72-120zm-222 16 69 51-73 120-141 65-63-56 72-115zm-203 15 61 50-72 115-133 62-56-54 71-111zm-189 15 54 48-71 110-125 59-50-51 71-107zm-175 13 48 46-70 107-118 57-44-50 69-103zm-163 12 43 45-69 103-112 55-39-49 69-99zm6-5 67-99 112-57 47 42-68 102-115 57zm333-25-121 59-49-47 68-102 118-59 52 43zm5-1 55 48 128-62 70-109-60-44-124 61zm387-29-136 64-62-49 70-110 131-64 67 45zm6-1 69 51 145-67 71-118-75-47-139 67zm455-34-155 70-78-52 70-119 149-70 85 48zm8-1 88 55 166-74 71-129-95-49-159 74zm542-41-179 78-100-57 71-128 171-78 107 51zm9-1 71-134 184-82 123 52-71 141-193 82zm-1017-86-131 64-59-44 67-104 127-64 64 40zm-196 21-124 61-53-42 66-101 120-62 58 40z"/><g id="y"><path d="m3194 1556 57 102-95 159-150 49-50-108 93-151z"/><path d="m4199 702 89 78-83 151-171 64-81-84 82-143z"/><path d="m3114 2112-157 46-51-122 98-161 151-49 59 115z"/><path d="m4474 712 101 82-83 159-185 67-93-89 83-150z"/><path d="m4812 986-201 71-88 170 115 110 212-69 87-181z"/><path d="m3589 2667-193 42-74-161 107-195 185-47 85 153z"/><path d="m3468 1104 63 86-88 147-149 55-56-91 86-140z"/><path d="m3708 900 70 80-85 145-154 58-63-85 84-139z"/><path d="m4350 2304-106 220-221 49-103-167 106-206 209-53z"/><path d="m4692 2023-101 217-230 55-116-157 101-202 217-60z"/><path d="m3230 1307 56 91-91 149-144 51-50-96 89-142z"/><path d="m4777 722 117 88-83 167-201 71-108-95 83-158z"/><path d="m4012 2581-111 224-212 42-90-176 110-209 201-47z"/><path d="m5038 1740-95 213-240 61-129-147 96-199 225-66z"/><path d="m3492 883 61 76-84 138-144 56-54-81 82-132z"/><path d="m2948 1765 50 108-98 161-146 45-42-114 96-153z"/><path d="m4456 484 97 72-80 148-177 69-89-78 80-141z"/><path d="m3272 2929-186 37-63-169 112-199 177-42 74 162z"/><path d="m5315 1122-86 193-233 72-134-118 87-181 220-74z"/><path d="m4731 2425-107 238-245 48-123-182 106-221 230-55z"/><path d="m3263 1079 55 81-87 140-139 53-49-86 85-134z"/><path d="m3723 685 67 71-81 137-148 59-62-76 81-130z"/><path d="m4194 485 85 69-80 141-164 66-77-74 79-135z"/><path d="m2846 2337-152 42-42-128 101-163 145-45 51 122z"/><path d="m4744 483 111 75-79 156-192 73-102-83 80-148z"/><path d="m3015 2792-170 38-52-156 109-186 163-42 62 149z"/><path d="m4822 978 83-168 208-76 137 93-83 178-220 74z"/><path d="m3562 3083-204 35-77-184 114-212 194-42 89 176z"/><path d="m3955 486 74 66-79 134-152 64-68-71 78-129z"/><path d="m2786 2670-157 38-43-144 106-175 152-42 51 138z"/><path d="m5063 481 128 80-79 165-208 76-118-87 80-156z"/><path d="m4009 3012-119 246-225 34-94-204 117-228 213-41z"/></g><g id="z"><path d="m3933 1432 88 109-95 176-182 56-78-117 93-166z" fill-opacity=".72"/><path d="m3675 1386 76 103-94 166-167 54-68-109 93-157z"/><path d="m3939 1163 84 96-90 164-173 59-76-103 89-155z" fill-opacity=".86"/><path d="m3657 1664 78 117-98 178-175 51-70-124 97-168z" fill-opacity=".8"/><path d="m4212 1197 97 103-91 173-188 61-88-110 90-163z" fill-opacity=".9"/><path d="m4322 1600-96 186-198 58-93-125 95-176 189-61z" fill-opacity=".84"/><path d="m3693 1132 72 91-89 155-161 56-65-96 88-147z" fill-opacity=".85"/><path d="m3414 1607 67 109-97 168-162 50-59-115 95-159z"/><path d="m3614 2295-184 47-71-141 102-181 175-51 82 133z" fill-opacity=".78"/><path d="m4628 1345-91 184-206 63-103-118 91-173 195-66z"/><path d="m4335 1933-100 202-209 54-98-144 100-190 198-58z" fill-opacity=".75"/><path d="m3442 1345 65 96-92 157-155 53-58-102 91-149z"/><path d="m3945 918 80 85-86 152-166 61-72-90 85-146z" fill-opacity=".82"/><path d="m3351 2198-170 47-60-131 100-170 162-50 70 124z"/><path d="m4493 961 107 95-87 170-194 66-99-102 87-161z"/><path d="m3910 2403-201 47-86-152 104-193 191-52 98 144z"/></g></g><use xlink:href="#z" fill="url(#g)"/><use xlink:href="#y" fill="url(#g)" opacity=".5"/><use xlink:href="#z" fill="none" stroke="url(#h)" stroke-width="14" filter="url(#k)" opacity=".7"/><use xlink:href="#y" fill="none" stroke="url(#q)" stroke-width="14" filter="url(#k)" opacity=".8"/><g fill="none" stroke="url(#t)" stroke-linejoin="round"><path d="m3536 1188-65-88 87-143-63-79 83-134-61-70 79-128-59-62 77-120-58-56-372-356m203 1936-168 52-61-119-155 50-52-112-145 50-43-105-136 48-37-99-127 46-472 173-728 1058m3041-1904 192-70 111 98 208-74 355-125m-941 936 113 140 225-62 133 152 471 536m-1855-7-211 381" stroke-width="4"/><path d="m3591 277-377-351m306 413-366-361m-680 1680-490 182-740 1072m1240-1294-506 190-330 476m3174-1255 358-125m-420 1068 479 530m-1878 68-211 386" stroke-width="3"/><path d="m3401 100-50-46m-1159 1709-75 27m-431 524-50 73m3318-1404 56-20m-112 1284 48 54" stroke="#da74d4" stroke-width="5" stroke-linecap="round"/></g><path d="m4274 994 24 34-87 161-179 63-84-96-26-32 84 96 180-64zm-961 1551-177 42-23-15 178-43 108-195-71-142 21 17 72 141zm679-720-92-126 26 28 92 125-99 190-191 52-29-25 192-54zm570 40-216 59-18-20 218-60 97-200 15 22zm74-254 227-68 93-197 29 50-91 195-225 66-122-127-33-46z" fill="#0d0e2f"/><g fill="none"><g stroke-width="20" filter="url(#f)"><path d="m4298 1028-87 161-179 63-84-96" stroke="#8fabb9"/><path d="m3349 2209 72 141-108 195-177 42" stroke="#00ffa3"/><path d="m3926 1727 92 125-99 190-191 52" stroke="#b41c9c"/><path d="m4658 1666-96 199-216 59" stroke="#9c027d"/><path d="m4985 1396-91 195-225 66-122-127" stroke="#9c027d"/></g><g stroke-width="4.5" stroke-linejoin="round"><path d="m4298 1028-87 161-179 63-84-96" stroke="#8fabb9"/><path d="m3349 2209 72 141-108 195-177 42" stroke="#00ffa3"/><path d="m3926 1727 92 125-99 190-191 52" stroke="#b41c9c"/><path d="m4658 1666-96 199-216 59" stroke="#9c027d"/><path d="m4985 1396-91 195-225 66-122-127" stroke="#9c027d"/></g></g><path d="m4298 1028-24-34m-63 195-25-33m-154 96-26-32m-58-64-26-32m-573 1085-21-17m93 158-22-16m-86 211-22-16m-155 58-23-15m813-845-26-28m118 153-26-27m-73 217-28-27m-163 79-29-25m959-403-15-22m-81 221-16-21m-200 80-18-20m657-508-29-50m-62 245-31-48m-194 114-33-46m-89-81-33-46" stroke="#da74d4" stroke-width="2" opacity=".4"/><g fill="#11133c" stroke="url(#l)" stroke-width="2.6"><g id="j"><path d="m4181 905 93 89-88 162-180 64-84-96 87-153z"/><path d="m3291 2529-178 43-61-148 106-185 170-47 71 142z"/><path d="m3891 2015-192 54-82-134 100-179 183-57 92 126z"/><path d="m4643 1644-97 200-218 60-109-135 96-188 207-64z"/><path d="m4956 1346-93 197-227 68-122-127 93-185 215-71z"/></g></g><use xlink:href="#j" fill="url(#g)"/><path d="m4172 922 82 79-78 144-160 57-75-85 77-137zm-855 1291 62 126-96 173-158 38-55-131 95-164zm572-494 81 112-90 169-170 47-73-118 89-160zm729-68-86 177-193 54-98-120 86-167 184-57zm28-62 202-60 82-175-118-105-192 63-82 165z" fill="none" stroke="#da74d4" stroke-width="2" opacity=".16"/><path d="m3563 297 5 5-7 11-12 6-6-5 7-11zm35-31 6 5-7 11-13 6-5-5 7-11zm-71 62 5 5-7 11-12 6-5-5 7-11zm-1055 1358 3 9-9 13-12 5-3-9 9-14zm10-41 3 9-8 13-12 5-3-9 9-13zm11-40 3 9-9 13-12 4-3-9 9-13zm-836 666 1 10-9 13-10 4-1-10 9-14zm3166-1307 12 9-8 17-20 7-12-10 8-16zm7 48 12 10-8 17-21 7-12-10 9-17zm-120 989 13 15-10 20-22 6-14-15 10-20zm59-49 14 14-10 21-23 6-13-15 10-20zm-1443 579 7 15-10 19-18 4-7-15 11-19zm46 20 7 15-10 20-18 4-8-16 11-19z" fill="#0b0c20" stroke="url(#t)" stroke-width="4"/><circle cx="4815" cy="980" r="6" fill="#8fabb9"/><circle cx="3315" cy="2549" r="6" fill="#00ffa3"/><g transform="matrix(1.99 -0.47 -0.0239 2.05 3990 2407)" fill="none"><path d="M17-17a10 10 0 1 0 0 14M21-14l6 14M33-14l-8 19M38-21V0M38-7a7 7 0 1 1 14 0 7 7 0 1 1-14 0M57-7h14a7 7 0 1 0-2.5 5.4M77-14V0M77-8a6 6 0 0 1 6-6" stroke="#b4c6d0" stroke-width="1.9" opacity=".55"/><path d="M89-20V0h11M103 0l8.5-20L120 0M106-7h11M126-20V0h8a5.2 5.2 0 0 0 0-10.4h-8M134-10.4a4.8 4.8 0 0 0 0-9.6h-8" stroke="#c746b2" stroke-width="2.6" opacity=".75"/></g></g></svg>
+CLLOOK
+            ;;
+        horizon)
+            cat <<'CLLOOK'
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 2560 1440" width="2560" height="1440"><defs><radialGradient id="c" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"><stop offset="0" stop-color="#b41c9c"/><stop offset=".2" stop-color="#b41c9c" stop-opacity=".76"/><stop offset=".45" stop-color="#b41c9c" stop-opacity=".34"/><stop offset=".72" stop-color="#b41c9c" stop-opacity=".08"/><stop offset="1" stop-color="#b41c9c" stop-opacity="0"/></radialGradient><radialGradient id="m" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"><stop offset="0" stop-color="#7c35c6"/><stop offset=".2" stop-color="#7c35c6" stop-opacity=".76"/><stop offset=".45" stop-color="#7c35c6" stop-opacity=".34"/><stop offset=".72" stop-color="#7c35c6" stop-opacity=".08"/><stop offset="1" stop-color="#7c35c6" stop-opacity="0"/></radialGradient><radialGradient id="v" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"><stop offset="0" stop-color="#5d2cb2"/><stop offset=".2" stop-color="#5d2cb2" stop-opacity=".76"/><stop offset=".45" stop-color="#5d2cb2" stop-opacity=".34"/><stop offset=".72" stop-color="#5d2cb2" stop-opacity=".08"/><stop offset="1" stop-color="#5d2cb2" stop-opacity="0"/></radialGradient><radialGradient id="w" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1"><stop offset="0" stop-color="#fdeafa"/><stop offset=".2" stop-color="#fdeafa" stop-opacity=".76"/><stop offset=".45" stop-color="#b41c9c" stop-opacity=".34"/><stop offset=".72" stop-color="#b41c9c" stop-opacity=".08"/><stop offset="1" stop-color="#b41c9c" stop-opacity="0"/></radialGradient><linearGradient id="s" gradientUnits="userSpaceOnUse" x2="0" y2="950"><stop offset="0" stop-color="#06060e"/><stop offset=".55" stop-color="#0b0c20"/><stop offset="1" stop-color="#121331"/></linearGradient><radialGradient id="t" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="matrix(1480 0 0 1480 1945 769.8)"><stop offset=".3" stop-color="#fff"/><stop offset=".6" stop-color="#fff" stop-opacity=".62"/><stop offset=".97" stop-color="#fff" stop-opacity="0"/></radialGradient><mask id="T" maskUnits="userSpaceOnUse" x="0" y="0" width="2560" height="950"><path d="M0 0h2560v950H0z" fill="url(#t)"/></mask><linearGradient id="t0" gradientUnits="userSpaceOnUse" spreadMethod="repeat" x1="398" y1="1223" x2="286" y2="881"><stop offset="0" stop-color="#5d2cb2" stop-opacity="0"/><stop offset=".55" stop-color="#7c35c6" stop-opacity=".4"/><stop offset="1" stop-color="#f2d3f1"/></linearGradient><linearGradient id="t1" xlink:href="#t0" x1="342" y1="1052" x2="231" y2="710"/><linearGradient id="t2" xlink:href="#t0" x1="1790" y1="62" x2="1430" y2="50"/><linearGradient id="t3" xlink:href="#t0" x1="1610" y1="56" x2="1250" y2="44"/><linearGradient id="t4" xlink:href="#t0" x1="-37" y1="70" x2="-206" y2="388"/><linearGradient id="t5" xlink:href="#t0" x1="-122" y1="229" x2="-291" y2="547"/><linearGradient id="f" gradientUnits="userSpaceOnUse" y1="950" x2="0" y2="1440"><stop offset="0" stop-color="#0d0e2d"/><stop offset=".35" stop-color="#090a1a"/><stop offset="1" stop-color="#06060e"/></linearGradient><path id="g" d="M1945 950l-4844 490h5.6zl-4589 490h5.5zl-4334 490h5.3zl-4079 490h5.2zl-3825 490h5zl-3570 490h4.8zl-3315 490h4.7zl-3060 490h4.5zl-2805 490h4.4zl-2550 490h4.2zl-2295 490h4zl-2040 490h3.9zl-1785 490h3.7zl-1531 490h3.6zl-1276 490h3.4zl-1021 490h3.2zl-766 490h3.1zl-511 490h2.9zl-256 490h2.8zl-1 490h2.6zl253 490h2.8zl508 490h2.9zl763 490h3.1zl1018 490h3.2zl1272 490h3.4zl1527 490h3.6zl1782 490h3.7zl2036 490h3.9zl2291 490h4zl2546 490h4.2zl2801 490h4.4zl3055 490h4.5zl3310 490h4.7zl3565 490h4.8zl3820 490h5zl4074 490h5.2zl4329 490h5.3zl4584 490h5.5zl4838 490h5.6zM0 1289.8v2.6h2560v-2.6zM0 1194.8v2h2560v-2zM0 1141.3v1.6h2560v-1.6zM0 1107v1.4h2560v-1.4zM0 1083.1v1.2h2560v-1.2zM0 1065.5v1.1h2560v-1.1zM0 1052v1h2560v-1zM0 1041.4v.9h2560v-.9zM0 1032.7v.8h2560v-.8zM0 1025.6v.8h2560v-.8zM0 1019.6v.7h2560v-.7z"/><radialGradient id="a" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="matrix(1700 0 0 420 1945 1010)"><stop offset="0" stop-color="#b41c9c" stop-opacity=".62"/><stop offset=".3" stop-color="#b41c9c" stop-opacity=".3"/><stop offset=".65" stop-color="#7c35c6" stop-opacity=".13"/><stop offset="1" stop-color="#5d2cb2" stop-opacity=".04"/></radialGradient><radialGradient id="d" xlink:href="#w" gradientTransform="matrix(270 0 0 340 1945 990)"/><radialGradient id="e" xlink:href="#m" gradientTransform="matrix(640 0 0 330 2560 950)"/><linearGradient id="z" gradientUnits="userSpaceOnUse" y1="950" x2="0" y2="1080"><stop offset="0" stop-color="#0d0e2d"/><stop offset=".45" stop-color="#0d0e2d" stop-opacity=".66"/><stop offset="1" stop-color="#0d0e2d" stop-opacity="0"/></linearGradient><linearGradient id="W1" gradientUnits="userSpaceOnUse" x1="1945" y1="628" x2="1945" y2="580"><stop offset="0" stop-color="#b41c9c"/><stop offset=".35" stop-color="#69156a" stop-opacity=".8"/><stop offset="1" stop-color="#0e0f3b"/></linearGradient><linearGradient id="W0" xlink:href="#W1" x1="2088" y1="711" x2="2120" y2="692"/><linearGradient id="W5" xlink:href="#W1" x1="2088" y1="876" x2="2099" y2="882"/><linearGradient id="W4" xlink:href="#W1" x1="1945" y1="958" x2="1945" y2="960"/><g id="W"><path d="M2164 770L2055 580L2040 628L2136 793z" fill="url(#W0)" fill-opacity=".8"/><path d="M2055 960L2164 770L2136 793L2040 958z" fill="url(#W5)"/></g><radialGradient id="o" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="matrix(270 0 0 330 1945 949)"><stop offset="0" stop-color="#b41c9c" stop-opacity=".62"/><stop offset=".25" stop-color="#b41c9c" stop-opacity=".38"/><stop offset=".55" stop-color="#9c027d" stop-opacity=".18"/><stop offset="1" stop-color="#54208c" stop-opacity=".08"/></radialGradient><radialGradient id="r" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="matrix(460 0 0 460 1945 949)"><stop offset="0" stop-color="#fff2fc"/><stop offset=".3" stop-color="#da74d4"/><stop offset=".65" stop-color="#b41c9c" stop-opacity=".8"/><stop offset="1" stop-color="#b41c9c" stop-opacity=".4"/></radialGradient><linearGradient id="x" gradientUnits="userSpaceOnUse" x1="1700" x2="2190"><stop offset="0" stop-color="#b41c9c" stop-opacity=".75"/><stop offset=".5" stop-color="#7c35c6" stop-opacity=".45"/><stop offset=".75" stop-color="#5d2cb2" stop-opacity=".6"/><stop offset="1" stop-color="#7c35c6" stop-opacity=".9"/></linearGradient><linearGradient id="k" gradientUnits="userSpaceOnUse" y1="557" x2="0" y2="982"><stop offset="0" stop-color="#121434"/><stop offset=".6" stop-color="#080917"/><stop offset="1" stop-color="#05050c"/></linearGradient><path id="b" d="M2136 793L2040 628L1850 628L1754 793L1850 958L2040 958z"/><path id="u" d="M2190 770L2068 558L1822 558L1700 770L1822 982L2068 982z"/><g id="G"><use xlink:href="#b" fill="url(#o)"/><path d="M2055 580L1835 580L1850 628L2040 628z" fill="url(#W1)" fill-opacity=".75"/><path d="M1835 960L2055 960L2040 958L1850 958z" fill="url(#W4)"/><use xlink:href="#W"/><use xlink:href="#W" transform="matrix(-1 0 0 1 3890 0)"/><g fill="none" stroke="#060723" stroke-opacity=".55" stroke-width="2"><use xlink:href="#b" transform="matrix(1.045 0 0 1.045 -87.5 -42.7)"/><use xlink:href="#b" transform="matrix(1.095 0 0 1.095 -184.8 -90.2)"/></g><path d="M2190 770L2068 558L1822 558L1700 770L1822 982L2068 982zM2164 770L2055 580L1835 580L1726 770L1835 960L2055 960z" fill="url(#k)" fill-rule="evenodd"/><g fill="none"><path d="M2190 770L2164 770M2068 558L2055 580M1822 558L1835 580M1700 770L1726 770M1822 982L1835 960M2068 982L2055 960" stroke="#4e1f4f"/><path d="M2164 770L2055 580L1835 580L1726 770L1835 960L2055 960z" stroke="#b41c9c" stroke-opacity=".5"/><use xlink:href="#u" stroke="url(#x)" stroke-width="2"/><path d="M2177 770L2061 569L1829 569L1713 770L1829 971L2061 971z" stroke="#b41c9c" stroke-opacity=".7" stroke-width="2" stroke-dasharray="26 206" stroke-dashoffset="129"/><use xlink:href="#b" stroke="url(#r)" stroke-width="3" stroke-linejoin="round"/></g></g><filter id="h" filterUnits="userSpaceOnUse" x="1500" y="440" width="890" height="660" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="30"/></filter><filter id="i" filterUnits="userSpaceOnUse" x="1500" y="440" width="890" height="660" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="9"/></filter><filter id="j" filterUnits="userSpaceOnUse" x="1500" y="440" width="890" height="660" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="2 9"/></filter><linearGradient id="y" gradientUnits="userSpaceOnUse" y1="982" x2="0" y2="1332"><stop offset="0" stop-color="#fff" stop-opacity=".8"/><stop offset=".4" stop-color="#fff" stop-opacity=".36"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="M" maskUnits="userSpaceOnUse" x="1500" y="982" width="890" height="458"><rect x="1500" y="982" width="890" height="458" fill="url(#y)"/></mask><linearGradient id="l" gradientUnits="userSpaceOnUse" x1="560" x2="2560"><stop offset="0" stop-color="#b41c9c" stop-opacity="0"/><stop offset=".4" stop-color="#b41c9c" stop-opacity=".35"/><stop offset=".69" stop-color="#f2d3f1"/><stop offset=".8" stop-color="#a884ff" stop-opacity=".6"/><stop offset=".92" stop-color="#7c35c6" stop-opacity=".7"/><stop offset="1" stop-color="#7c35c6" stop-opacity=".3"/></linearGradient><radialGradient id="H" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="matrix(620 0 0 620 1945 949)"><stop offset="0" stop-color="#b41c9c" stop-opacity=".75"/><stop offset=".4" stop-color="#b41c9c" stop-opacity=".5"/><stop offset=".75" stop-color="#9c027d" stop-opacity=".22"/><stop offset="1" stop-color="#5d2cb2" stop-opacity=".12"/></radialGradient><linearGradient id="A" gradientUnits="userSpaceOnUse" x2="100"><stop offset="0" stop-color="#b41c9c" stop-opacity="0"/><stop offset=".6" stop-color="#b41c9c" stop-opacity=".7"/><stop offset=".85" stop-color="#f2d3f1"/><stop offset="1" stop-color="#b41c9c" stop-opacity="0"/></linearGradient><linearGradient id="B" gradientUnits="userSpaceOnUse" x2="100"><stop offset="0" stop-color="#7c35c6" stop-opacity="0"/><stop offset=".6" stop-color="#7c35c6" stop-opacity=".8"/><stop offset=".85" stop-color="#d8c8ff"/><stop offset="1" stop-color="#7c35c6" stop-opacity="0"/></linearGradient><path id="p" d="M0 0L85-1.6 100 0 85 1.6z" fill="url(#A)"/><pattern id="n" patternUnits="userSpaceOnUse" width="192" height="48"><path d="M-28 .5H192M-82 1.5H192M-74 2.5H192M-35 3.5H192M-37 4.5H192M-16 5.5H192M-9 6.5H192M-62 7.5H192M-82 8.5H192M-62 9.5H192M-12 10.5H192M-45 11.5H192M-9 12.5H192M-53 13.5H192M-20 14.5H192M-3 15.5H192M-38 16.5H192M-55 17.5H192M-54 18.5H192M-16 19.5H192M-6 20.5H192M-78 21.5H192M-79 22.5H192M-98 23.5H192M-6 24.5H192M-49 25.5H192M-92 26.5H192M-76 27.5H192M-43 28.5H192M-71 29.5H192M-36 30.5H192M-65 31.5H192M-31 32.5H192M-5 33.5H192M-40 34.5H192M-1 35.5H192M-10 36.5H192M-14 37.5H192M-77 38.5H192M-69 39.5H192M-5 40.5H192M-26 41.5H192M-53 42.5H192M-38 43.5H192M-79 44.5H192M-34 45.5H192M-20 46.5H192M-89 47.5H192" stroke="#d6c4ff" stroke-dasharray="1 3 2 1 1 3 2 5 2 1 2 1 2 2 2 1 1 5 2 3 2 2 2 5 1 1 3 1 2 2 3 1 3 1 1 3 1 2 1 2 2 3 3 2 3 2 2 5 2 2 1 2 1 1 1 2 1 2 3 2 3 2 2 3 2 3 1 3 2 2 2 1 1 5 1 2 2 5 3 1 3 2 2 3 2 1 3 5"/></pattern><pattern id="N" xlink:href="#n" patternTransform="matrix(0 2 2 0 31 17)"/></defs><path d="M0 0h2560v950H0z" fill="url(#s)"/><circle r="1" fill="url(#v)" fill-opacity=".16" transform="matrix(1250 0 0 580 2200 950)"/><circle r="1" fill="url(#v)" fill-opacity=".1" transform="matrix(1000 0 0 430 2330 130)"/><circle r="1" fill="url(#c)" fill-opacity=".26" transform="matrix(1250 0 0 210 1640 950)"/><circle r="1" fill="url(#m)" fill-opacity=".26" transform="matrix(760 0 0 170 2520 950)"/><g fill="none" stroke-width="1.3" mask="url(#T)"><path stroke="url(#t0)" d="M2287 908a369 369 0 0 0-5-289M2517 850a578 578 0 0 0-8-205M2524 435a669 669 0 0 0-107-139"/><path stroke="url(#t1)" stroke-width="2.4" d="M2336 768a391 391 0 0 0-124-284M2435 640a507 507 0 0 0-102-196M2540 614a615 615 0 0 0-61-149"/><path stroke="url(#t2)" d="M2020 330a446 446 0 0 0-192 9M2359 326a607 607 0 0 0-192-122M1772 132a661 661 0 0 0-234 117M2041 104a673 673 0 0 0-213 3M1779 7a781 781 0 0 0-315 147M2417 136a790 790 0 0 0-184-102"/><path stroke="url(#t3)" stroke-width="2.4" d="M2193 504a364 364 0 0 0-194-94M1943 366a404 404 0 0 0-247 86M2200 349a492 492 0 0 0-131-55M1896 236a536 536 0 0 0-221 71M1934 40a730 730 0 0 0-233 42M2314 119a748 748 0 0 0-297-94M2541 130a875 875 0 0 0-142-107M1593-116a953 953 0 0 0-235 135M2589 16a992 992 0 0 0-175-120"/><path stroke="url(#t4)" d="M1630 668a331 331 0 0 0-3 193M1571 581a419 419 0 0 0-45 208M1389 500a618 618 0 0 0-61 249M1514 218a700 700 0 0 0-129 133M1259 428a767 767 0 0 0-79 280M1160 316a907 907 0 0 0-100 254M1305 66a951 951 0 0 0-171 207M1181-82a1144 1144 0 0 0-206 246M720 113a1390 1390 0 0 0-91 209"/><path stroke="url(#t5)" stroke-width="2.4" d="M1684 474a394 394 0 0 0-100 138M1526 427a542 542 0 0 0-82 136M1243 560a733 733 0 0 0-20 336M1355 218a807 807 0 0 0-145 218M1299-57a1049 1049 0 0 0-131 122M1055 165a1076 1076 0 0 0-108 202M842 379a1170 1170 0 0 0-64 309"/></g><path d="M0 950h2560v490H0z" fill="url(#f)"/><use xlink:href="#g" fill="url(#a)"/><use xlink:href="#g" fill="url(#e)" fill-opacity=".5"/><path d="M0 950h2560v130H0z" fill="url(#z)"/><use xlink:href="#g" fill="url(#d)" fill-opacity=".7"/><circle r="1" fill="url(#c)" fill-opacity=".22" transform="matrix(1150 0 0 70 1700 950)"/><circle r="1" fill="url(#m)" fill-opacity=".22" transform="matrix(700 0 0 60 2520 950)"/><circle r="1" fill="url(#c)" fill-opacity=".24" transform="matrix(320 0 0 330 1945 990)"/><circle r="1" fill="url(#c)" fill-opacity=".07" transform="matrix(640 0 0 40 1130 1046)"/><circle r="1" fill="url(#m)" fill-opacity=".09" transform="matrix(420 0 0 34 2440 1040)"/><g mask="url(#M)"><use xlink:href="#G" filter="url(#j)" transform="matrix(1 0 0 -1 0 1964)"/></g><circle r="1" fill="url(#c)" fill-opacity=".5" transform="matrix(50 0 0 290 1945 1030)"/><circle r="1" fill="url(#w)" fill-opacity=".5" transform="matrix(20 0 0 120 1945 1002)"/><path d="M560 949h2000v2h-2000z" fill="url(#l)"/><use xlink:href="#u" fill="none" stroke="url(#H)" stroke-width="34" filter="url(#h)"/><use xlink:href="#G"/><use xlink:href="#b" fill="none" stroke="url(#r)" stroke-width="12" stroke-opacity=".5" filter="url(#i)"/><circle r="1" fill="url(#c)" fill-opacity=".5" transform="matrix(130 0 0 90 1945 949)"/><circle r="1" fill="url(#w)" fill-opacity="1" transform="matrix(40 0 0 17 1945 949)"/><circle r="1" fill="url(#w)" fill-opacity="1" transform="matrix(235 0 0 4 1945 950)"/><circle r="1" fill="url(#c)" fill-opacity=".2" transform="matrix(620 0 0 44 1945 976)"/><use xlink:href="#p" transform="matrix(1.066 -.684 .6 .94 1480 1248)"/><use xlink:href="#p" transform="matrix(-.552 -.53 .54 -.56 2166 1162)"/><use xlink:href="#p" transform="matrix(1.427 -.457 .19 .59 1412 1121)"/><path d="M0 0L85-1.6 100 0 85 1.6z" fill="url(#B)" transform="matrix(-1.241 -.795 .57 -.89 2400 1242)"/><g fill="none" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" transform="matrix(.74 0 0 .74 1992.4 1266)"><path stroke="#b4c6d0" stroke-opacity=".7" d="M23-28A16 17 0 1 0 23-6M36-24L46 0M56-24L44 5q-2 5-8 5M68-36V0M68-12a12 12 0 1 1 24 0a12 12 0 1 1-24 0M104-12h24a12 12 0 1 0-4 9M142-24V0M142-12q0-12 12-12"/><path stroke="#c746b2" stroke-opacity=".85" d="M172-36V0h19M200 0l15-36l15 36M205-11h20M244 0V-36h12a9 9 0 0 1 0 18h-12h14a9 9 0 0 1 0 18z"/></g></svg>
+CLLOOK
+            ;;
+        mesh)
+            cat <<'CLLOOK'
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 2560 1440" width="2560" height="1440"><defs><radialGradient id="b" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(8120 3320) rotate(-46) scale(6600 2900)"><stop stop-color="#121331"/><stop offset=".45" stop-color="#0b0c20"/><stop offset=".78" stop-color="#070713"/><stop offset="1" stop-color="#06060e"/></radialGradient><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="1720" y1="4960" x2="10240" y2="800"><stop stop-color="#3a1f8c" stop-opacity="0"/><stop offset=".1" stop-color="#5d2cb2" stop-opacity=".12"/><stop offset=".3" stop-color="#5d2cb2" stop-opacity=".55"/><stop offset=".7" stop-color="#7c35c6" stop-opacity=".6"/><stop offset="1" stop-color="#7c35c6" stop-opacity=".25"/></linearGradient><radialGradient id="c" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(8200 3220) rotate(-46) scale(3800 1680)"><stop stop-color="#da74d4"/><stop offset=".35" stop-color="#b41c9c" stop-opacity=".85"/><stop offset="1" stop-color="#9c027d" stop-opacity="0"/></radialGradient><linearGradient id="a" gradientUnits="userSpaceOnUse" x1="6000" y1="4700" x2="10240" y2="2900"><stop stop-color="#5d2cb2" stop-opacity="0"/><stop offset=".35" stop-color="#5d2cb2" stop-opacity=".6"/><stop offset=".65" stop-color="#9c027d" stop-opacity=".9"/><stop offset="1" stop-color="#9c027d" stop-opacity=".25"/></linearGradient><linearGradient id="w" gradientUnits="userSpaceOnUse" x1="6400" y1="4600" x2="9600" y2="1000"><stop stop-color="#da74d4" stop-opacity="0"/><stop offset=".45" stop-color="#f2d3f1" stop-opacity=".95"/><stop offset="1" stop-color="#e6b0dd" stop-opacity="0"/></linearGradient><linearGradient id="k" gradientUnits="userSpaceOnUse" x1="4400" y1="4662" x2="9809" y2="853"><stop stop-color="#3a1f8c" stop-opacity="0"/><stop offset=".35" stop-color="#5d2cb2" stop-opacity=".7"/><stop offset=".72" stop-color="#7c35c6" stop-opacity=".7"/><stop offset="1" stop-color="#7c35c6" stop-opacity="0"/></linearGradient><linearGradient id="s" gradientUnits="userSpaceOnUse" x1="1660" y1="0" x2="1976" y2="0"><stop stop-color="#7c35c6" stop-opacity="0"/><stop offset="1" stop-color="#b41c9c" stop-opacity=".55"/></linearGradient><linearGradient id="t"><stop stop-color="#b41c9c" stop-opacity="0"/><stop offset="1" stop-color="#f2d3f1"/></linearGradient><linearGradient id="u"><stop stop-color="#9c027d" stop-opacity="0"/><stop offset="1" stop-color="#f2d3f1"/></linearGradient><radialGradient id="h"><stop stop-color="#b41c9c" stop-opacity=".6"/><stop offset=".3" stop-color="#b41c9c" stop-opacity=".2"/><stop offset="1" stop-color="#b41c9c" stop-opacity="0"/></radialGradient><radialGradient id="j"><stop stop-color="#9c027d" stop-opacity=".6"/><stop offset=".3" stop-color="#9c027d" stop-opacity=".22"/><stop offset="1" stop-color="#9c027d" stop-opacity="0"/></radialGradient><g id="o"><circle r="76" fill="url(#h)"/><circle r="10" fill="#fdeafa"/></g><g id="q"><circle r="76" fill="url(#j)"/><circle r="10" fill="#fff2fc"/></g><filter id="f" filterUnits="userSpaceOnUse" x="-400" y="-400" width="11040" height="6560" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="88"/></filter><filter id="e" filterUnits="userSpaceOnUse" x="-400" y="-400" width="11040" height="6560" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="20"/></filter><filter id="d" filterUnits="userSpaceOnUse" x="-400" y="-400" width="11040" height="6560" color-interpolation-filters="sRGB"><feGaussianBlur stdDeviation="16"/></filter><pattern id="n" width="71" height="34" patternUnits="userSpaceOnUse"><path fill="none" stroke="#d9a8e6" stroke-opacity=".012" stroke-dasharray="1,4,1,3,1,3,1,2,1,2,1,2,1,2,1,2,1,4,1,4,1,1,1,4,1,2,1,4,1,2,1,4,1,1,1,3,1,3,1,4,1,4,1,1,1,1,1,3,1,2,1,3,1,4,1,3,1,4,1,2,1,3" d="M-2 .5H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2v1H73v1H-2"/></pattern><pattern id="r" width="47" height="44" patternUnits="userSpaceOnUse" patternTransform="rotate(90)"><path fill="none" stroke="#d9a8e6" stroke-opacity=".012" stroke-dasharray="1,1,1,3,1,4,1,4,1,3,1,2,1,2,1,4,1,2,1,2,1,4,1,1,1,4,1,3,1,2,1,3,1,4,1,3,1,3,1,1,1,2,1,2,1,2,1,2" d="M-2 .5H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2v1H49v1H-2"/></pattern><g id="m"><g opacity=".72"><path d="M1645 4888c522 40 1044 80 1568 102s1051 25 1580-13 1056-125 1563-297 992-424 1458-721 915-640 1359-995 870-736 1287-1119"/><path d="M1646 4871c456 34 912 67 1369 90s915 34 1376 18 925-60 1375-163 885-273 1298-495 801-491 1178-784 752-604 1119-927 727-658 1084-993"/><path d="M1648 4836c476 32 950 64 1426 87s952 36 1432 18 961-71 1422-198 900-337 1303-601 765-580 1118-912 704-676 1053-1028 698-709 1053-1064"/><path d="M1649 4817c484 30 967 61 1451 84s969 38 1457 20 977-71 1444-207 908-362 1307-644 750-619 1092-969 680-711 1018-1078 680-736 1031-1101"/><path d="M1605 4795c495 27 989 57 1482 80s990 41 1488 26 998-66 1474-207 926-379 1324-678 743-656 1077-1026 660-749 989-1133 663-768 1010-1146"/><path d="M1608 4752c510 21 1018 45 1525 66s1017 39 1529 29 1024-57 1513-205 951-404 1349-728 731-716 1048-1117 617-814 923-1227 619-826 949-1229"/><path d="M1564 4727c519 18 1035 37 1551 56s1031 37 1550 29 1039-46 1537-192 970-402 1375-734 737-737 1049-1153 603-846 899-1275 597-857 919-1273"/><path d="M1566 4704c525 14 1048 28 1569 42s1042 31 1566 25 1046-42 1549-187 985-401 1393-740 743-754 1051-1182 590-871 876-1313 575-884 887-1314"/><path d="M1569 4656c531 4 1061 5 1586 7s1051 10 1575 3 1043-34 1550-166 1003-372 1425-704 770-751 1077-1189 578-898 846-1359 532-923 817-1375"/><path d="M1525 4632c536-1 1070-8 1599-13s1056-6 1581-16 1041-32 1549-154 1011-348 1445-670 795-738 1108-1178 586-905 850-1373 520-941 793-1405"/><path d="M1526 4608c537-5 1071-20 1598-34s1054-25 1575-40 1029-38 1530-151 1006-322 1448-630 816-712 1137-1147 598-898 860-1368 510-947 772-1417"/><path d="M1484 4564c469-13 938-38 1400-67s918-59 1371-88 897-52 1325-102 848-133 1270-291 832-385 1197-680 684-650 968-1028 534-778 767-1188 449-828 666-1246"/><path d="M1485 4543c535-21 1068-58 1591-101s1042-91 1547-136 983-86 1448-181 949-256 1402-507 872-598 1233-995 675-837 957-1293 534-930 783-1405"/><path d="M1487 4523c534-26 1067-70 1590-123s1040-115 1540-173 966-113 1415-210 919-251 1367-487 877-566 1252-949 705-810 1000-1258 557-917 810-1390"/><path d="M1444 4488c624-38 1246-108 1850-197s1205-193 1747-299 1004-212 1501-390 1009-428 1498-787 943-807 1340-1292 743-1010 1062-1548"/><path d="M1445 4471c537-37 1073-98 1596-178s1039-180 1528-284 926-211 1319-332 803-272 1218-476 850-483 1259-821 793-724 1138-1140 656-859 944-1315"/><path d="M1446 4455c474-35 947-90 1410-163s917-164 1358-264 857-209 1219-323 675-230 1015-374 689-310 1054-532 741-501 1098-809 691-652 1001-1017 593-749 860-1144"/><path d="M1448 4425c472-40 943-101 1404-182s912-184 1347-304 844-254 1184-396 613-285 911-444 597-322 933-532 705-465 1070-750 721-603 1057-945 652-705 950-1079"/><path d="M1449 4410c627-56 1251-148 1853-279s1202-303 1701-499 848-407 1216-632 741-450 1192-759 957-679 1429-1099 919-884 1336-1369"/><path d="M1404 4400c536-48 1070-123 1589-227s1031-238 1504-398 880-352 1187-545 587-400 884-607 642-446 1037-734 816-607 1220-965 797-746 1171-1149"/><path d="M1406 4371c408-40 816-95 1216-166s793-157 1174-263 757-231 1084-375 600-308 809-474 403-345 594-520 379-346 615-544 514-418 811-649 606-484 913-754 615-555 919-849"/><path d="M1407 4356c453-46 906-110 1348-193s876-186 1292-314 817-280 1137-456 544-370 753-573 390-405 598-614 461-441 760-692 632-515 966-807 676-603 1016-924"/><path d="M1408 4340c358-37 716-87 1068-147s699-130 1038-215 673-183 986-298 596-246 828-393 401-302 562-468 308-340 447-506 294-341 481-530 409-393 649-601 495-429 754-664 523-480 791-732"/><path d="M1365 4311c391-43 782-100 1166-169s761-148 1127-242 730-204 1054-333 606-282 820-450 376-354 529-550 275-389 424-597 326-434 541-668 461-472 716-728 521-528 798-804"/><path d="M1366 4293c387-44 772-103 1151-171s751-147 1112-239 721-195 1044-318 606-267 824-429 380-341 532-536 270-390 405-599 290-436 484-675 419-476 654-732 483-527 743-803"/><path d="M1368 4274c382-46 765-107 1140-176s744-148 1102-237 714-190 1035-307 606-253 827-408 385-327 538-519 272-388 399-599 267-439 444-682 383-485 601-744 449-531 692-809"/><path d="M1325 4240c490-65 980-153 1455-254s936-212 1378-339 853-269 1167-443 529-375 727-615 338-494 507-789 371-629 611-962 494-695 769-1067"/><path d="M1326 4219c489-68 976-161 1448-265s931-218 1370-344 848-263 1162-427 532-352 735-581 351-478 519-771 361-631 588-969 466-704 723-1082"/><path d="M1328 4197c488-71 975-169 1447-278s930-228 1367-355 844-261 1156-418 531-333 739-551 364-461 536-752 362-633 583-975 448-716 691-1102"/></g><g stroke-width="6.2"><path d="M1647 4854c467 33 933 66 1401 89s936 35 1407 17 945-68 1401-185 893-309 1301-554 783-539 1149-852 729-642 1088-980 715-685 1072-1030"/><path d="M1607 4774c503 25 1005 52 1507 74s1005 41 1511 28 1014-63 1497-210 938-396 1336-711 734-691 1059-1078 639-784 957-1183 643-798 983-1189"/><path d="M1567 4680c530 10 1057 17 1581 26s1049 22 1574 16 1048-37 1555-177 996-392 1410-730 754-758 1060-1194 581-889 857-1342 553-907 852-1348"/><path d="M1528 4585c536-11 1070-34 1597-57s1051-45 1567-68 1014-49 1508-155 995-301 1442-593 836-682 1169-1108 616-887 880-1356 510-948 763-1423"/><path d="M1488 4504c532-30 1063-81 1583-144s1034-137 1527-209 948-144 1377-244 879-249 1319-469 872-527 1260-891 735-775 1046-1210 586-894 847-1359"/><path d="M1447 4440c632-51 1261-138 1869-258s1213-273 1729-439 905-333 1331-535 873-432 1359-762 984-734 1435-1186 861-947 1237-1461"/><path d="M1405 4386c412-39 822-93 1226-164s800-158 1184-264 764-232 1092-373 602-300 821-459 426-330 634-497 422-334 681-531 556-420 866-656 625-496 936-773 617-569 915-871"/><path d="M1409 4324c393-43 785-100 1170-169s764-150 1131-247 732-212 1053-347 599-293 807-464 372-358 528-551 286-379 451-582 364-425 599-654 497-465 767-720 550-524 837-800"/><path d="M1369 4254c343-44 686-99 1023-161s669-132 993-209 641-160 948-254 589-197 829-317 430-253 590-403 302-320 425-497 222-359 339-560 252-420 409-645 335-449 520-688 380-490 586-745"/><path d="M1329 4176c486-76 972-179 1441-293s924-239 1358-367 837-262 1147-412 528-311 740-516 379-434 556-717 368-622 583-966 434-718 663-1107"/></g></g><g id="i"><path d="M5181 4884c499-71 988-197 1444-410s878-503 1247-844 692-731 990-1135 570-827 831-1255 510-864 758-1300"/><path d="M5181 4884c492-70 975-192 1427-398s873-487 1243-819 694-713 995-1109 575-808 839-1228 516-846 767-1272"/><path d="M5181 4884c479-68 949-182 1393-375s861-456 1231-770 700-676 1005-1054 586-773 855-1176 528-811 784-1219"/><path d="M5181 4884c460-65 913-169 1345-344s844-413 1216-701 707-624 1019-978 602-723 880-1101 546-762 811-1146"/><path d="M5181 4884c548-78 1086-207 1598-433s992-542 1421-914 818-790 1188-1220 718-875 1064-1319"/><path d="M5181 4884c261-37 518-85 773-145s509-138 757-236 493-215 729-350 463-287 681-453 427-345 630-531 398-378 589-575 379-396 563-599 366-405 547-609"/><path d="M5181 4884c221-31 440-71 658-116s437-99 653-168 430-151 641-246 418-204 621-325 398-254 589-395 376-291 557-445 359-312 533-474 347-325 517-491 339-333 507-500"/><path d="M5181 4884c213-30 423-69 634-108s422-87 632-147 421-132 629-217 414-180 616-288 401-228 594-356 383-265 569-407 367-288 547-437 358-301 534-455 351-309 524-464"/><path d="M5181 4884c186-26 369-60 554-92s369-67 554-111 371-98 556-160 370-133 553-213 366-169 545-267 355-204 528-316 344-231 513-352 333-245 498-372 327-255 490-385 323-262 484-394"/><path d="M5181 4884c182-26 361-59 541-89s362-62 544-103 364-89 547-146 366-122 548-196 364-158 543-249 357-191 531-297 347-217 517-332 338-234 504-354 332-243 497-367 329-250 492-376"/><path d="M5181 4884c180-25 357-58 536-87s359-60 540-99 362-85 545-140 364-117 547-188 364-151 544-240 358-185 534-287 350-211 521-324 342-227 510-345 336-237 503-358 333-245 499-368"/><path d="M5181 4884c198-28 393-64 591-96s395-67 595-112 401-100 602-165 403-139 604-225 402-181 599-286 392-219 584-338 382-244 570-371 374-256 560-389 371-266 555-401"/><path d="M5181 4884c178-25 354-58 532-86s355-58 534-95 361-82 542-135 363-113 544-182 364-146 544-232 358-180 534-280 351-206 523-315 343-223 512-338 338-233 505-352 335-239 502-360"/></g><path id="l" d="M5317 4864c467-76 924-206 1351-411s822-480 1171-799 655-683 938-1061 541-774 788-1176 482-811 714-1221"/></defs><g transform="scale(.25)" fill="none" stroke-width="5"><rect width="10240" height="5760" fill="url(#b)"/><g filter="url(#d)" opacity=".54"><use xlink:href="#m" stroke="url(#k)" transform="translate(-2700 -896) scale(1.05)"/></g><g opacity=".72" filter="url(#f)"><use xlink:href="#m" stroke="url(#c)" stroke-width="20"/><use xlink:href="#i" stroke="url(#a)" stroke-width="15"/></g><use xlink:href="#m" stroke="url(#g)"/><use xlink:href="#i" stroke="url(#a)"/><use xlink:href="#m" stroke="url(#c)"/><g stroke="url(#w)"><use xlink:href="#l" stroke-width="24" opacity=".5" filter="url(#e)"/><use xlink:href="#l" stroke-width="6"/></g><g stroke="url(#t)" stroke-width="8"><path d="M7536 1724c137-103 278-209 422-319"/><path d="M7154 895c88-114 179-231 271-350"/><path d="M4898 4450c203-10 404-23 602-42"/><path d="M2437 4815c122 6 243 13 365 19"/><path d="M9079 2190c103-128 205-257 307-386"/><path d="M8115 2922c106-82 210-168 311-258"/><path d="M6106 3333c145-65 291-134 440-206"/><path stroke="url(#u)" d="M8991 3256c160-125 317-253 473-384"/></g><use xlink:href="#o" x="7958" y="1405"/><use xlink:href="#o" x="7425" y="545"/><use xlink:href="#o" x="5500" y="4408"/><use xlink:href="#o" x="2802" y="4834"/><use xlink:href="#o" x="9386" y="1804"/><use xlink:href="#o" x="8426" y="2664"/><use xlink:href="#o" x="6546" y="3127"/><use xlink:href="#q" x="9464" y="2872"/></g><g fill="none"><g transform="translate(1996.45 1240) scale(.9)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><g stroke="#b4c6d0" stroke-opacity=".6"><path d="M24 4.5a14 14 0 1 0 0 19"/><path transform="translate(31.5)" d="M0 8l8.5 19.5M17 8L6 36"/><path transform="translate(56.5)" d="M0 0v28M0 18a10 10 0 1 1 20 0a10 10 0 1 1-20 0"/><path transform="translate(83.5)" d="M0 18h20a10 10 0 1 0-3.5 7.6"/><path transform="translate(110.5)" d="M0 8v20M0 18q0-10 10-10"/></g><g stroke="#c746b2" stroke-opacity=".85"><path transform="translate(128.5)" d="M0 0v28h15"/><path transform="translate(150.5)" d="M0 28L12 0L24 28M4.3 18.5h15.4"/><path transform="translate(181.5)" d="M0 14h11a7 7 0 0 1 0 14H0V0h10a7 7 0 0 1 0 14"/></g></g><path stroke="url(#s)" stroke-width="1.33" d="M1660 1254h316"/></g></svg>
+CLLOOK
+            ;;
+    esac
+}
+
+cl_rdp_desk_text() {
+    # -> CL_OUT: the start file of the RDP desktop. It is run with the rights of whoever signs in
+    IFS= read -r -d '' CL_OUT <<'DESKTOP' || true
+#!/bin/sh
+# Written by the CyberLAB toolbox (Remote desktop (RDP)). The RDP service (xrdp) runs it to start the desktop of everybody who signs in.
+# Which desktop that is stands in /etc/xrdp/cyberlab-choice. To change it: in the CyberLAB toolbox, Remote desktop (RDP) > D. To take all of it away: U.
+look=/usr/local/share/cyberlab-desktop
+
+if [ "${1:-}" = 'lite' ]; then
+    # The Lite desktop, on its message bus. Xfce keeps its settings through a small service (xfconfd). Here it gets a folder of its own for them,
+    # ~/.config/cyberlab-desktop: so the settings of your other Xfce desktops stay as they are.
+    bus() { dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus "org.freedesktop.DBus.$1" string:org.xfce.Xfconf 2>/dev/null; }
+    mine=''
+    for x in /usr/lib/*/xfce4/xfconf/xfconfd /usr/lib64/xfce4/xfconf/xfconfd /usr/lib/xfce4/xfconf/xfconfd /usr/libexec/xfce4/xfconf/xfconfd; do
+        [ -x "$x" ] || continue
+        # (one that was left over on the bus of the account)
+        old=$(bus GetConnectionUnixProcessID | sed -n 's/.*uint32 //p')
+        if [ -n "$old" ]; then kill "$old"; sleep 0.5; fi
+        XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}/cyberlab-desktop" "$x" &
+        mine=$!
+        n=0
+        while [ "$n" -lt 50 ] && ! bus NameHasOwner | grep -q 'boolean true'; do sleep 0.1; n=$((n + 1)); done
+        break
+    done
+    # (it ends by itself after five quiet minutes, and the next one would take the folder of your other Xfce desktops: a question every minute keeps this one awake)
+    awake=''
+    if [ -n "$mine" ]; then
+        (
+            trap 'kill "$!"; exit' TERM
+            while sleep 60 & wait "$!" && kill -0 "$mine"; do dbus-send --session --print-reply --dest=org.xfce.Xfconf /org/xfce/Xfconf org.xfce.Xfconf.ListChannels; done
+        ) >/dev/null 2>&1 &
+        awake=$!
+    fi
+    startxfce4
+    [ -z "$mine" ] || kill "$awake" "$mine" 2>/dev/null
+    exit 0
+fi
+
+if [ "${1:-}" != 'desktop' ]; then
+    case ${SHELL##*/} in tcsh | csh) exec "$SHELL" -c "exec '$0' desktop" ;; esac
+    exec "${SHELL:-/bin/sh}" -l -c "exec '$0' desktop"
+fi
+unset WAYLAND_DISPLAY SESSION_MANAGER
+export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+bus="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus"
+choice=$(sed -n '/^[a-z][a-z]*$/{p;q;}' /etc/xrdp/cyberlab-choice 2>/dev/null)
+
+# The folders of a desktop: Desktop, Downloads, Documents ...
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then xdg-user-dirs-update; else for d in Desktop Downloads; do [ -e "$HOME/$d" ] || mkdir "$HOME/$d"; done; fi
+
+if [ "$choice" = 'system' ]; then
+    # Another desktop that this computer had before (not GNOME, not Xfce): started as the system itself does it. The choice file names its program
+    for x in $(sed -n 's/^# starts: \([A-Za-z0-9._+-]*\)$/\1/p' /etc/xrdp/cyberlab-choice 2>/dev/null) mate-session cinnamon-session startlxqt startlxde startplasma-x11; do
+        command -v "$x" >/dev/null 2>&1 || continue
+        for s in /etc/X11/Xsession /etc/X11/xinit/Xsession; do [ ! -x "$s" ] || exec "$s" "$x"; done
+        exec dbus-run-session -- "$x"
+    done
+    if [ -x "${0%/*}/startwm.sh" ]; then exec "${0%/*}/startwm.sh"; fi
+fi
+
+at_screen() {
+    # prints the number of the sign-in of this person at the screen of the computer, when there is one
+    for s in $(loginctl show-user "$(id -u)" -p Sessions --value 2>/dev/null); do
+        case $(loginctl show-session "$s" -p Seat -p State -p Type 2>/dev/null | sort | tr '\n' ' ') in 'Seat=seat'*' State='[ao]*' Type='[wx]*) echo "$s"; return ;; esac
+    done
+}
+
+if [ "$choice" = 'gnome' ]; then
+    # GNOME, the desktop of this computer. For each person it can be open only once: at the screen or here. So whoever comes second is asked.
+    # (Without the helpers of the desktop, "portals": they can be busy at the screen, and then the question stays black)
+    ask() { GDK_BACKEND=x11 ADW_DISABLE_PORTAL=1 GTK_USE_PORTAL=0 GDK_DEBUG=no-portals zenity --question --width=480 --title='CyberLAB' "$@" 2>/dev/null; }
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" XDG_SESSION_TYPE=x11
+    name=gnome; [ ! -e /usr/share/gnome-session/sessions/ubuntu.session ] || name=ubuntu
+    export XDG_SESSION_DESKTOP=$name DESKTOP_SESSION=$name XDG_CURRENT_DESKTOP=GNOME
+    if [ "$name" = 'ubuntu' ]; then export XDG_CURRENT_DESKTOP=ubuntu:GNOME GNOME_SHELL_SESSION_MODE=ubuntu; fi
+    there=$(at_screen)
+    if [ -n "$there" ]; then
+        ask --default-cancel --ok-label='Open it here' --cancel-label='Leave it there' --text='You are signed in at the screen of this computer already, and GNOME can be open only once for each person.
+
+Open your desktop here instead? The programs that are open at the screen are closed, and work that is not saved is lost.' || { sleep 3; exit 0; }
+        # (it can be another sign-in than the one from before the question)
+        there=$(at_screen); [ -z "$there" ] || loginctl terminate-session "$there"
+        n=0
+        while [ "$n" -lt 40 ] && { [ -n "$(at_screen)" ] || systemctl --user is-active -q graphical-session.target; }; do sleep 0.5; n=$((n + 1)); done
+        sleep 1
+    fi
+    # (the same person signs in at the screen later: the screen waits until this desktop is closed)
+    (
+        kept=''
+        while sleep 3 && kill -0 $$ 2>/dev/null; do
+            there=$(at_screen)
+            if [ -z "$there" ] || [ "$there" = "$kept" ]; then continue; fi
+            if ask --timeout=20 --ok-label='Keep it here' --cancel-label='Close it here' --text='You are signing in at the screen of this computer. GNOME can be open only once for each person, so the screen waits for this desktop.
+
+Without an answer it is closed here in 20 seconds: its programs end, and work that is not saved is lost.'; then kept=$there
+            elif [ "$(at_screen)" = "$there" ]; then loginctl terminate-session "$XDG_SESSION_ID"; fi
+        done
+    ) &
+    exec gnome-session --session="$name"
+fi
+
+# While you are signed in at the screen of the computer as well, programs would like to open there (Wayland): these three keep them here
+export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb DISABLE_WAYLAND=1
+
+if [ "$choice" = 'full' ] && command -v startplasma-x11 >/dev/null 2>&1; then
+    start=startplasma-x11
+    export XDG_CURRENT_DESKTOP=KDE DESKTOP_SESSION=plasma XDG_SESSION_DESKTOP=KDE KDE_FULL_SESSION=true
+elif command -v startxfce4 >/dev/null 2>&1; then
+    start=startxfce4
+    if [ "$choice" = 'full' ]; then choice=lite; fi
+    export XDG_CURRENT_DESKTOP=XFCE DESKTOP_SESSION=xfce XDG_SESSION_DESKTOP=xfce
+    export XDG_DATA_DIRS="/usr/share/xfce4:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+else
+    start=icewm-session; choice=''
+    export XDG_CURRENT_DESKTOP=ICEWM DESKTOP_SESSION=icewm-session
+fi
+
+# The CyberLAB look of Lite and Full: its settings come before the ones of the system, for this desktop only. What you change yourself comes before both.
+if { [ "$choice" = 'lite' ] || [ "$choice" = 'full' ]; } && [ -d "$look/$choice" ]; then
+    export XDG_CONFIG_DIRS="$look/$choice:${XDG_CONFIG_DIRS:-/etc/xdg}" XDG_DATA_DIRS="$look/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    export ADW_DEBUG_COLOR_SCHEME=prefer-dark    # (newer programs of GNOME, like its web browser, look for nothing else here)
+else choice=''; fi
+
+# Xfce and KDE Plasma can write their look into the settings of GNOME (dconf), and your GNOME at the screen would show it. So Lite, Full and
+# every desktop beside GNOME get a store of their own for them (~/.config/dconf/cyberlab; the file that says so is gone after the sign-out).
+if [ -n "$choice" ] || command -v gnome-shell >/dev/null 2>&1; then
+    d="${bus%/bus}/cyberlab-dconf"
+    if { echo 'user-db:cyberlab'; sed '/^user-db:/d' /etc/dconf/profile/user 2>/dev/null || :; } >"$d.$$" && mv -f "$d.$$" "$d"; then export DCONF_PROFILE="$d"; fi
+fi
+
+# This desktop gets a message bus of its own. So it leaves another desktop of the same person alone, at the screen or over VNC, and the other way round.
+if [ "$choice" = 'lite' ]; then set -- "$0" lite; else set -- "$start"; fi
+
+# Only programs from the snap store (Firefox on Ubuntu) do not start on such a bus: they want the one of your account. So each of them gets that one
+# here, through a small start file in front of its own. (They lie in /run/user/.../cyberlab-snap and are made anew at every sign-in.)
+d="${bus%/bus}/cyberlab-snap"
+rm -rf "$d"
+for f in /var/lib/snapd/desktop/applications/*.desktop; do
+    [ -e "$f" ] && [ -S "$bus" ] && mkdir -p "$d/applications" "$d/bin" || continue
+    sed "s#^Exec=#&env DBUS_SESSION_BUS_ADDRESS=unix:path=$bus #" "$f" >"$d/applications/${f##*/}"
+done
+if [ -d "$d/bin" ]; then
+    for f in /snap/bin/* chromium-browser x-www-browser; do
+        # (not where another program of this name comes first. The one in /usr/bin can be a short script that only calls the snap)
+        n=${f##*/}; x=$(command -v "$n" 2>/dev/null)
+        case $x in
+            '') [ "$f" != "$n" ] || continue ;;
+            /snap/bin/*) ;;
+            *)
+                [ "$(head -c 2 "$x" 2>/dev/null)" = '#!' ] || continue
+                f=$(grep -o -m 1 '/snap/bin/[A-Za-z0-9._-]*' "$x" | head -n 1); [ -x "$f" ] || continue
+                ;;
+        esac
+        printf '#!/bin/sh\nDBUS_SESSION_BUS_ADDRESS="unix:path=%s" exec "%s" "$@"\n' "$bus" "$f" >"$d/bin/$n"; chmod 755 "$d/bin/$n"
+    done
+    export PATH="$d/bin:$PATH" XDG_DATA_DIRS="$d:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    if [ -x "$d/bin/x-www-browser" ]; then export BROWSER="${BROWSER:-$d/bin/x-www-browser}"; fi    # (for programs that start "the" browser)
+    # Some of their windows, like the file dialogs of Firefox, are drawn by two services of your account (portals). As long as you are not signed in at the
+    # screen of the computer as well, this desktop brings them itself, so they open here. While you are signed in there, they open there.
+    (
+        export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"; where=''; ours=''
+        while :; do
+            now=$(at_screen); now=${now:+there}; now=${now:-here}
+            if [ "$now" != "$where" ]; then
+                where=$now
+                [ -z "$ours" ] || kill $ours
+                ours=''
+                [ "$now" = 'there' ] || dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+                systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service
+                for x in /usr/libexec/xdg-desktop-portal-gtk /usr/libexec/xdg-desktop-portal; do
+                    if [ "$now" = 'here' ] && [ -x "$x" ]; then "$x" --replace & ours="$ours $!"; fi
+                done
+            fi
+            sleep 10 && kill -0 $$ || break
+        done
+        [ -z "$ours" ] || kill $ours
+    ) >/dev/null 2>&1 &
+fi
+if command -v dbus-run-session >/dev/null 2>&1; then exec dbus-run-session -- "$@"; fi
+exec "$@"
+DESKTOP
+    CL_OUT=${CL_OUT%$'\n'}
+}
+
+# ======================================================================================
+# 53-look.sh - the look of the Lite and the Full desktop that the page Remote desktop (RDP) can set up: the colours, the window frames, the task
+# bar, the menu, the terminal, and the pictures behind the windows. The texts themselves are in 53-look-data.sh.
+#
+# All of it lies in one folder of its own (LK_DIR), and nothing in it counts for anybody by itself: only the start file of the RDP desktop names this
+# folder, for the desktop that it starts. So every other desktop of this computer looks as before, and to take the look away is to take this folder away.
+# It never goes into the home folder of a person.
+# ======================================================================================
+
+LK_DIR='/usr/local/share/cyberlab-desktop'
+LK_PICTURES='hex horizon mesh'
+LK_WHY=''
+
+cl_look_state() {
+    # cl_look_state [ROOT] -> CL_OUT: none | ok | older (another version of the toolbox put it there, or a part of it is missing)
+    local dir="${1:-}$LK_DIR" name
+    CL_OUT='none'
+    [ -d "$dir" ] || return 0
+    cl_read cat -- "$dir/version"
+    if [ "${CL_OUT%%$'\n'*}" != "$LK_STAMP" ]; then CL_OUT='older'; return 0; fi
+    CL_OUT='ok'
+    for name in $LK_PICTURES; do [ -s "$dir/share/backgrounds/cyberlab-$name.png" ] || CL_OUT='older'; done
+    for name in $LK_FILES; do [ -s "$dir/$name" ] || { CL_OUT='older'; break; }; done
+    [ -x "$dir/terminal" ] && [ -e "$dir/share/wallpapers" ] || CL_OUT='older'
+    return 0
+}
+
+cl_look_write() {
+    # cl_look_write [ROOT] - puts the look in place, in one step: it is made in a new folder beside the right one, which then takes its place. 1 and LK_WHY: it is
+    # not there (an older one stays as it is). 2 and LK_WHY: it is there, but without the pictures behind the windows
+    local dir="${1:-}$LK_DIR" up new='' old text line name rc=0
+    local -a dirs=()
+    LK_WHY=''
+    if [ "$CL_DRYRUN" = 1 ]; then cl_log DRY "the look of the desktop, into $LK_DIR"; return 0; fi
+    up=${dir%/*}
+    [ -d "$up" ] || cl_run mkdir -p -- "$up" || { LK_WHY="the folder ${LK_DIR%/*} could not be made"; return 1; }
+    if cl_run mktemp -d "$up/.cyberlab-new.XXXXXXXX"; then new=${CL_OUT%%$'\n'*}; fi
+    if [ -z "$new" ] || [ ! -d "$new" ]; then LK_WHY="no folder could be made in ${LK_DIR%/*}"; return 1; fi
+    text=$(cl_look_text)
+    while IFS= read -r line; do if [[ $line == '@@ '*/* ]]; then line=${line#@@ }; dirs+=("$new/${line%/*}"); fi; done <<<"$text"
+    # (KDE Plasma offers the pictures of a folder "wallpapers" for the desktop, Xfce those that lie beside the one it shows)
+    if cl_run mkdir -p -- "$new/share/backgrounds" "${dirs[@]}" && cl_run ln -s backgrounds "$new/share/wallpapers" &&
+        cl_run_in "$text" awk -v "dir=$new" '/^@@ / { if (file != "") close(file); file = dir "/" substr($0, 4); next } { print >file }'; then
+        for name in $LK_PICTURES; do
+            # (it takes a second for each)
+            cl_run_in "$(cl_look_picture "$name")" rsvg-convert -w 2560 -h 1440 -o "$new/share/backgrounds/cyberlab-$name.png" || rc=2
+        done
+        [ "$rc" = 0 ] || LK_WHY='the pictures behind the windows could not be drawn (the program for that is rsvg-convert)'
+        text="$LK_STAMP
+Written by the CyberLAB toolbox (Remote desktop (RDP)): the look of the Lite and the Full desktop. The first line says which one it is.
+To change the desktop: D on that page. To take this folder away: U."
+        if ! cl_write_file "$new/version" 0644 "$text" || ! cl_run chmod -R u=rwX,go=rX -- "$new" || ! cl_run chmod 0755 -- "$new/terminal"; then rc=1; fi
+    else rc=1; fi
+    if [ "$rc" != 1 ]; then
+        old="$new.old"
+        if { [ ! -e "$dir" ] && [ ! -L "$dir" ]; } || cl_run mv -T -- "$dir" "$old"; then
+            if cl_run mv -T -- "$new" "$dir"; then new=''; else rc=1; [ ! -e "$old" ] || cl_run mv -T -- "$old" "$dir"; fi
+        else rc=1; fi
+        [ ! -e "$old" ] || cl_run rm -rf -- "$old"
+    fi
+    [ -z "$new" ] || cl_run rm -rf -- "$new"
+    if [ "$rc" = 1 ]; then LK_WHY="its files could not be written to $LK_DIR"; fi
+    return "$rc"
+}
+
+cl_look_away() {
+    # cl_look_away [ROOT] - takes the folder of the look away again. 1: it is still there
+    local dir="${1:-}$LK_DIR"
+    [ -e "$dir" ] || [ -L "$dir" ] || return 0
+    cl_run rm -rf -- "$dir"
+}
+
+# ======================================================================================
+# 53-rdp-desk.sh - a part of the page Remote desktop (RDP): which desktop does RDP show? The one that is here already ("Only RDP"), or one that the
+# toolbox sets up: Lite (Xfce) or Full (KDE Plasma), both with the CyberLAB look (53-look.sh).
+#
+# The choice is one word in a small file (RD_CHOICE). The start file of the toolbox (cl_rdp_desk_text in 53-look-data.sh) reads it at every sign-in:
+#   lite | full | gnome (the GNOME of this computer) | plain (Xfce or IceWM without the look) | system (another desktop of this computer)
+# Without that file it is "plain": version 1.7.0 knew nothing else.
+# Tried on 31 December 2026 with real RDP sign-ins: Lite and Full on Ubuntu 24.04 and 26.04 and on Rocky Linux 9.9, GNOME on Ubuntu Desktop 24.04 and
+# Rocky Linux 9.9. xrdp's own start file shows a black screen for GNOME, also when nobody is signed in at the screen of the VM.
+# ======================================================================================
+
+RD_CHOICE='/etc/xrdp/cyberlab-choice'
+RD_WAY='std'                                       # who decides what RDP starts: std (xrdp's own start file) | ours (the one of the toolbox) | own (another one, named by somebody)
+RD_PICK=''                                         # what RDP shows, one of the words above ('' as long as the start file of the toolbox is not in use)
+RD_FILES='ok'                                      # the start file of the toolbox and its look: ok | older | need, whether the programs of the desktop are there or not
+RD_CHOSEN=0                                        # 1: somebody has chosen that (0: version 1.7.0 set it up, which did not ask)
+RD_HERE_PROG=''                                    # another desktop than GNOME, Xfce and IceWM: the program that starts it
+RD_STARTS=''                                       # that program as the choice file names it
+RD_BEFORE=''                                       # what the choice file says about the desktop that was here before: "gnome GNOME", "plain Xfce", "system MATE"
+RD_WANT=''                                         # what F or D is setting up
+RD_HERE=''; RD_HERE_NAME=''                        # the desktop of this computer itself, when RDP can show it: gnome | plain | system, and its name
+RD_DM=''                                           # the sign-in screen of this computer, '' when it has none
+RD_LOOK='none'                                     # the CyberLAB look on this computer: none | ok | older
+RD_MUST=(); RD_MORE=(); RD_OFFER=(); RD_PKGS=(); RD_SIZE=''; RD_CRB=''
+RD_CRB_FOR='aspell'                                # the package that Full needs from the source CRB
+RD_LEAVE_WHY='The package sources of this computer do not deliver everything'
+RD_LEAVE=''                                        # a sentence about the extras that cannot be had right now ('': none)
+RD_ROOM=''                                         # what the installation needs on the disk, in bytes ('': not known)
+
+# the programs that start another desktop than GNOME and Xfce. The start file looks for the same ones in the same order. (KDE Plasma comes last: Full brings it along)
+RD_STARTERS='mate-session cinnamon-session startlxqt startlxde startplasma-x11'
+
+# how big Lite and Full are where the package tool cannot say it, because EPEL is not there yet (measured on 31 December 2026)
+RD_SIZE_LITE='up to 210 packages, about 355 MB to download, about 1.4 GB on the disk (measured on a small Rocky Linux 9.9 without a desktop; Firefox is more than a third of the download)'
+RD_SIZE_FULL='up to 575 packages, about 665 MB to download, about 2.5 GB on the disk (measured on a small Rocky Linux 9.9 without a desktop)'
+
+# ---- what is here, and what was chosen ------------------------------------------------------
+
+cl_rdp_desk_name() {
+    # cl_rdp_desk_name KIND [short] -> CL_OUT: that desktop in a sentence
+    case $1 in
+        lite) CL_OUT='the Lite desktop'; [ -n "${2:-}" ] || CL_OUT+=' (Xfce with the CyberLAB look)' ;;
+        full) CL_OUT='the Full desktop'; [ -n "${2:-}" ] || CL_OUT+=' (KDE Plasma with the CyberLAB look)' ;;
+        gnome) CL_OUT='GNOME, the desktop of this computer' ;;
+        system) CL_OUT=${RD_HERE_NAME:-the desktop of this computer} ;;
+        *) CL_OUT=${RD_SMALL:-Xfce} ;;
+    esac
+}
+
+cl_rdp_choice_read() {
+    # -> RD_PICK, RD_BEFORE: what stands in the choice file. (The first line of nothing but small letters counts, as in the start file)
+    local line word=''
+    RD_PICK='plain'; RD_BEFORE=''; RD_STARTS=''; RD_CHOSEN=0
+    cl_read cat -- "$RD_ROOT$RD_CHOICE" || return 0
+    while IFS= read -r line; do
+        if [[ $line == '# before: '* ]]; then cl_clean "${line#*: }"; RD_BEFORE=${CL_OUT:0:60}; fi
+        if [[ $line =~ ^'# starts: '([A-Za-z0-9._+-]+)$ ]]; then RD_STARTS=${BASH_REMATCH[1]}; fi
+        if [ -z "$word" ] && [[ $line =~ ^[a-z]+$ ]]; then word=$line; fi
+    done <<<"$CL_OUT"
+    case $word in lite | full | gnome | plain | system) RD_PICK=$word; RD_CHOSEN=1 ;; esac
+}
+
+cl_rdp_choice_text() {
+    # cl_rdp_choice_text KIND -> CL_OUT: what stands in the choice file
+    CL_OUT="$1
+$RD_MARK Which desktop RDP shows: lite, full, gnome, plain or system.
+# To change it: D on that page. It counts from the next sign-in on; a desktop that is open stays as it is."
+    # (Lite and Full bring programs along that look like a desktop of this computer later on. IceWM was never one: the toolbox has put it there)
+    if [ -n "$RD_HERE" ] && [ "$RD_HERE_NAME" != 'IceWM' ]; then CL_OUT+=$'\n'"# before: $RD_HERE $RD_HERE_NAME"; else CL_OUT+=$'\n''# before: none'; fi
+    if [ "$RD_HERE" = 'system' ] && [[ $RD_HERE_PROG =~ ^[A-Za-z0-9._+-]+$ ]]; then CL_OUT+=$'\n'"# starts: $RD_HERE_PROG"; fi
+}
+
+cl_rdp_starter() {
+    # -> CL_OUT: the program that starts another desktop than GNOME and Xfce, when there is one. 1: there is none
+    local name
+    CL_OUT=''
+    for name in $RD_STARTERS; do if cl_have "$name"; then CL_OUT=$name; return 0; fi; done
+    return 1
+}
+
+cl_rdp_starter_name() {
+    # cl_rdp_starter_name PROGRAM -> CL_OUT: the name of the desktop that this program starts
+    local file name=''
+    case $1 in
+        startplasma-x11) CL_OUT='KDE Plasma'; return ;;
+        mate-session) CL_OUT='MATE'; return ;;
+        cinnamon-session*) CL_OUT='Cinnamon'; return ;;
+        startlxqt) CL_OUT='LXQt'; return ;;
+        startlxde) CL_OUT='LXDE'; return ;;
+    esac
+    # (as the sign-in screens call it)
+    file=$(grep -lF -- "$1" "$RD_ROOT/usr/share/xsessions/"*.desktop 2>/dev/null | head -n 1)
+    if [ -n "$file" ]; then name=$(sed -n 's/^Name=//p' "$file" 2>/dev/null | head -n 1); fi
+    cl_clean "${name:0:40}"
+    CL_OUT=${CL_OUT:-${1%-session}}
+}
+
+cl_rdp_manager() {
+    # -> CL_OUT: the program that this computer itself starts as its desktop (Debian and Ubuntu keep that in a list of choices, "x-session-manager"). '': nothing says that
+    CL_OUT=''
+    if cl_vnc_rh; then return 0; fi
+    CL_OUT=$(readlink -f -- "$RD_ROOT/etc/alternatives/x-session-manager" 2>/dev/null) || CL_OUT=''
+    [ -e "$CL_OUT" ] || CL_OUT=''
+}
+
+cl_rdp_manager_back() {
+    # cl_rdp_manager_back PROGRAM - after an installation: the desktop of this computer stays the one that it was. (Xfce stands above KDE Plasma in that list, so it would take its
+    # place there, and RDP would show Xfce after U.) 1: it could not be set back, RD_WHY
+    local to=${1#"$RD_ROOT"} now
+    cl_rdp_manager; now=$CL_OUT
+    if [ -z "$to" ] || [ "$now" = "$1" ] || [ ! -e "$1" ]; then return 0; fi
+    if cl_run update-alternatives --set x-session-manager "$to"; then return 0; fi
+    RD_WHY="This computer itself now starts ${now##*/} as its desktop, no longer ${to##*/}. To set that back: sudo update-alternatives --config x-session-manager."
+    return 1
+}
+
+cl_rdp_here() {
+    # cl_rdp_here PROGRAM - PROGRAM: what the system starts as its desktop by itself ('' or none: nothing). After cl_vnc_read_desktop
+    # -> RD_HERE, RD_HERE_NAME. A desktop that the toolbox has installed for RDP does not count as one of this computer
+    local gnome=0 starter=''
+    RD_HERE=''; RD_HERE_NAME=''; RD_HERE_PROG=''
+    # (GNOME 49 and newer has no session for X11 any more, and RDP can show nothing else)
+    if cl_have gnome-session && cl_vnc_side_gnome && ! cl_vnc_side_wayland; then gnome=1; fi
+    if cl_rdp_starter; then starter=$CL_OUT; fi
+    # what the toolbox wrote down when it set up the first one, as long as that desktop is still there
+    case $RD_BEFORE in
+        'gnome '*) [ "$gnome" = 0 ] || RD_HERE='gnome' ;;
+        'plain '*) [ -z "$RD_SMALL" ] || RD_HERE='plain' ;;
+        'system '*)
+            [ -z "$RD_STARTS" ] || starter=''
+            if [ -n "$RD_STARTS" ] && cl_have "$RD_STARTS"; then starter=$RD_STARTS; fi
+            if [ -n "$starter" ]; then RD_HERE='system'; RD_HERE_NAME=${RD_BEFORE#* }; RD_HERE_PROG=$starter; fi
+            if cl_rdp_starter; then starter=$CL_OUT; fi
+            ;;
+    esac
+    if [ -z "$RD_HERE" ]; then
+        # (GNOME can also stand beside the desktop of this computer: what the system starts by itself comes first)
+        if [ "$gnome" = 1 ] && [[ $1 == '' || $1 == none || $1 == gnome-session* ]]; then RD_HERE='gnome'
+        else
+            case $1 in
+                '' | none | gnome-session | startxfce4 | xfce4-session | icewm-session)
+                    if [ -n "$RD_SMALL" ]; then RD_HERE='plain'
+                    elif [ -n "$starter" ]; then RD_HERE='system'; RD_HERE_PROG=$starter; cl_rdp_starter_name "$starter"; RD_HERE_NAME=$CL_OUT; fi
+                    ;;
+                *) RD_HERE='system'; RD_HERE_PROG=$1; cl_rdp_starter_name "$1"; RD_HERE_NAME=$CL_OUT ;;
+            esac
+            # (RDP shows Lite or Full, and there is no sign-in screen, or nothing was here before: then it came along with that one)
+            if [[ $RD_PICK == lite || $RD_PICK == full ]] && { [ -z "$RD_DM" ] || { [ "$RD_BEFORE" = 'none' ] && { [ "$RD_HERE" = 'plain' ] || [ "$RD_HERE_NAME" = 'KDE Plasma' ]; }; }; }; then RD_HERE=''; RD_HERE_NAME=''; fi
+        fi
+    fi
+    case $RD_HERE in gnome) RD_HERE_NAME='GNOME' ;; plain) RD_HERE_NAME=$RD_SMALL ;; esac
+    return 0
+}
+
+cl_rdp_desk_state() {
+    # The start file of the toolbox is in use. Does the desktop come up that was chosen? -> RD_DESK, RD_DESK_STATE (ok | older | need | none), RD_DESK_WHY
+    local there=0
+    cl_rdp_desk_name "$RD_PICK"; RD_DESK=$CL_OUT
+    cl_rdp_desk_text
+    if [ "$(cat -- "$RD_ROOT$RD_FILE" 2>/dev/null)" != "$CL_OUT" ]; then
+        # (written by another version of the toolbox, or changed by hand: that is no fault as long as the shell can read it)
+        RD_DESK_STATE='older'
+        if cl_read cat -- "$RD_ROOT$RD_FILE" && { [[ $CL_OUT != '#!'* ]] || ! cl_read sh -n "$RD_ROOT$RD_FILE"; }; then RD_DESK_STATE='need'; RD_DESK_WHY="its start file $RD_FILE was changed, and it cannot run like that"; fi
+    elif [[ $RD_PICK == lite || $RD_PICK == full ]] && [ "$RD_LOOK" != 'ok' ]; then RD_DESK_STATE='older'; fi
+    if [ ! -r "$RD_ROOT$RD_FILE" ] || [ ! -x "$RD_ROOT$RD_FILE" ]; then RD_DESK_STATE='need'; RD_DESK_WHY="its start file $RD_FILE is missing or cannot be started"; fi
+    RD_FILES=$RD_DESK_STATE
+    case $RD_PICK in
+        lite) if cl_have startxfce4; then there=1; fi ;;
+        full) if cl_have startplasma-x11; then there=1; fi ;;
+        plain) if [ -n "$RD_SMALL" ]; then there=1; fi ;;
+        *) if [ "$RD_HERE" = "$RD_PICK" ]; then there=1; fi ;;
+    esac
+    if [ "$there" = 0 ]; then
+        RD_DESK_STATE='none'; RD_DESK_WHY=''
+        case $RD_PICK in lite | full) cl_rdp_desk_name "$RD_PICK" short; RD_DESK_WHY="RDP is set to show $CL_OUT, but its programs are not installed" ;; esac
+    fi
+}
+
+cl_rdp_asks() {
+    # 0 when F asks which desktop RDP should show: it sets one up, writes its files or starts the service, and nobody has chosen one yet (or the chosen one is a desktop of this
+    # computer that is gone)
+    [ "$RD_DESK_STATE" != 'theirs' ] || return 1
+    if [ "$RD_WAY$RD_CHOSEN" = 'ours1' ]; then [ "$RD_DESK_STATE" = 'none' ] && [[ $RD_PICK != lite && $RD_PICK != full ]]; return; fi
+    [ "$RD_HAVE" = 0 ] || cl_rdp_fix desk || cl_rdp_fix start
+}
+
+cl_rdp_unfix() {
+    # takes that step off the list
+    local fix
+    local -a keep=()
+    for fix in ${RD_FIXES[@]+"${RD_FIXES[@]}"}; do [ "$fix" = "$1" ] || keep+=("$fix"); done
+    RD_FIXES=(${keep[@]+"${keep[@]}"})
+}
+
+cl_rdp_page_desk() {
+    # THE DESKTOP -> page lines
+    local text=$RD_DESK_STATE line asks='' both='Lite (Xfce: small and quick) or Full (KDE Plasma: more programs and effects), both with the CyberLAB look'
+    if cl_rdp_asks; then asks=' It asks which desktop you want.'; fi
+    # (without the service nothing closes yet, and F gives a new one its start file in any case)
+    if [ "$RD_HAVE" = 0 ]; then case $text in need | better | older | ok) text='new' ;; esac; fi
+    case $text in
+        new) cl_line OK "RDP can show the desktop of this computer (${RD_HERE_NAME:-$RD_DESK}). F asks which one you want: this one as it is, or a new one: $both." ;;
+        none)
+            if [ -n "$RD_DESK_WHY" ]; then cl_line FAIL "$RD_DESK_WHY. F installs them."
+            elif [ -n "$RD_HERE" ]; then cl_line FAIL "The desktop that RDP is set to show is not on this computer any more. F asks which one you want: the one that is here ($RD_HERE_NAME), or a new one: $both."
+            elif [ "$RD_GNOME" = 1 ]; then cl_line FAIL "RDP cannot show the desktop of this computer: this version of GNOME has no session for X11. F installs another one beside it: $both. The screen of the VM keeps GNOME."
+            else cl_line FAIL "No desktop that RDP can show is installed. F installs one: $both."; fi
+            ;;
+        need) line=${RD_DESK_WHY:+: $RD_DESK_WHY}; cl_line FAIL "RDP would show no desktop${line:- with the settings that it has now}. F sets that right.$asks" ;;
+        better) cl_line WARN "RDP shows $RD_DESK. But $RD_DESK_WHY. F gives it a start file that does not have this trouble.$asks" ;;
+        older) cl_line WARN "RDP shows $RD_DESK, but its files are not the ones of this version of the toolbox: an older version wrote them, or somebody changed them ($RD_FILE). F writes them anew.$asks" ;;
+        theirs) cl_line INFO "What RDP shows is decided by $RD_DESK_WHY. The toolbox leaves that as it is." ;;
+        *)
+            if [ "$RD_WAY" = 'ours' ] && [ "$RD_PICK" != 'system' ]; then cl_line OK "RDP shows $RD_DESK."
+            else cl_line INFO "RDP shows ${RD_DESK:-the desktop of this computer}. The toolbox was not tried with this one: T shows whether it stays open."; fi
+            ;;
+    esac
+    if [ "$RD_HAVE" = 1 ]; then case $text in ok | older)
+        text=''; if [ -n "$RD_HERE" ] && [ "$RD_HERE" != "$RD_PICK" ]; then text=" Or $RD_HERE_NAME, the desktop that is here, as it is."; fi
+        cl_line INFO "D changes the desktop: $both.$text"
+        ;;
+    esac; fi
+    if [ "$RD_PICK" = 'gnome' ]; then
+        if cl_rdp_fix ungate; then cl_line WARN "Two lines of the toolbox in the sign-in file of RDP ($RD_PAM) belong to the other desktops. With GNOME they are in the way. F takes them out."; fi
+        # (nothing about GNOME where something else decides, or where it is gone)
+        case $RD_DESK_STATE in theirs | none) return 0 ;; esac
+        text=''; if cl_vnc_rh; then text=' (The screen may then ask for the password once more.)'; fi
+        cl_line INFO "GNOME can be open only once for each person. While you are signed in at the screen of the VM, RDP asks before it opens: a yes closes your desktop at the screen, with its programs. When you sign in at the screen later, the RDP desktop asks, and closes after 20 seconds without an answer.$text"
+        return 0
+    fi
+    case $RD_GATE in
+        missing) cl_line WARN "The screen of the VM and RDP get in each other's way: when you sign in at the screen while your RDP desktop is open, one of the two can close, or the screen refuses the sign-in. F sets that right." ;;
+        no) cl_line INFO "The screen of the VM and RDP can get in each other's way: sign out of the one before you use the other. (The sign-in file $RD_PAM is not the usual one, so the toolbox does not touch it.)" ;;
+        ok)
+            text='You can be signed in at the screen of the VM and over RDP at the same time.'
+            if [ "$RD_SNAP" = 1 ]; then text+=' Only programs from the snap store, like Firefox, close in your RDP desktop when you sign out at the screen.'; fi
+            cl_line INFO "$text"
+            ;;
+    esac
+    return 0
+}
+
+# ---- the choice, and what it needs ----------------------------------------------------------
+
+cl_rdp_choose() {
+    # Which desktop should RDP show? -> RD_WANT. 1: given up. Highlighted first: the one that RDP shows now, else the one of this computer. Without a sign-in screen the computer is a
+    # command line, and the desktop programs on it were installed for something else (mostly by this page, before U): then it is Lite
+    local i first=0
+    local -a kinds=() lines=()
+    if [ -n "$RD_HERE" ]; then
+        kinds+=("$RD_HERE")
+        if [ -n "$RD_DM" ]; then lines+=("Only RDP: the desktop that is here ($RD_HERE_NAME) stays as it is"); else lines+=("Only RDP: the $RD_HERE_NAME that is installed here, as it is"); first=1; fi
+    fi
+    # (beside GNOME version 1.7.0 set up a plain Xfce or IceWM, because it could not show GNOME: whoever wants to keep that one can)
+    if [ "$RD_PICK" = 'plain' ] && [ "$RD_HERE" != 'plain' ] && [ -n "$RD_SMALL" ]; then kinds+=('plain'); lines+=("Only RDP: the $RD_SMALL that RDP shows now, as it is"); fi
+    kinds+=(lite full)
+    lines+=('Lite: small and quick, dark look (Xfce). About 0.7 GB memory' 'Full: more programs, dark look (KDE Plasma). About 1.2 GB memory')
+    for i in "${!kinds[@]}"; do if [ "${kinds[i]}" = "$RD_PICK" ]; then first=$i; fi; done
+    CL_PICK_START=$first
+    cl_choose 'Which desktop should RDP show? (The screen of the VM stays as it is)' "${lines[@]}" || return 1
+    RD_WANT=${kinds[CL_PICK]}
+    cl_log INFO "rdp: chosen desktop: $RD_WANT"
+}
+
+cl_rdp_browser() {
+    # -> CL_OUT: the package of a web browser for this computer, '' when it has one already. a|b: the first one of the two that the package sources have
+    local name
+    CL_OUT=''
+    [ ! -e "$RD_ROOT/snap/bin/firefox" ] || return 0
+    for name in firefox firefox-esr chromium chromium-browser google-chrome google-chrome-stable brave-browser microsoft-edge vivaldi opera epiphany epiphany-browser falkon konqueror; do
+        if cl_have "$name"; then return 0; fi
+    done
+    CL_OUT='firefox'
+    # (the Firefox of Ubuntu's package sources is not one: it fetches the program from the snap store, and that does not run in every VM)
+    if ! cl_vnc_rh; then CL_OUT='firefox-esr|epiphany-browser'; fi
+}
+
+cl_rdp_desk_pkgs() {
+    # cl_rdp_desk_pkgs KIND -> the packages for RDP with that desktop that are not installed yet. RD_MUST: without them it does not come up as it should. RD_MORE: its programs and
+    # parts of its look; one that the package sources do not have is left out. KIND '': only the service itself
+    local name must='' more='' rh=0
+    RD_MUST=(); RD_MORE=()
+    if cl_vnc_rh; then rh=1; fi
+    [ "$RD_HAVE" = 1 ] || RD_MUST+=('xrdp')
+    [ "$RD_XORG" = 1 ] || RD_MUST+=('xorgxrdp')
+    case $1$rh in
+        lite0)
+            must='xfce4 xfce4-terminal dbus-x11 xfce4-whiskermenu-plugin librsvg2-bin'
+            more='mousepad ristretto xfce4-screenshooter xfce4-taskmanager thunar-archive-plugin xarchiver gvfs librsvg2-common'
+            ;;
+        lite1)
+            must='xfce4-session xfwm4 xfce4-panel xfdesktop xfce4-settings xfconf xfce4-terminal Thunar xfce4-whiskermenu-plugin'
+            more='xfce4-appfinder mousepad ristretto xfce4-screenshooter xfce4-taskmanager thunar-archive-plugin xarchiver gvfs'
+            ;;
+        full0)
+            must='plasma-desktop kwin-x11 konsole dolphin librsvg2-bin'
+            more='kate ark kde-spectacle gwenview okular kcalc plasma-systemmonitor systemsettings kio-extras'
+            # (since Plasma 6.4 the session for X11 is a package of its own. Older ones have it inside, and no package of that name)
+            if ! cl_have startplasma-x11; then more="plasma-session-x11 $more"; fi
+            ;;
+        full1)
+            must='plasma-desktop plasma-workspace-x11 kwin-x11 konsole dolphin'
+            more='kate ark spectacle gwenview okular kcalc plasma-systemmonitor'
+            ;;
+        plain0)
+            # (the desktop is there already, but on Ubuntu 26.04 without the picture behind its windows: it is black then)
+            cl_vnc_desk_pkgs
+            if [ "$RD_SMALL" = 'Xfce' ] && [[ " $CL_OUT " == *' xubuntu-wallpapers '* ]]; then must='xubuntu-wallpapers'; fi
+            ;;
+        gnome?) if ! cl_have zenity; then must='zenity'; fi ;;
+    esac
+    case $1$rh in
+        lite0 | full0) more+=' papirus-icon-theme fonts-firacode fonts-noto-core breeze-cursor-theme' ;;
+        lite1 | full1)
+            more+=' papirus-icon-theme papirus-icon-theme-dark fira-code-fonts google-noto-sans-fonts breeze-cursor-theme xdg-user-dirs'
+            if ! cl_have dbus-run-session; then must+=' dbus-daemon'; fi
+            if ! cl_have rsvg-convert; then must+=' librsvg2-tools'; fi
+            ;;
+    esac
+    case $1 in lite | full) cl_rdp_browser; more+=" $CL_OUT" ;; esac
+    for name in $must; do cl_pkg_installed "$name" || RD_MUST+=("$name"); done
+    for name in $more; do [[ $name != *'|'* ]] && cl_pkg_installed "$name" || RD_MORE+=("$name"); done
+}
+
+cl_rdp_wish() {
+    # cl_rdp_wish KIND [new] - RDP is to show this desktop -> RD_WANT, and in RD_FIXES what that needs. new: somebody has just chosen it, so all of its programs are looked for; else
+    # only those without which it does not come up
+    local fix i
+    local -a keep=()
+    RD_WANT=$1
+    for fix in ${RD_FIXES[@]+"${RD_FIXES[@]}"}; do case $fix in install | desk | gate | ungate | close) ;; *) keep+=("$fix") ;; esac; done
+    cl_rdp_desk_pkgs "$1"
+    [ "${2:-}" = 'new' ] || RD_MORE=()
+    if [ $((${#RD_MUST[@]} + ${#RD_MORE[@]})) -gt 0 ]; then keep=('install' ${keep[@]+"${keep[@]}"}); fi
+    # (what the system starts by itself needs no start file of the toolbox, as long as the one of xrdp is in use)
+    if [ "$1 $RD_WAY $RD_DESK_STATE" != 'system std ok' ] && { [ "$RD_WAY" != 'ours' ] || [ "$RD_PICK" != "$1" ] || [ "$RD_FILES" != 'ok' ]; }; then
+        keep+=('desk')
+        # my own desktop that is open: the next sign-in would come back to it. (When the service has to be started anew, all of them are closed anyway. And an Xfce that xrdp's own
+        # start file has started is the same desktop as "plain")
+        if [ "$RD_PICK" != "$1" ] && [ "$1 $RD_DESK_STATE" != 'plain better' ] && [[ " ${keep[*]} " != *' start '* && " ${keep[*]} " != *' restart '* ]] && ! cl_rdp_inside; then
+            for i in "${!RD_D_USER[@]}"; do if [ "${RD_D_USER[i]}" = "$CL_PERSON" ]; then keep+=('close'); break; fi; done
+        fi
+    fi
+    if [ "$1" = 'gnome' ]; then if [ "$RD_GATE_ON" = 1 ]; then keep+=('ungate'); fi
+    else case $RD_GATE in missing | later) keep+=('gate') ;; esac; fi
+    RD_FIXES=(${keep[@]+"${keep[@]}"})
+}
+
+cl_rdp_pkgs_text() {
+    # cl_rdp_pkgs_text PACKAGE... -> CL_OUT: what these packages are for the desktop RD_WANT, in the words of the question ('' when none of them is for the desktop)
+    local name desk=0 with='' edit='' view='' calc='' list
+    CL_OUT=''
+    for name in "$@"; do case $name in
+        xrdp | xorgxrdp | xrdp-selinux) ;;
+        firefox | firefox-esr | epiphany-browser | *'|'*) desk=1; with=' and a web browser' ;;
+        mousepad | kate) desk=1; edit=', an editor' ;;
+        gwenview) desk=1; view=', viewers for pictures and documents' ;;
+        kcalc) desk=1; calc=', a calculator' ;;
+        *) desk=1 ;;
+    esac; done
+    [ "$desk" = 1 ] || return 0
+    list=" $* "
+    if [ -n "$view" ] && [[ $list != *' okular '* ]]; then view=', a viewer for pictures'; elif [ -z "$view" ] && [[ $list == *' okular '* ]]; then view=', a viewer for documents'; fi
+    case $RD_WANT in
+        lite)
+            if cl_have startxfce4; then CL_OUT="what the Lite desktop needs beside the Xfce that is here (its menu, icons, fonts, some small programs$with)"
+            else CL_OUT="the Lite desktop (Xfce, with a terminal window, a file manager$edit$with)"; fi
+            ;;
+        full)
+            if cl_have startplasma-x11; then CL_OUT="what the Full desktop needs beside the KDE Plasma that is here (icons, fonts, some programs$with)"
+            else CL_OUT="the Full desktop (KDE Plasma, with a terminal window, a file manager$edit$view$calc$with)"; fi
+            ;;
+        gnome) CL_OUT='a small program that asks questions in the desktop (zenity)' ;;
+        *) CL_OUT="the background picture of ${RD_SMALL:-the desktop}" ;;
+    esac
+}
+
+cl_rdp_on_offer() {
+    # cl_rdp_on_offer PACKAGE... -> RD_OFFER: those that the package sources have, by the list on this computer (apt). a|b: the first one of the two that is there
+    local word name line known=' '
+    local -a names=()
+    RD_OFFER=()
+    for word in "$@"; do names+=(${word//|/ }); done
+    [ "${#names[@]}" -gt 0 ] && cl_read -t 30 apt-cache policy "${names[@]}" || return 0
+    name=''
+    while IFS= read -r line; do
+        case $line in
+            [A-Za-z0-9]*:) name=${line%:} ;;
+            '  Candidate: (none)') ;;
+            '  Candidate: '?*) known+="$name " ;;
+        esac
+    done <<<"$CL_OUT"
+    for word in "$@"; do for name in ${word//|/ }; do if [[ $known == *" $name "* ]]; then RD_OFFER+=("$name"); break; fi; done; done
+}
+
+cl_rdp_leave() {
+    # cl_rdp_leave WHY PACKAGE... - which extras (RD_MORE) are not among these packages? -> RD_LEAVE, a sentence that names them ('' when none is left out)
+    local why=$1 word name text='' got
+    shift
+    RD_LEAVE=''
+    for word in ${RD_MORE[@]+"${RD_MORE[@]}"}; do
+        # (older versions of KDE Plasma have that one inside, and no package of the name)
+        [ "$word" != 'plasma-session-x11' ] || continue
+        got=0; for name in ${word//|/ }; do if [[ " $* " == *" $name "* ]]; then got=1; fi; done
+        [ "$got" = 0 ] || continue
+        [[ $word != *'|'* ]] || word='a web browser'
+        text+="${text:+, }$word"
+    done
+    [ -z "$text" ] || RD_LEAVE="$why, so it comes without: $text."
+}
+
+cl_rdp_apt_need() {
+    # cl_rdp_apt_need WHAT - before the question, where apt brings the programs: RD_MUST and RD_MORE -> RD_PKGS (what gets installed) and RD_SIZE. WHAT: these programs in plain words.
+    # 1: the person did not want the list of packages read. 2: they cannot be had now, RD_WHY = why
+    local name
+    RD_PKGS=(); RD_SIZE=''; RD_WHY=''; RD_ROOM=''
+    cl_busy 'Asking the package tool how big that is...'
+    if [ "${#RD_MUST[@]}" -gt 0 ]; then
+        if ! cl_pkg_plan --no-install-recommends "${RD_MUST[@]}"; then
+            cl_pkg_list_now "RDP needs programs that are not on this computer: $1." --no-install-recommends "${RD_MUST[@]}"
+            case $? in 0) ;; 1) return 1 ;; *) RD_WHY=$CL_OUT; return 2 ;; esac
+        fi
+        RD_SIZE=$CL_OUT; RD_ROOM=$CL_PKG_ROOM
+    fi
+    cl_rdp_on_offer ${RD_MORE[@]+"${RD_MORE[@]}"}
+    RD_PKGS=(${RD_MUST[@]+"${RD_MUST[@]}"} ${RD_OFFER[@]+"${RD_OFFER[@]}"})
+    [ "${#RD_OFFER[@]}" -gt 0 ] || return 0
+    if cl_pkg_plan --no-install-recommends "${RD_PKGS[@]}"; then RD_SIZE=$CL_OUT; RD_ROOM=$CL_PKG_ROOM; return 0; fi
+    # (one of the extras cannot be installed: the desktop comes without that one. But not without its session for X11, where that is a package of its own)
+    cl_busy 'Trying which of the extras can be installed...'
+    RD_PKGS=(${RD_MUST[@]+"${RD_MUST[@]}"})
+    for name in "${RD_OFFER[@]}"; do
+        if cl_pkg_plan --no-install-recommends ${RD_PKGS[@]+"${RD_PKGS[@]}"} "$name"; then RD_PKGS+=("$name"); RD_SIZE=$CL_OUT; RD_ROOM=$CL_PKG_ROOM
+        elif [ "$name" = 'plasma-session-x11' ]; then RD_WHY='The package tool cannot install the part of KDE Plasma that starts it (plasma-session-x11).'; return 2; fi
+    done
+    return 0
+}
+
+cl_rdp_crb() {
+    # Red Hat 9 and its relatives: one small package that KDE Plasma needs (aspell; in version 8 it is xorg-x11-apps) stands in a package source that is set up on every such system, but
+    # switched off: CRB. The toolbox uses it for this one installation and does not switch it on -> RD_CRB, its name. 1: there is none, RD_WHY
+    local id re='^(crb|powertools|ol[0-9]+_codeready_builder|(rhui-)?codeready-builder-for-rhel-[0-9]+-[a-z0-9_]+(-rhui|-eus)?-rpms)$'
+    RD_CRB=''; RD_CRB_FOR='aspell'
+    if [ "${CL_VER%%.*}" = 8 ]; then RD_CRB_FOR='xorg-x11-apps'; fi
+    if cl_pkg_installed "$RD_CRB_FOR" || cl_pkg_plan "$RD_CRB_FOR"; then return 0; fi
+    [ -n "$CL_PKG_NOT" ] || return 0           # (another trouble: the plan for all of them says it)
+    RD_WHY="The Full desktop needs one small package ($RD_CRB_FOR) that stands in a package source of its own (CRB), and this computer does not have that one. Lite does not need it."
+    cl_read -t 60 dnf -q repolist --all || return 1
+    while read -r id _; do if [[ ${id,,} =~ $re ]] && cl_pkg_plan "--enablerepo=$id" "$RD_CRB_FOR"; then RD_CRB=$id; RD_WHY=''; return 0; fi; done <<<"$CL_OUT"
+    return 1
+}
+
+cl_rdp_rh_need() {
+    # Before the question, where dnf brings the programs: what is missing, and can the package sources deliver it? RD_MUST and RD_MORE -> the variables V_I_* of the VNC page, whose
+    # function cl_vnc_rh_install does the work then. 1: it cannot be done now, RD_WHY = why
+    if cl_rdp_rh_plan; then
+        [ "$V_I_EPEL" = 1 ] || cl_rdp_leave "$RD_LEAVE_WHY" ${V_I_NAMES[@]+"${V_I_NAMES[@]}"}
+        return 0
+    fi
+    # (only extras are missing, and they cannot be had right now: RDP does without them)
+    if [ "${#RD_MUST[@]}" -gt 0 ] || [ "${#RD_MORE[@]}" -eq 0 ]; then return 1; fi
+    V_I_NAMES=(); V_I_WITH=(); V_I_EPEL=0; V_I_SIZE=''; RD_CRB=''; RD_WHY=''
+    cl_rdp_leave 'The package tool cannot get everything right now'
+}
+
+cl_rdp_rh_again() {
+    # EPEL has just become a package source of this computer, and only now the package tool can say what it has. -> V_I_NAMES, without the extras that are not there. (When it cannot say it
+    # now either, the list stays as it was: the installation itself finds out)
+    local own=$V_I_EPEL_OWN crb=$RD_CRB
+    local -a names=("${V_I_NAMES[@]}") with=(${V_I_WITH[@]+"${V_I_WITH[@]}"})
+    [ "$CL_DRYRUN" != 1 ] || return 0
+    cl_show_text 'Looking what EPEL has...'
+    if cl_rdp_rh_plan; then cl_rdp_leave "$RD_LEAVE_WHY" ${V_I_NAMES[@]+"${V_I_NAMES[@]}"}; else V_I_NAMES=("${names[@]}"); fi
+    # (what the question has named, and nothing else)
+    V_I_WITH=(${with[@]+"${with[@]}"}); RD_CRB=$crb; V_I_EPEL=1; V_I_EPEL_OWN=$own
+}
+
+cl_rdp_rh_plan() {
+    # the work for both of them. 1: RD_WHY
+    local name none
+    local -a more=() own=()
+    V_I_FILES=(); V_I_NAMES=(); V_I_WITH=(); V_I_EPEL=0; V_I_EPEL_OWN=0; V_I_DESK=0; V_I_XINIT=0; V_I_SIZE=''; RD_WHY=''; RD_CRB=''; RD_ROOM=''
+    # (its rules for SELinux: they come along only as a recommended extra, and without them no desktop starts)
+    if [ "$CL_FAMILY" = 'rhel' ] && ! cl_pkg_installed xrdp-selinux && [[ " ${RD_MUST[*]-} " != *' xrdp-selinux '* ]]; then RD_MUST+=('xrdp-selinux'); fi
+    V_I_NAMES=(${RD_MUST[@]+"${RD_MUST[@]}"} ${RD_MORE[@]+"${RD_MORE[@]}"})
+    if [ "${#V_I_NAMES[@]}" -eq 0 ]; then RD_WHY='The package tool says that all of it is installed, but its files are not where they belong.'; return 1; fi
+    if [ "$RD_WANT" = 'full' ] && [ "$CL_PKG" = 'dnf' ]; then
+        cl_rdp_crb || return 1
+        if [ -n "$RD_CRB" ]; then V_I_WITH=("--enablerepo=$RD_CRB"); fi
+    fi
+    if cl_pkg_plan --no-install-recommends ${V_I_WITH[@]+"${V_I_WITH[@]}"} "${V_I_NAMES[@]}"; then V_I_SIZE=$CL_OUT; RD_ROOM=$CL_PKG_ROOM; return 0; fi
+    RD_WHY=${CL_OUT:-The package tool did not say whether it has them.}
+    [ -n "$CL_PKG_NOT" ] || return 1
+    none=" $CL_PKG_NOT "
+    # what is not there is made by the EPEL project for version 9
+    if cl_vnc_nine && ! cl_pkg_installed epel-release; then
+        V_I_EPEL=1
+        for name in "${V_I_NAMES[@]}"; do [[ $none == *" $name "* ]] || own+=("$name"); done
+        if [ "${#own[@]}" -gt 0 ] && ! cl_pkg_plan --no-install-recommends "${own[@]}"; then RD_WHY=$CL_OUT; return 1; fi
+        if [ "$CL_ID" != 'rhel' ] && cl_pkg_plan epel-release; then V_I_EPEL_OWN=1; fi
+        case $RD_WANT in lite) V_I_SIZE=$RD_SIZE_LITE; RD_ROOM=1800000000 ;; full) V_I_SIZE=$RD_SIZE_FULL; RD_ROOM=3350000000 ;; *) V_I_SIZE='up to 20 MB to download' ;; esac
+        RD_WHY=''
+        return 0
+    fi
+    # one that it cannot do without?
+    for name in ${RD_MUST[@]+"${RD_MUST[@]}"}; do
+        [[ $none == *" $name "* ]] || continue
+        if cl_vnc_nine; then RD_WHY='The package source EPEL is set up on this computer, but it is switched off, or it did not answer. The toolbox does not switch on what somebody has switched off. To do that yourself: in the file /etc/yum.repos.d/epel.repo, below the line [epel], make enabled=1 out of enabled=0'; fi
+        return 1
+    done
+    # then without the extras that are not there
+    for name in ${RD_MORE[@]+"${RD_MORE[@]}"}; do [[ $none == *" $name "* ]] || more+=("$name"); done
+    V_I_NAMES=(${RD_MUST[@]+"${RD_MUST[@]}"} ${more[@]+"${more[@]}"})
+    if [ "${#V_I_NAMES[@]}" -eq 0 ]; then RD_WHY=''; V_I_SIZE=''; return 0; fi
+    if cl_pkg_plan --no-install-recommends ${V_I_WITH[@]+"${V_I_WITH[@]}"} "${V_I_NAMES[@]}"; then V_I_SIZE=$CL_OUT; RD_WHY=''; RD_ROOM=$CL_PKG_ROOM; return 0; fi
+    RD_WHY=${CL_OUT:-$RD_WHY}
+    return 1
+}
+
+cl_rdp_room() {
+    # -> CL_OUT: a warning for the question when this computer has little memory for the desktop RD_WANT, or too little free disk space for what gets installed ('' when all is well).
+    # Then No stands first there. It is never refused
+    local total='' free='' memory=0 name line text=''
+    CL_OUT=''
+    case $RD_WANT in lite) memory=1400000 ;; full) memory=2900000 ;; esac
+    if [ "$memory" -gt 0 ]; then
+        while read -r name line _; do if [ "$name" = 'MemTotal:' ]; then total=$line; fi; done 2>/dev/null <"$RD_ROOT/proc/meminfo"
+        if [[ $total =~ ^[0-9]{1,12}$ ]] && [ "$total" -lt "$memory" ]; then
+            cl_human $((total * 1024)); line=$CL_OUT
+            cl_rdp_desk_name "$RD_WANT" short; text="This computer has only $line of memory. That is little for $CL_OUT with some programs open."
+            [ "$RD_WANT" != 'full' ] || text+=' Lite needs less.'
+        fi
+    fi
+    if cl_rdp_fix install && [[ $RD_ROOM =~ ^[0-9]{1,15}$ ]] && cl_read df -Pk -- "$RD_ROOT/"; then
+        read -r _ _ _ free _ <<<"${CL_OUT##*$'\n'}"
+        if [[ $free =~ ^[0-9]{1,14}$ ]]; then
+            free=$((free * 1024))
+            if [ "$free" -lt "$RD_ROOM" ]; then
+                cl_human "$RD_ROOM"; line=$CL_OUT; cl_human "$free"
+                text+="${text:+ }The disk has too little room: this needs about $line, and $CL_OUT are free."
+            elif [ $((free - RD_ROOM)) -lt 500000000 ]; then cl_human $((free - RD_ROOM)); text+="${text:+ }After that only about $CL_OUT of the disk are free."; fi
+        fi
+    fi
+    CL_OUT=$text
+}
+
+# ---- the steps ------------------------------------------------------------------------------
+
+cl_rdp_desk_set() {
+    # Lets RDP show the desktop RD_WANT from now on: the look, the start file, the choice file, and the line in the settings of xrdp that names the start file (the caller has saved these
+    # files in a record). 1 and RD_WHY: it does not show it. 2 and RD_WHY: it does, but something is missing
+    local rc=0
+    RD_WHY=''
+    if [[ $RD_WANT == lite || $RD_WANT == full ]] && [ "$RD_LOOK" != 'ok' ]; then
+        cl_look_write "$RD_ROOT"; rc=$?; RD_WHY=$LK_WHY
+        [ "$rc" != 1 ] || return 1
+    fi
+    cl_rdp_desk_text
+    if [ "$(cat -- "$RD_ROOT$RD_FILE" 2>/dev/null)" != "$CL_OUT" ] || [ ! -x "$RD_ROOT$RD_FILE" ]; then cl_write_file "$RD_ROOT$RD_FILE" 0755 "$CL_OUT" || { RD_WHY="the start file $RD_FILE could not be written"; return 1; }; fi
+    cl_rdp_choice_text "$RD_WANT"
+    cl_write_file "$RD_ROOT$RD_CHOICE" 0644 "$CL_OUT" || { RD_WHY="the file $RD_CHOICE could not be written"; return 1; }
+    if [ "$RD_WM" != "$RD_FILE" ]; then cl_rdp_set "$RD_SES" globals DefaultWindowManager "$RD_FILE" || return 1; fi
+    return "$rc"
+}
+
+cl_rdp_look_used() {
+    # 0 when the start file of the toolbox is there and shows Lite or Full: then the folder with the look has to stay
+    local RD_PICK='' RD_BEFORE='' RD_CHOSEN=0
+    [ -e "$RD_ROOT/etc/xrdp/cyberlab-desktop" ] || [ -e "$RD_ROOT/usr/libexec/xrdp/cyberlab-desktop" ] || return 1
+    cl_rdp_choice_read
+    [[ $RD_PICK == lite || $RD_PICK == full ]]
+}
+
+cl_rdp_end_mine() {
+    # Ends the RDP desktops of the person, with all their programs. Those of others stay
+    local i
+    cl_rdp_read_open
+    for i in "${!RD_D_USER[@]}"; do if [ "${RD_D_USER[i]}" = "$CL_PERSON" ]; then cl_rdp_end_one "$i"; fi; done
+}
+
+# ======================================================================================
 # 53-rdp.sh - Remote desktop (RDP): everything on one page that a connection over RDP needs, the kind that Windows and the lab platforms
-# offer: the service (xrdp), a desktop that it can show, the port, the firewall, the account. F "force it on", T one real sign-in,
-# W waits for a connection, R restarts the service, U puts back what this page changed.
+# offer: the service (xrdp), a desktop that it can show, the port, the firewall, the account. F "force it on", D which desktop RDP shows,
+# T one real sign-in, W waits for a connection, R restarts the service, U puts back what this page changed. The desktops are in 53-rdp-desk.sh.
 #
 # RDP is set up for the whole computer: every account with a password can sign in, and each gets a desktop of its own. It never shows the
 # picture at the screen of the VM. What the programs do and say was measured on Ubuntu 24.04 and 26.04 (Server and Desktop), Kali 2026.3 and
@@ -19679,7 +22037,8 @@ RD_GATE_1='session    optional     pam_env.so conffile=/etc/xrdp/cyberlab-login.
 RD_GATE_2='session    optional     pam_env.so conffile=/etc/xrdp/cyberlab-session.conf readenv=0'
 
 declare -A RD_K=()                                 # the settings of one file of xrdp: cl_rdp_ini
-RD_HAVE=0; RD_VER=''; RD_XORG=0; RD_SYSTEMD=1; RD_ACTIVE=0; RD_SESMAN=0; RD_ENABLED=0; RD_MASKED=''
+RD_COMING_SAYS='This computer has only just started: the RDP service waits for the network and then starts by itself. Try again in a minute.'
+RD_HAVE=0; RD_VER=''; RD_XORG=0; RD_SYSTEMD=1; RD_ACTIVE=0; RD_COMING=0; RD_SESMAN=0; RD_ENABLED=0; RD_MASKED=''
 RD_PORT=3389; RD_SCOPE='all'; RD_PORT_SAYS=''      # RD_SCOPE all | self (only this computer itself) | none (no port of the network)
 RD_LATE=0                                          # 1: it listens for this computer itself only, and its settings say something else by now
 RD_LISTEN='none'; RD_HOLD=''                       # who has the port: xrdp | gnome | other | none | unread
@@ -19690,12 +22049,15 @@ RD_LAYER=''                                        # security_layer in its setti
 RD_SHUT=0                                          # 1: the last desktop that RDP started closed again at once, and nothing was set right since then
 RD_TLS=''                                          # '' | group: the service may not read its key | restart: it may, but it runs since before that |
 RD_KEY=''                                          #   no: it may not, and F cannot help (somebody has put a key of their own there, RD_KEY)
+RD_EMPTY=''                                       # accounts with an empty password
+RD_NEWER=()                                       # changes of this page that go back before another one
+RD_LEFT=''                                        # what "Put it back" had to leave for later, a sentence
 RD_CONF=0; RD_WM=''; RD_PERSON_WM=''; RD_ROOT_IN=''; RD_GROUP=''; RD_MEMBER='ok'      # (RD_ROOT_IN '': its settings for the sign-in could not be read)
 RD_LOG=''; RD_SLOG=''; RD_LOG_SAYS=''; RD_SLOG_SAYS=''; RD_NOPKG=0; RD_NEVER=''; RD_OWN=' '
 RD_LOOKED=0                                        # 1 while U puts its records back: it has looked already who has an RDP desktop open
 RD_FILE='/etc/xrdp/cyberlab-desktop'
 RD_DESK=''; RD_DESK_STATE=''; RD_DESK_WHY=''; RD_SMALL=''; RD_GDM=0; RD_GNOME=0; RD_SNAP=0; RD_AT_SCREEN=''
-RD_GATE=''; RD_GATE_NEW=''
+RD_GATE=''; RD_GATE_NEW=''; RD_GATE_ON=0
 RD_FW='none'; RD_FW_OPEN=1; RD_FW_NOTE=''; RD_FW_DENY=0; RD_FW_RULE=''; RD_FW_ZONES=''; RD_FW_BANS=''
 RD_ROOTSELF=0; RD_HOME=''; RD_PW='unknown'
 RD_D_USER=(); RD_D_DISP=(); RD_D_PID=(); RD_OPEN=''
@@ -19804,9 +22166,25 @@ cl_rdp_inside_gnome() {
 
 # ---- reading --------------------------------------------------------------------------------
 
+cl_rdp_read_empty() {
+    # -> RD_EMPTY: the other accounts of this computer that have an empty password, with ", " between them. SSH refuses such a sign-in by itself, xrdp does not: the system lets it in
+    local name uid shell list
+    RD_EMPTY=''
+    cl_read cat -- "$RD_ROOT/etc/passwd" || return 0
+    list=$CL_OUT
+    while IFS=: read -r name _ uid _ _ _ shell; do
+        [[ $uid =~ ^[0-9]{4,9}$ && $name =~ ^[A-Za-z0-9._-]+$ ]] && [ "$uid" != 65534 ] && [ "$name" != "$CL_PERSON" ] || continue
+        case ${shell##*/} in nologin | false | sync | '') continue ;; esac
+        cl_password_state "$name"
+        [ "$CL_OUT" != 'none' ] || RD_EMPTY+="${RD_EMPTY:+, }$name"
+    done <<<"$list"
+    return 0
+}
+
 cl_rdp_read() {
     # Everything the page says. It changes nothing; the port gets one question (cl_rdp_ask)
     cl_rdp_read_you
+    cl_rdp_read_empty
     cl_rdp_read_server
     cl_rdp_read_port
     cl_rdp_read_open
@@ -19845,7 +22223,7 @@ cl_rdp_port_of() {
 
 cl_rdp_read_server() {
     local file unit as='' group='' owner='' mode='' re='^xrdp ([0-9][0-9.]*)'
-    RD_HAVE=0; RD_VER=''; RD_XORG=0; RD_SYSTEMD=0; RD_ACTIVE=0; RD_SESMAN=0; RD_ENABLED=0; RD_MASKED=''; RD_CONF=0; RD_PORT=3389; RD_SCOPE='all'; RD_PORT_SAYS=''
+    RD_HAVE=0; RD_VER=''; RD_XORG=0; RD_SYSTEMD=0; RD_ACTIVE=0; RD_COMING=0; RD_SESMAN=0; RD_ENABLED=0; RD_MASKED=''; RD_CONF=0; RD_PORT=3389; RD_SCOPE='all'; RD_PORT_SAYS=''
     RD_WM=''; RD_PERSON_WM=''; RD_ROOT_IN=''; RD_GROUP=''; RD_MEMBER='ok'; RD_TLS=''; RD_KEY=''; RD_LAYER=''; RD_LOG_SAYS=''; RD_SLOG_SAYS=''; RD_NOPKG=0
     if [ -d "$RD_ROOT/run/systemd/system" ] && cl_have systemctl; then RD_SYSTEMD=1; fi
     if cl_have xrdp; then RD_HAVE=1; fi
@@ -19862,7 +22240,9 @@ cl_rdp_read_server() {
     fi
     if cl_read -t 5 xrdp --version && [[ $CL_OUT =~ $re ]]; then RD_VER=${BASH_REMATCH[1]}; fi
     for unit in xrdp.service xrdp-sesman.service; do if cl_unit_masked "$unit"; then RD_MASKED+="${RD_MASKED:+ }$unit"; fi; done
-    if cl_unit_active xrdp.service; then RD_ACTIVE=1; fi
+    if cl_unit_active xrdp.service; then RD_ACTIVE=1
+    # (a computer that has only just come up: the service waits for the network, and has its place in the list of systemd)
+    elif cl_read -t 5 systemctl show -p Job --value xrdp.service && [[ $CL_OUT =~ ^[1-9][0-9]*$ ]]; then RD_COMING=1; fi
     if cl_unit_active xrdp-sesman.service; then RD_SESMAN=1; fi
     if cl_unit_enabled xrdp.service; then RD_ENABLED=1; fi
     if cl_rdp_ini "$RD_INI"; then
@@ -20005,86 +22385,72 @@ cl_rdp_bus_taken() {
 
 cl_rdp_read_desktop() {
     # Which desktop does RDP show, and does it stay open? -> RD_DESK (its name), RD_DESK_STATE:
-    #   ok | need: with the settings of now none comes up, F gives RDP the start file of the toolbox | none: that, and none is installed |
-    #   better: it comes up, but not beside another desktop of the same person | theirs: somebody has chosen, F leaves it |
-    #   older: the start file of the toolbox, but not the one of this version
-    # RD_SMALL: the small desktop that this start file starts (Xfce or IceWM), '' when it is not installed
-    # Measured: beside a desktop at the screen (GNOME on Ubuntu, Xfce on Kali), or while a VNC desktop with Xfce runs for the same person, the desktop of
-    # xrdp's own start file closes within a second. On Red Hat's relatives that file finds no IceWM and closes, too.
+    #   ok | need: with the settings of now none comes up, F gives RDP the start file of the toolbox | none: that, and none is installed that it could show |
+    #   better: it comes up, but not beside another desktop of the same person | theirs: somebody has chosen, F and D leave it |
+    #   older: the start file of the toolbox or its look, but not the one of this version
+    # and what is in 53-rdp-desk.sh: RD_WAY, RD_PICK, RD_HERE, RD_LOOK. RD_SMALL: the plain desktop that is installed (Xfce or IceWM), '' for none
+    # Measured: beside a desktop at the screen (GNOME on Ubuntu, Xfce on Kali), or while a VNC desktop with Xfce runs for the same person, the desktop of xrdp's own start file
+    # closes within a second. On Red Hat's relatives that file finds no IceWM and closes, too. GNOME stays black with it.
     local V_ROOT=$RD_ROOT V_AS=$CL_PERSON V_HOME=$RD_HOME V_CONFDIR="$RD_HOME/.vnc" V_CONF='' V_SM_GNOME=0 V_VNC_X11=0 V_DESK='' V_DESK_XFCE=0 V_DESK_ICE=0 V_DESK_FIRST='' V_GNOME=0
-    local V_GNOME_X='' V_VNC_GNOME=0 V_DM='' V_GREETER=0 V_AT_SCREEN='' V_SESS_READ=1 file manager='' way='std' name
-    RD_DESK=''; RD_DESK_STATE='ok'; RD_DESK_WHY=''; RD_SMALL=''; RD_GDM=0; RD_GNOME=0; RD_SNAP=0
+    local V_GNOME_X='' V_VNC_GNOME=0 V_DM='' V_GREETER=0 V_AT_SCREEN='' V_SESS_READ=1 file manager='' name
+    RD_DESK=''; RD_DESK_STATE='ok'; RD_DESK_WHY=''; RD_SMALL=''; RD_GDM=0; RD_GNOME=0; RD_SNAP=0; RD_WAY='std'; RD_PICK=''; RD_BEFORE=''; RD_CHOSEN=0
     cl_vnc_read_desktop
-    RD_AT_SCREEN=$V_AT_SCREEN
+    RD_AT_SCREEN=$V_AT_SCREEN; RD_DM=$V_DM
     if cl_vnc_gdm; then RD_GDM=1; fi
     if [ "$V_GNOME" = 1 ] || cl_vnc_side_gnome; then RD_GNOME=1; fi
     for file in "$RD_ROOT/var/lib/snapd/desktop/applications/"*.desktop; do if [ -e "$file" ]; then RD_SNAP=1; fi; done
     if [ "$V_DESK_XFCE" = 1 ]; then RD_SMALL='Xfce'; elif cl_have icewm-session; then RD_SMALL='IceWM'; fi
+    cl_look_state "$RD_ROOT"; RD_LOOK=$CL_OUT
+    # what the system starts as its desktop by itself. (On Red Hat's relatives nothing says that)
+    if cl_vnc_rh; then manager='none'; else cl_rdp_manager; manager=${CL_OUT##*/}; fi
 
     # who decides what RDP starts?
     case $RD_WM in
-        "$RD_FILE") way='ours' ;;
+        "$RD_FILE") RD_WAY='ours'; cl_rdp_choice_read ;;
         '' | startwm.sh | */xrdp/startwm.sh | startwm-bash.sh | */xrdp/startwm-bash.sh) ;;
-        *) way='own' ;;
+        *) RD_WAY='own' ;;
     esac
+    cl_rdp_here "$manager"
     if [ -n "$RD_PERSON_WM" ]; then
         RD_DESK_STATE='theirs'; RD_DESK_WHY="your own start file $RD_PERSON_WM"
         return 0
     fi
-    if [ "$way" = 'own' ]; then
-        name=$RD_WM; [[ $name == /* ]] || name="${RD_FILE%/*}/$name"
-        RD_DESK_STATE='theirs'; RD_DESK_WHY="the file $name, which somebody has named in $RD_SES"
-        if [ ! -x "$RD_ROOT$name" ]; then RD_DESK_STATE='need'; RD_DESK_WHY="$RD_SES names the start file $name, and that one is missing or cannot be started"; fi
-        [ "$RD_DESK_STATE" = 'need' ] || return 0
-    elif [ "$way" = 'ours' ]; then
-        RD_DESK=$RD_SMALL
-        cl_rdp_desk_text
-        file=$CL_OUT
-        if ! cl_read cat -- "$RD_ROOT$RD_FILE" || [ ! -x "$RD_ROOT$RD_FILE" ]; then RD_DESK_STATE='need'; RD_DESK_WHY="its start file $RD_FILE is missing or cannot be started"
-        elif [ "$CL_OUT" != "$file" ]; then
-            # (written by another version of the toolbox, or changed by hand: that is no fault as long as the shell can read it)
-            RD_DESK_STATE='older'
-            if [[ $CL_OUT != '#!'* ]] || ! cl_read sh -n "$RD_ROOT$RD_FILE"; then RD_DESK_STATE='need'; RD_DESK_WHY="its start file $RD_FILE was changed, and it cannot run like that"; fi
-        fi
-    else
-        # xrdp's own start file: what the person has written for the X desktop comes first, then the desktop of the system
-        if cl_vnc_rh; then
-            for name in .Xclients .xsession; do if [ -n "$RD_HOME" ] && [ -x "$RD_HOME/$name" ]; then RD_DESK_STATE='theirs'; RD_DESK_WHY="your own start file ~/$name"; return 0; fi; done
-            manager='none'
-        else
-            file=$(readlink -f -- "$RD_ROOT/etc/alternatives/x-session-manager" 2>/dev/null) || file=''
-            [ ! -e "$file" ] || manager=${file##*/}
-            for name in .xsession .Xsession; do
-                [ -n "$RD_HOME" ] && [ -e "$RD_HOME/$name" ] || continue
-                # (the line "xfce4-session" in that file is what most guides say. Then it is Xfce, with the same trouble)
-                if [ "$RD_SMALL" = 'Xfce' ] && cl_rdp_text_has "$RD_HOME/$name" 'xfce4-session\|startxfce4'; then manager='startxfce4'
-                else RD_DESK_STATE='theirs'; RD_DESK_WHY="your own start file ~/$name"; return 0; fi
-                break
-            done
-        fi
-        case $manager in
-            startxfce4 | xfce4-session)
-                RD_DESK='Xfce'; RD_DESK_STATE='better'
-                # (an Xfce of the person that is no RDP desktop: at the screen, or in a VNC server)
-                if [[ " ${RD_D_USER[*]-} " != *" $CL_PERSON "* ]] && cl_rdp_bus_taken; then
-                    RD_DESK_STATE='need'; RD_DESK_WHY='you have the desktop Xfce open already (at the screen of the VM or over VNC), and with the start file of xrdp a second one closes again right after the sign-in'
-                elif [ -n "$V_DM" ]; then RD_DESK_WHY='it closes again right after the sign-in while you are signed in at the screen of the VM'
-                else RD_DESK_WHY='it can close again right after the sign-in while you have the same desktop open somewhere else, for example over VNC'; fi
-                ;;
-            '' | none | gnome-session) RD_DESK_STATE='need' ;;
-            *)
-                # KDE Plasma, MATE, ...: it stays with the start file of xrdp. (V_DESK names every desktop that is installed: with more than one, the one that this program belongs to)
-                RD_DESK=$V_DESK
-                if [ -z "$RD_DESK" ] || [[ $RD_DESK == *', '* ]]; then
-                    file=$(grep -lF -- "$manager" "$RD_ROOT/usr/share/xsessions/"*.desktop 2>/dev/null | head -n 1); name=''
-                    if [ -n "$file" ]; then name=$(sed -n 's/^Name=//p' "$file" 2>/dev/null | head -n 1); fi
-                    cl_clean "${name:0:40}"; RD_DESK=${CL_OUT:-${manager%-session}}
-                fi
-                ;;
-        esac
-    fi
-    if [ "$RD_DESK_STATE" != 'ok' ] && [ -z "$RD_SMALL" ]; then RD_DESK_STATE='none'; fi
-    [ "$RD_DESK_STATE" != 'ok' ] || [ -n "$RD_DESK" ] || RD_DESK_STATE='none'
+    case $RD_WAY in
+        ours) cl_rdp_desk_state; return 0 ;;
+        own)
+            name=$RD_WM; [[ $name == /* ]] || name="${RD_FILE%/*}/$name"
+            RD_DESK_STATE='theirs'; RD_DESK_WHY="the file $name, which somebody has named in $RD_SES"
+            if [ ! -x "$RD_ROOT$name" ]; then RD_DESK_STATE='need'; RD_DESK_WHY="$RD_SES names the start file $name, and that one is missing or cannot be started"; fi
+            [ "$RD_DESK_STATE" = 'need' ] || return 0
+            ;;
+        *)
+            # xrdp's own start file: what the person has written for the X desktop comes first, then the desktop of the system
+            if cl_vnc_rh; then
+                for name in .Xclients .xsession; do if [ -n "$RD_HOME" ] && [ -x "$RD_HOME/$name" ]; then RD_DESK_STATE='theirs'; RD_DESK_WHY="your own start file ~/$name"; return 0; fi; done
+            else
+                for name in .xsession .Xsession; do
+                    [ -n "$RD_HOME" ] && [ -e "$RD_HOME/$name" ] || continue
+                    # (the line "xfce4-session" in that file is what most guides say. Then it is Xfce, with the same trouble)
+                    if [ "$RD_SMALL" = 'Xfce' ] && cl_rdp_text_has "$RD_HOME/$name" 'xfce4-session\|startxfce4'; then manager='startxfce4'
+                    else RD_DESK_STATE='theirs'; RD_DESK_WHY="your own start file ~/$name"; return 0; fi
+                    break
+                done
+            fi
+            case $manager in
+                startxfce4 | xfce4-session)
+                    RD_DESK='Xfce'; RD_DESK_STATE='better'
+                    # (an Xfce of the person that is no RDP desktop: at the screen, or in a VNC server)
+                    if [[ " ${RD_D_USER[*]-} " != *" $CL_PERSON "* ]] && cl_rdp_bus_taken; then
+                        RD_DESK_STATE='need'; RD_DESK_WHY='you have the desktop Xfce open already (at the screen of the VM or over VNC), and with the start file of xrdp a second one closes again right after the sign-in'
+                    elif [ -n "$V_DM" ]; then RD_DESK_WHY='it closes again right after the sign-in while you are signed in at the screen of the VM'
+                    else RD_DESK_WHY='it can close again right after the sign-in while you have the same desktop open somewhere else, for example over VNC'; fi
+                    ;;
+                '' | none | gnome-session) RD_DESK_STATE='need'; if [ "$RD_HERE" = 'gnome' ]; then RD_DESK_WHY='with the start file of xrdp the desktop GNOME stays black'; fi ;;
+                *) RD_DESK=$RD_HERE_NAME; [ "$RD_HERE" = 'system' ] || { cl_rdp_starter_name "$manager"; RD_DESK=$CL_OUT; } ;;          # (KDE Plasma, MATE, ...: it stays with the start file of xrdp)
+            esac
+            ;;
+    esac
+    if [ "$RD_DESK_STATE" != 'ok' ] && [ -z "$RD_HERE" ]; then RD_DESK_STATE='none'; RD_DESK_WHY=''; fi
     return 0
 }
 
@@ -20105,10 +22471,12 @@ cl_rdp_gate_read() {
     # Beside GNOME's sign-in screen: for GNOME an RDP desktop is a graphical session of the same person like its own. When that person signs in at the screen,
     # one of the two ends (measured on Ubuntu 24.04). One line in front of pam_systemd in the sign-in file of xrdp registers the RDP desktop without a type, one
     # behind it gives the type back to the programs in it. -> RD_GATE: '' nothing to do with it here | ok | missing | later (xrdp is not installed yet) |
-    # no (the file is not the one the toolbox knows: it stays as it is). RD_GATE_NEW: the new text of the file
+    # no (the file is not the one the toolbox knows: it stays as it is). RD_GATE_NEW: the new text of the file. RD_GATE_ON 1: lines of the toolbox stand in it
+    # (all of that is for a desktop beside GNOME. When RDP shows GNOME itself, the lines have to be out: cl_rdp_judge)
     local V_ROOT=$RD_ROOT file="$RD_ROOT$RD_PAM" line old out='' n=0 name
     local brings='^@include[[:space:]]+common-session[[:space:]]*$' counts='^[[:space:]]*-?session[[:space:]]+\[[^]]*=[[:space:]]*[0-9]'
-    RD_GATE=''; RD_GATE_NEW=''
+    RD_GATE=''; RD_GATE_NEW=''; RD_GATE_ON=0
+    if [ -e "$file" ] && grep -qxF -e "$RD_GATE_1" -e "$RD_GATE_2" -- "$file" 2>/dev/null; then RD_GATE_ON=1; fi
     [ "$RD_GDM" = 1 ] || return 0
     if [ ! -e "$file" ]; then
         RD_GATE='no'
@@ -20185,7 +22553,7 @@ cl_rdp_read_last() {
     when=${line%%]*}; when=${when%%.*}; when=${when//[^0-9]/}              # [20261230-08:22:18] and [2026-12-30T08:22:18.474+0000], both in the time of this computer
     [[ $when =~ ^[0-9]{14}$ ]] || return 0
     RD_SHUT=1
-    for file in "$RD_ROOT$RD_SES" "$RD_ROOT$RD_FILE"; do if cl_read date -r "$file" +%Y%m%d%H%M%S && [[ $CL_OUT =~ ^[0-9]{14}$ && $CL_OUT > $when ]]; then RD_SHUT=0; fi; done
+    for file in "$RD_ROOT$RD_SES" "$RD_ROOT$RD_FILE" "$RD_ROOT$RD_CHOICE"; do if cl_read date -r "$file" +%Y%m%d%H%M%S && [[ $CL_OUT =~ ^[0-9]{14}$ && $CL_OUT > $when ]]; then RD_SHUT=0; fi; done
     return 0
 }
 
@@ -20195,17 +22563,37 @@ cl_rdp_let_in() {
     [ "$RD_FW" = 'none' ] || { [[ $RD_FW == ufw || $RD_FW == firewalld ]] && [ "$RD_FW_OPEN$RD_FW_DENY" = 10 ] && [ -z "$RD_FW_BANS" ] && [[ $RD_FW_NOTE != 'only from '* ]]; }
 }
 
+cl_rdp_starts() {
+    # -> CL_OUT: who starts the service that does not run. F refuses while another program has the port
+    CL_OUT='F starts it, and makes it start with the computer.'
+    if { [ "$RD_LISTEN" = 'gnome' ] || [ "$RD_LISTEN" = 'other' ]; } && [ "$RD_FREE" = 0 ]; then CL_OUT="F can start it as soon as port $RD_PORT is free: $RD_HOLD has it now."; fi
+}
+
 cl_rdp_unready() {
     # 0 when the toolbox has installed the RDP service here and was stopped before it had set it up (its window was closed, the connection was lost): then the newest record of
-    # this page is the one from before the installation. That service is nobody's choice yet
+    # this page is the one from before the installation, or one that did not decide about root (D, note "ready"). That service is nobody's choice yet
     local i
+    local -a CL_U_DIR=() CL_U_TEXT=() CL_U_TAG=() CL_U_WHEN=()
     cl_undo_list
     for i in "${!CL_U_DIR[@]}"; do
         [ "${CL_U_TAG[i]}" = 'rdp' ] || continue
-        cl_undo_get "${CL_U_DIR[i]}" unready
-        return
+        if cl_undo_get "${CL_U_DIR[i]}" ready; then return 1; fi
+        if cl_undo_get "${CL_U_DIR[i]}" unready; then return 0; fi
     done
     return 1
+}
+
+cl_rdp_newer() {
+    # cl_rdp_newer RECORD_DIR -> RD_NEWER: the changes of this page that were made after that one and are not back yet, newest first
+    local i
+    local -a CL_U_DIR=() CL_U_TEXT=() CL_U_TAG=() CL_U_WHEN=()
+    RD_NEWER=()
+    cl_undo_list
+    for i in "${!CL_U_DIR[@]}"; do
+        [ "${CL_U_DIR[i]}" != "$1" ] || return 0
+        [ "${CL_U_TAG[i]}" != 'rdp' ] || RD_NEWER+=("${CL_U_DIR[i]}")
+    done
+    RD_NEWER=()
 }
 
 cl_rdp_judge() {
@@ -20216,14 +22604,15 @@ cl_rdp_judge() {
     if [ "$RD_HAVE" = 0 ]; then RD_PROBLEMS+=('The RDP service (xrdp) is not installed.'); install=1
     elif [ "$RD_XORG" = 0 ]; then RD_PROBLEMS+=('The part of the RDP service that draws the desktop (xorgxrdp) is not installed.'); install=1; fi
     case $RD_DESK_STATE in
-        none) RD_PROBLEMS+=('No desktop is installed that RDP can show.'); install=1; RD_FIXES+=('desk') ;;
+        none) if [ -n "$RD_DESK_WHY" ]; then RD_PROBLEMS+=("$RD_DESK_WHY."); elif [ -n "$RD_HERE" ]; then RD_PROBLEMS+=('The desktop that RDP is set to show is not on this computer any more.'); else RD_PROBLEMS+=('No desktop is installed that RDP can show.'); fi; install=1; RD_FIXES+=('desk') ;;
         need) RD_PROBLEMS+=("RDP would show no desktop${RD_DESK_WHY:+: $RD_DESK_WHY}."); RD_FIXES+=('desk') ;;
         better | older) RD_FIXES+=('desk') ;;                  # (no fault, but F sets it right)
     esac
     if [ "$RD_HAVE$RD_ACTIVE$RD_ROOT_IN" = 111 ] && cl_rdp_unready; then RD_FIXES+=('root'); fi
     # (F writes the start file also where a new service would show Xfce by itself: then it stays open beside a VNC desktop)
     if [ "$install" = 1 ] && [ "$RD_SYSTEMD" = 0 ]; then RD_HAND=$((RD_HAND + 1)); fi
-    case $RD_GATE in missing | later) RD_FIXES+=('gate') ;; esac
+    if [ "$RD_PICK" = 'gnome' ]; then if [ "$RD_GATE_ON" = 1 ]; then RD_FIXES+=('ungate'); fi
+    else case $RD_GATE in missing | later) RD_FIXES+=('gate') ;; esac; fi
     if [ "$install" = 1 ]; then RD_FIXES=('install' ${RD_FIXES[@]+"${RD_FIXES[@]}"}); fi
 
     case $RD_LISTEN in
@@ -20240,6 +22629,7 @@ cl_rdp_judge() {
             RD_PROBLEMS+=("The RDP service listens for this computer itself only, not for others (its settings say: port=$RD_PORT_SAYS)."); RD_FIXES+=('port'); restart=1
         fi
         if [ -n "$RD_MASKED" ]; then RD_PROBLEMS+=('Somebody has blocked the RDP service, so that it cannot start (masked).'); start=1
+        elif [ "$RD_COMING" = 1 ]; then RD_PROBLEMS+=('The RDP service (xrdp) is still starting.'); start=1
         elif [ "$RD_ACTIVE" = 0 ]; then RD_PROBLEMS+=('The RDP service (xrdp) is not running.'); start=1
         elif [ "$RD_SESMAN" = 0 ]; then RD_PROBLEMS+=('The second half of the RDP service (xrdp-sesman, it signs people in) is not running.'); restart=1
         elif [ "$RD_LISTEN" = 'none' ]; then RD_PROBLEMS+=("The RDP service runs, but nothing listens on port $RD_PORT."); restart=1
@@ -20277,12 +22667,6 @@ cl_rdp_judge() {
 
 # ---- the page -------------------------------------------------------------------------------
 
-cl_rdp_small() {
-    # -> CL_OUT: the small desktop that is there, or that F installs
-    CL_OUT=${RD_SMALL:-Xfce}
-    if [ -z "$RD_SMALL" ] && cl_vnc_rh; then CL_OUT='IceWM'; fi
-}
-
 cl_rdp_address() {
     # -> CL_OUT: the first address of this computer for an RDP program, with the port when it is not the usual one ('' when it has none)
     cl_vnc_addresses
@@ -20291,8 +22675,7 @@ cl_rdp_address() {
 }
 
 cl_rdp_page() {
-    local n=${#RD_PROBLEMS[@]} small text addr line zone addrs
-    cl_rdp_small; small=$CL_OUT
+    local n=${#RD_PROBLEMS[@]} text addr line zone addrs
     cl_vnc_addresses; addrs=$CL_OUT
     cl_page_begin 'Remote desktop (RDP)'
     if [ "$RD_NOPKG" = 1 ] || [ "$RD_SYSTEMD" = 0 ]; then
@@ -20321,43 +22704,14 @@ cl_rdp_page() {
         else cl_line OK "RDP is ready here on port $RD_PORT: the service answers, and $text. Whether a connection from outside arrives shows under \"Last tries from outside\" and with W."; fi
         if [ "${#RD_FIXES[@]}" -gt 0 ]; then cl_line INFO 'Something can still be made better: the lines marked [WARN] say what. F does it.'; fi
     elif [ "$RD_HAND" -ge "$n" ]; then cl_line FAIL 'Something stands in the way of RDP here, and the toolbox cannot set it right by itself. The lines below say what it is.'
+    elif [ "$n$RD_COMING" = 11 ]; then cl_line WARN 'RDP is not ready yet: this computer has only just started. The RDP service waits for the network and then starts by itself, mostly within a minute.'
     elif [ "$n" -eq 1 ]; then cl_line FAIL 'One thing stands in the way of RDP here. F sets it right.'
     elif [ "$RD_HAND" -gt 0 ]; then cl_line FAIL "$n things stand in the way of RDP here. F sets right what the toolbox can; the lines below say what is left to you."
     else cl_line FAIL "$n things stand in the way of RDP here. F sets them right."; fi
 
     cl_head 'The desktop'
     cl_line '' 'RDP is the remote desktop that Windows uses. With the service of this page everybody who signs in gets a desktop of their own; it is not the picture on the screen of the VM.'
-    # (without the service nothing closes yet, and F gives a new one its start file in any case)
-    text=$RD_DESK_STATE
-    if [ "$RD_HAVE" = 0 ]; then case $text in need | better | older) text='new' ;; esac; fi
-    case $text in
-        new) cl_line OK "The small desktop that is installed ($small) is one that RDP can show." ;;
-        none)
-            if [ "$RD_GNOME" = 1 ]; then cl_line FAIL "The desktop of this computer (GNOME) is not one that the RDP service can show. F installs a small one beside it ($small); the screen of the VM keeps GNOME."
-            else cl_line FAIL "No desktop that RDP can show is installed. F installs a small one ($small)."; fi
-            ;;
-        need)
-            if [ -n "$RD_DESK_WHY" ]; then cl_line FAIL "RDP would show no desktop: $RD_DESK_WHY. F gives it a start file that shows $small."
-            else cl_line FAIL "RDP would show no desktop with the settings that it has now. F gives it a start file that shows $small."; fi
-            ;;
-        better) cl_line WARN "RDP shows $RD_DESK. But $RD_DESK_WHY. F gives it a start file that does not have this trouble." ;;
-        older) cl_line WARN "RDP starts $small with a start file that is not the one of this version of the toolbox: an older version wrote it, or somebody changed it ($RD_FILE). F replaces it with the one of this version." ;;
-        theirs) cl_line INFO "What RDP shows is decided by $RD_DESK_WHY. F leaves that as it is." ;;
-        *)
-            text='shows'; [ "$RD_HAVE" = 1 ] || text='would show'
-            if [ "$RD_DESK" = 'Xfce' ] || [ "$RD_DESK" = 'IceWM' ]; then cl_line OK "RDP $text $RD_DESK."
-            else cl_line INFO "RDP $text ${RD_DESK:-the desktop of this computer}. The toolbox was tried with Xfce and IceWM only: T shows whether this one stays open."; fi
-            ;;
-    esac
-    case $RD_GATE in
-        missing) cl_line WARN "The screen of the VM and RDP get in each other's way: when you sign in at the screen while your RDP desktop is open, one of the two can close, or the screen refuses the sign-in. F sets that right." ;;
-        no) cl_line INFO "The screen of the VM and RDP can get in each other's way: sign out of the one before you use the other. (The sign-in file $RD_PAM is not the usual one, so the toolbox does not touch it.)" ;;
-        ok)
-            text='You can be signed in at the screen of the VM and over RDP at the same time.'
-            if [ "$RD_SNAP" = 1 ]; then text+=' But signing out at the screen closes your RDP desktop, too.'; fi
-            cl_line INFO "$text"
-            ;;
-    esac
+    cl_rdp_page_desk
     if [ -n "$RD_OPEN" ]; then
         text=' A desktop stays open when the connection ends; the next sign-in of the same person comes back to it.'
         [ "$RD_ACTIVE" = 1 ] || text=''
@@ -20371,7 +22725,8 @@ cl_rdp_page() {
         cl_line OK "Installed: xrdp${RD_VER:+ $RD_VER}."
         if [ "$RD_XORG" = 0 ]; then cl_line FAIL 'The part that draws the desktop (xorgxrdp) is missing. F installs it.'; fi
         if [ -n "$RD_MASKED" ]; then cl_line FAIL "Somebody has blocked it, so that it cannot start (masked: $RD_MASKED). F takes the block away and starts it."
-        elif [ "$RD_ACTIVE" = 0 ]; then cl_line FAIL 'It is not running. F starts it, and makes it start with the computer.'
+        elif [ "$RD_COMING" = 1 ]; then cl_line WARN 'It is still starting: it waits for the network. F waits for it with you.'
+        elif [ "$RD_ACTIVE" = 0 ]; then cl_rdp_starts; cl_line FAIL "It is not running. $CL_OUT"
         else
             cl_line OK 'It is running.'
             if [ "$RD_SESMAN" = 0 ]; then cl_line FAIL 'Its second half (xrdp-sesman, it signs people in and starts their desktop) is not running. F restarts both.'; fi
@@ -20440,6 +22795,8 @@ cl_rdp_page() {
             nogroup) cl_line FAIL "The settings of xrdp ($RD_SES) let only members of the group $RD_GROUP in, and there is no such group on this computer: nobody can sign in. Somebody has set that on purpose (AlwaysGroupCheck), so the toolbox leaves it. To let people in: sudo groupadd $RD_GROUP, then press F." ;;
         esac
     fi
+
+    [ -z "$RD_EMPTY" ] || cl_line WARN "An empty password: $RD_EMPTY. Over RDP anybody who reaches this computer can sign in under that name, without a password. Users and passwords > P sets one."
 
     cl_head 'How to connect'
     if [ -z "$addrs" ]; then cl_line WARN 'This computer has no network address, so nobody can reach it. See Network and firewall > Network.'
@@ -20570,59 +22927,6 @@ cl_rdp_tries() {
 
 # ---- the pieces of a change -----------------------------------------------------------------
 
-cl_rdp_desk_text() {
-    # -> CL_OUT: the start file of the RDP desktop. It is run with the rights of whoever signs in
-    IFS= read -r -d '' CL_OUT <<'DESKTOP' || true
-#!/bin/sh
-# Written by the CyberLAB toolbox (Remote desktop (RDP)). The RDP service (xrdp) runs it to start the desktop of everybody who signs in.
-# To take it away: in the CyberLAB toolbox, Remote desktop (RDP) > U.
-if [ "${1:-}" != 'desktop' ]; then
-    case ${SHELL##*/} in tcsh | csh) exec "$SHELL" -c "exec '$0' desktop" ;; esac
-    exec "${SHELL:-/bin/sh}" -l -c "exec '$0' desktop"
-fi
-unset WAYLAND_DISPLAY SESSION_MANAGER
-export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}" GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb
-export DISABLE_WAYLAND=1    # (programs from the snap store, like Firefox: open here, also while you are signed in at the screen)
-if command -v startxfce4 >/dev/null 2>&1; then
-    start=startxfce4
-    export XDG_CURRENT_DESKTOP=XFCE DESKTOP_SESSION=xfce XDG_SESSION_DESKTOP=xfce
-    export XDG_DATA_DIRS="/usr/share/xfce4:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-else
-    start=icewm-session
-    export XDG_CURRENT_DESKTOP=ICEWM DESKTOP_SESSION=icewm-session
-fi
-
-# This desktop gets a message bus of its own. So it stays open beside another desktop of the same person, at the screen or over VNC. Only programs
-# from the snap store (Firefox on Ubuntu) do not start that way: where there are some, it takes the bus of the account, as long as that one is free.
-own=1
-bus="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus"
-for f in /var/lib/snapd/desktop/applications/*.desktop; do if [ -e "$f" ] && [ -S "$bus" ]; then own=0; fi; done
-if [ "$own" = 0 ]; then
-    export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus"
-    case $(dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.xfce.SessionManager 2>/dev/null) in
-        *'boolean true'*) own=1 ;;
-    esac
-fi
-if [ "$own" = 1 ] && command -v dbus-run-session >/dev/null 2>&1; then exec dbus-run-session -- "$start"; fi
-
-# Some windows, like the file dialogs of Firefox, are drawn by services of your account. They open here as long as you are not signed in at the
-# screen of the computer as well. When you sign in there later, they start anew and open there.
-screen=0
-for s in $(loginctl show-user "$(id -u)" -p Sessions --value 2>/dev/null); do
-    case $(loginctl show-session "$s" -p Seat -p State -p Type | sort | tr '\n' ' ') in 'Seat=seat'*' State='[ao]*' Type='[wx]*) screen=1 ;; esac
-done
-if [ "$screen" = 0 ]; then
-    dbus-update-activation-environment --systemd DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
-    systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service
-    (while sleep 10 && kill -0 $$; do
-        if systemctl --user is-active -q graphical-session.target; then systemctl --user stop xdg-desktop-portal.service xdg-desktop-portal-gtk.service; exit; fi
-    done) &
-fi
-exec "$start"
-DESKTOP
-    CL_OUT=${CL_OUT%$'\n'}
-}
-
 cl_rdp_reload() {
     # The service that signs people in reads its settings again. Desktops that are open stay open (measured with 0.9.24, 0.10.1 and 0.10.7)
     local pid
@@ -20697,42 +23001,6 @@ cl_rdp_boots() {
     return 1
 }
 
-cl_rdp_rh_need() {
-    # Where dnf brings the programs, before the question: what is missing, and can the package sources deliver it? -> the variables V_I_* of the VNC page, whose function
-    # cl_vnc_rh_install does the work then. 1: it cannot be done now, RD_WHY = why
-    local name word none
-    local -a own=() extra=()
-    V_I_FILES=(); V_I_NAMES=(); V_I_EPEL=0; V_I_EPEL_OWN=0; V_I_DESK=0; V_I_XINIT=0; V_I_SIZE=''; RD_WHY=''
-    [ "$RD_HAVE" = 1 ] || extra+=('xrdp')
-    [ "$RD_XORG" = 1 ] || extra+=('xorgxrdp')
-    # (its rules for SELinux: it comes along only as a recommended extra, and without it no desktop starts)
-    if [ "$CL_FAMILY" = 'rhel' ] && ! cl_pkg_installed xrdp-selinux; then extra+=('xrdp-selinux'); fi
-    if [ "$RD_DESK_STATE" = 'none' ]; then
-        V_I_DESK=1
-        for name in $V_RH_OWN; do [ "$CL_PKG" = 'dnf' ] || [ "$name" != 'libglvnd-gles' ] || continue; cl_pkg_installed "$name" || own+=("$name"); done
-        cl_pkg_installed icewm || extra+=('icewm')
-    fi
-    V_I_NAMES=(${own[@]+"${own[@]}"} ${extra[@]+"${extra[@]}"})
-    if [ "${#V_I_NAMES[@]}" -eq 0 ]; then RD_WHY='The package tool says that all of it is installed, but its files are not where they belong.'; return 1; fi
-    if cl_pkg_plan --no-install-recommends "${V_I_NAMES[@]}"; then V_I_SIZE=$CL_OUT; return 0; fi
-    RD_WHY=${CL_OUT:-The package tool did not say whether it has them.}
-    [[ $CL_OUT == 'The package sources of this computer do not have: '* && ${#extra[@]} -gt 0 ]] || return 1
-    # what is not there is made by the EPEL project for version 9
-    cl_vnc_nine || return 1
-    none=" ${CL_OUT#*' do not have: '} "; none=${none//./ }
-    for word in "${extra[@]}"; do if [[ $none == *" $word "* ]]; then V_I_EPEL=1; fi; done
-    [ "$V_I_EPEL" = 1 ] || return 1
-    if [ "${#own[@]}" -gt 0 ] && ! cl_pkg_plan --no-install-recommends "${own[@]}"; then RD_WHY=$CL_OUT; return 1; fi
-    if cl_pkg_installed epel-release; then
-        RD_WHY='The package source EPEL is set up on this computer, but it is switched off, or it did not answer. The toolbox does not switch on what somebody has switched off. To do that yourself: in the file /etc/yum.repos.d/epel.repo, below the line [epel], make enabled=1 out of enabled=0'
-        return 1
-    fi
-    if [ "$CL_ID" != 'rhel' ] && cl_pkg_plan epel-release; then V_I_EPEL_OWN=1; fi
-    V_I_SIZE='up to 20 MB to download'
-    if [ "$V_I_DESK" = 1 ]; then V_I_SIZE=$V_RH_SIZE_9; fi
-    return 0
-}
-
 cl_rdp_save_word() {
     # cl_rdp_save_word -> CL_OUT: the names of the open desktops, for a question about ending them ('' when none is open)
     CL_OUT=''
@@ -20756,92 +23024,118 @@ cl_rdp_same_open() {
 
 # ---- F: force it on -------------------------------------------------------------------------
 
+cl_rdp_only_desk() {
+    # 0: RDP shows a desktop already, and all that F would do is about that desktop
+    local fix
+    [ "$RD_HAVE" = 1 ] || return 1
+    case $RD_DESK_STATE in ok | older) ;; *) return 1 ;; esac
+    for fix in ${RD_FIXES[@]+"${RD_FIXES[@]}"}; do case $fix in install | desk | gate | ungate | close) ;; *) return 1 ;; esac; done
+}
+
 cl_rdp_force() {
-    # "Force RDP on": everything on the list of fixes, after one question.
-    local fix n=0 text line size='' rh=0 port rc confirm='cl_confirm' small fw=0 noted=0 reload=0 new=0 noroot=0 password='' how first='' why=''
-    local -a plan=() pkgs=() did=() failed=() files=()
+    # cl_rdp_force [desk] - "Force RDP on": everything on the list of fixes, after one question. When RDP gets a desktop and nobody has chosen one yet, it asks first which one.
+    # desk (key D): it asks that in any case, and then does only what the other desktop needs
+    local only=${1:-} fix n=0 text line size='' rh=0 port rc confirm='cl_confirm' fw=0 noted=0 reload=0 new=0 noroot=0 password='' how first='' why='' here here_name here_prog manager='' told='' shown=0 title='Set up RDP on this computer now?'
+    local -a plan=() did=() failed=() files=()
     if cl_vnc_rh; then rh=1; fi
     cl_busy 'Reading again what RDP needs on this computer...'
     cl_rdp_read
-    cl_rdp_small; small=$CL_OUT
     port=$RD_PORT
-    if [ "$RD_SYSTEMD" = 0 ] && [ "${#RD_FIXES[@]}" -gt 0 ]; then cl_note FAIL 'Not changed' 'The toolbox runs the RDP service through systemd, and this system starts its services in another way. Nothing was changed.'; return 0; fi
-    if { [ "$RD_LISTEN" = 'gnome' ] || [ "$RD_LISTEN" = 'other' ]; } && [ "$RD_FREE" = 0 ]; then
-        text="end that program, or give it another port."
-        [ "$RD_LISTEN" != 'gnome' ] || text='switch it off in Settings > System > Remote Desktop, at the screen of the VM.'
-        cl_note FAIL 'Not changed' "Port $RD_PORT is taken by $RD_HOLD. Two programs cannot have the same port." "To use the RDP service of this page, first $text Then press F again. Nothing was changed."
-        return 0
-    fi
-    if [ "${#RD_FIXES[@]}" -eq 0 ]; then
-        if [ "${#RD_PROBLEMS[@]}" -gt 0 ]; then cl_note INFO 'Nothing the toolbox can set right by itself' "${RD_PROBLEMS[0]}" 'This one needs a person: the page says what it is. Nothing was changed.'
-        elif [ "$RD_SHUT" = 1 ]; then cl_note INFO 'Nothing the toolbox can set right by itself' "Everything RDP needs on this computer is in place, but the last desktop that it started closed again right after the sign-in. The toolbox does not know why. What the service wrote about it stands in $RD_SLOG." 'T tries whether it stays now. Nothing was changed.'
-        elif [ "$RD_UNREAD" -gt 0 ]; then cl_note INFO 'Nothing to do' 'The toolbox found nothing to set right. It could not read everything, though: look at the lines marked [ ?? ] on the page. Nothing was changed.'
-        else cl_note OK 'Nothing to do' "Everything RDP needs on this computer is in place: the service answers on port $RD_PORT. If a connection still does not arrive, the cause is outside this computer: the address, the lab network, or the settings of the lab platform." 'Nothing was changed.'; fi
-        return 0
-    fi
-    if { cl_rdp_fix restart || cl_rdp_fix start; } && cl_rdp_inside; then
-        cl_note FAIL 'Not from inside an RDP desktop' 'The RDP service has to be started anew, and you are working in a window of an RDP desktop. It would close, and the toolbox with it, before the work is done.' 'Start the toolbox from the console of the VM or over SSH, and press F there. Nothing was changed.'
-        return 0
+    # (before there is a service, D does what F does)
+    [ "$RD_HAVE" = 1 ] || only=''
+    if [ "$only" = 'desk' ]; then
+        if [ "$RD_DESK_STATE" = 'theirs' ]; then
+            text='give that file another name'; [ "$RD_WAY" != 'own' ] || text="write DefaultWindowManager=startwm.sh in $RD_SES"
+            cl_note INFO 'Not changed' "What RDP shows is decided by $RD_DESK_WHY. The toolbox leaves that as it is." "To choose a desktop here: $text, then press D again. Nothing was changed."
+            return 0
+        fi
+        # (one step stays: a service that the toolbox has installed and was stopped before it had set it up still lets root in, and nobody has chosen that)
+        if cl_rdp_fix root; then RD_FIXES=('root'); else RD_FIXES=(); fi
+    else
+        if [ "$RD_SYSTEMD" = 0 ] && [ "${#RD_FIXES[@]}" -gt 0 ]; then cl_note FAIL 'Not changed' 'The toolbox runs the RDP service through systemd, and this system starts its services in another way. Nothing was changed.'; return 0; fi
+        if { [ "$RD_LISTEN" = 'gnome' ] || [ "$RD_LISTEN" = 'other' ]; } && [ "$RD_FREE" = 0 ]; then
+            text="end that program, or give it another port."
+            [ "$RD_LISTEN" != 'gnome' ] || text='switch it off in Settings > System > Remote Desktop, at the screen of the VM.'
+            cl_note FAIL 'Not changed' "Port $RD_PORT is taken by $RD_HOLD. Two programs cannot have the same port." "To use the RDP service of this page, first $text Then press F again. Nothing was changed."
+            return 0
+        fi
+        if [ "${#RD_FIXES[@]}" -eq 0 ]; then
+            if [ "${#RD_PROBLEMS[@]}" -gt 0 ]; then cl_note INFO 'Nothing the toolbox can set right by itself' "${RD_PROBLEMS[0]}" 'This one needs a person: the page says what it is. Nothing was changed.'
+            elif [ "$RD_SHUT" = 1 ]; then cl_note INFO 'Nothing the toolbox can set right by itself' "Everything RDP needs on this computer is in place, but the last desktop that it started closed again right after the sign-in. The toolbox does not know why. What the service wrote about it stands in $RD_SLOG." 'T tries whether it stays now. Nothing was changed.'
+            elif [ "$RD_UNREAD" -gt 0 ]; then cl_note INFO 'Nothing to do' 'The toolbox found nothing to set right. It could not read everything, though: look at the lines marked [ ?? ] on the page. Nothing was changed.'
+            else cl_note OK 'Nothing to do' "Everything RDP needs on this computer is in place: the service answers on port $RD_PORT. If a connection still does not arrive, the cause is outside this computer: the address, the lab network, or the settings of the lab platform." "Nothing was changed.$(if [ "$RD_DESK_STATE" != 'theirs' ]; then printf ' D shows another desktop.'; fi)"; fi
+            return 0
+        fi
+        if { cl_rdp_fix restart || cl_rdp_fix start; } && cl_rdp_inside; then
+            cl_note FAIL 'Not from inside an RDP desktop' 'The RDP service has to be started anew, and you are working in a window of an RDP desktop. It would close, and the toolbox with it, before the work is done.' 'Start the toolbox from the console of the VM or over SSH, and press F there. Nothing was changed.'
+            return 0
+        fi
+        if cl_rdp_fix free && cl_rdp_inside_gnome; then
+            cl_note FAIL 'Not from inside this desktop' "GNOME's own remote desktop has to be switched off, and you seem to be working in a desktop that came over it. It would close, and the toolbox with it, before the work is done." 'Start the toolbox from the console of the VM or over SSH, and press F there. Nothing was changed.'
+            return 0
+        fi
     fi
 
-    if cl_rdp_fix free && cl_rdp_inside_gnome; then
-        cl_note FAIL 'Not from inside this desktop' "GNOME's own remote desktop has to be switched off, and you seem to be working in a desktop that came over it. It would close, and the toolbox with it, before the work is done." 'Start the toolbox from the console of the VM or over SSH, and press F there. Nothing was changed.'
-        return 0
-    fi
+    # ---- which desktop? -> RD_WANT, and what that one needs (on the list, with the rest) ----
+    RD_WANT=''; RD_LEAVE=''
+    if [ "$only" = 'desk' ] || cl_rdp_asks; then
+        cl_rdp_choose || return 0
+        cl_rdp_wish "$RD_WANT" new
+        if [ "${#RD_FIXES[@]}" -eq 0 ]; then cl_rdp_desk_name "$RD_WANT"; cl_note OK 'Nothing to do' "RDP shows this one already: $CL_OUT." 'Nothing was changed.'; return 0; fi
+    elif [ "$RD_WAY" = 'ours' ] && [ "$RD_DESK_STATE" != 'theirs' ]; then cl_rdp_wish "$RD_PICK"
+    else cl_rdp_desk_pkgs ''; fi
 
     # ---- the plan, fixed now from this reading, in the order of the work ----
     if cl_rdp_fix password; then n=$((n + 1)); plan+=("$n. Ask you for a new password for your account ($CL_PERSON). It then holds for every sign-in on this computer, not only for RDP. U does not take it back. (CloudShare takes only a password with at least 8 characters and at least three of these kinds: capital letters, small letters, digits, signs. Enter the new one there, too: Edit environment > Edit users & access.)"); fi
     if cl_rdp_fix install; then
-        text=''
-        if [ "$RD_HAVE" = 0 ]; then text='the RDP service (xrdp)'; elif [ "$RD_XORG" = 0 ]; then text='the part of the RDP service that draws the desktop (xorgxrdp)'; fi
-        [ "$RD_DESK_STATE" != 'none' ] || text+="${text:+ and }a small desktop ($small)"
-        if [ "$RD_HAVE" = 0 ]; then new=1; fi
+        how=''
+        if [ "$RD_HAVE" = 0 ]; then how='the RDP service (xrdp)'; new=1; elif [ "$RD_XORG" = 0 ]; then how='the part of the RDP service that draws the desktop (xorgxrdp)'; fi
+        cl_rdp_pkgs_text ${RD_MUST[@]+"${RD_MUST[@]}"} ${RD_MORE[@]+"${RD_MORE[@]}"}; text="$how${how:+${CL_OUT:+ and }}$CL_OUT"
+        line=''
         if [ "$rh" = 1 ]; then
             cl_busy 'Asking the package tool what is missing and where it comes from...'
-            if ! cl_rdp_rh_need; then cl_note FAIL 'Not changed' "RDP needs programs that are not on this computer: $text." "$RD_WHY" 'Nothing was changed.'; return 0; fi
-            line=''
+            if ! cl_rdp_rh_need; then cl_note FAIL 'Not changed' "RDP needs programs that are not on this computer: ${text:-xrdp}." "$RD_WHY" 'Nothing was changed.'; return 0; fi
             if [ "$V_I_EPEL" = 1 ]; then
                 line=' They come from EPEL, the extra packages that the Fedora project makes for Red Hat and its relatives. EPEL becomes a package source of this computer and stays one, also after U.'
                 [ "$CL_ID" != 'rhel' ] || line+=' Red Hat gives no support for them.'
             fi
-            size=$V_I_SIZE
+            [ -z "$RD_CRB" ] || line+=" One small package ($RD_CRB_FOR) comes from $RD_CRB, a package source of this system that is switched off here. It is used for this installation only and stays switched off."
+            RD_PKGS=(${V_I_NAMES[@]+"${V_I_NAMES[@]}"}); size=$V_I_SIZE
         else
-            [ "$RD_HAVE" = 1 ] || pkgs+=('xrdp')
-            [ "$RD_XORG" = 1 ] || pkgs+=('xorgxrdp')
-            cl_vnc_desk_pkgs
-            if [ "$RD_DESK_STATE" = 'none' ]; then for line in $CL_OUT; do pkgs+=("$line"); done
-            elif [ "$small" = 'Xfce' ] && [[ " $CL_OUT " == *' xubuntu-wallpapers '* ]] && ! cl_pkg_installed xubuntu-wallpapers; then
-                # (that desktop is there already, but without the picture behind its windows: it is black then)
-                pkgs+=('xubuntu-wallpapers'); text+=" and the background picture of $small"
-            fi
-            line=''
-            cl_busy 'Asking the package tool how big that is...'
-            if ! cl_pkg_plan --no-install-recommends "${pkgs[@]}"; then
-                cl_pkg_list_now "RDP needs programs that are not on this computer: $text." --no-install-recommends "${pkgs[@]}"
-                case $? in
-                    0) ;;
-                    1) return 0 ;;
-                    *) cl_note FAIL 'Not changed' "RDP needs programs that are not on this computer: $text." "$CL_OUT" 'No program was installed or changed.'; return 0 ;;
-                esac
-            fi
-            size=$CL_OUT
-            cl_busy 'Trying whether the package servers answer...'
-            if ! cl_vnc_pkg_servers; then
-                cl_note FAIL 'Not changed' "RDP needs programs that are not on this computer: $text ($size)." 'None of the package servers of this computer answers. In a closed lab network that is normal, and then nothing can be fetched from here.' 'Nothing was changed.'
-                return 0
+            cl_rdp_apt_need "$text"
+            case $? in 0) ;; 1) return 0 ;; *) cl_note FAIL 'Not changed' "RDP needs programs that are not on this computer: $text." "$RD_WHY" 'No program was installed or changed.'; return 0 ;; esac
+            size=$RD_SIZE; cl_rdp_leave "$RD_LEAVE_WHY" ${RD_PKGS[@]+"${RD_PKGS[@]}"}
+            if [ "${#RD_PKGS[@]}" -gt 0 ]; then
+                cl_busy 'Trying whether the package servers answer...'
+                if cl_vnc_pkg_servers; then :
+                elif [ "${#RD_MUST[@]}" -eq 0 ]; then RD_PKGS=(); cl_rdp_leave 'None of the package servers answers right now'
+                else
+                    cl_note FAIL 'Not changed' "RDP needs programs that are not on this computer: $text ($size)." 'None of the package servers of this computer answers. In a closed lab network that is normal, and then nothing can be fetched from here. If this computer should have a way to the internet: Network and firewall > Connection test shows where it stops.' 'Nothing was changed.'
+                    return 0
+                fi
             fi
         fi
-        [ "$RD_GDM" = 0 ] || [ "$RD_DESK_STATE" != 'none' ] || line+=' The screen of the VM keeps its sign-in screen and its desktop.'
-        n=$((n + 1)); plan+=("$n. Install $text: $size.$line It can take some minutes. These programs stay on the computer when you put the rest back.")
+        # (what the package sources do not have was left out)
+        cl_rdp_pkgs_text ${RD_PKGS[@]+"${RD_PKGS[@]}"}; text="$how${how:+${CL_OUT:+ and }}$CL_OUT"
+        if [ "${#RD_PKGS[@]}" -eq 0 ]; then cl_rdp_unfix install
+        else
+            if [ "$RD_WANT" = 'lite' ] || [ "$RD_WANT" = 'full' ]; then
+                if [ -n "$RD_DM" ]; then line+=' The screen of the VM keeps its sign-in screen and its desktop.'; else line+=' The console of the VM stays a command line: this desktop opens over RDP.'; fi
+            fi
+            n=$((n + 1)); plan+=("$n. Install ${text:-what is missing}: $size.$line It can take some minutes. These programs stay on the computer when you put the rest back.")
+        fi
     fi
     # (a new service comes with a start file that has trouble beside another desktop of the same person: it gets the one of the toolbox as well)
     if cl_rdp_fix desk; then
-        n=$((n + 1))
-        if [ "$RD_DESK_STATE" = 'older' ]; then plan+=("$n. Replace the start file of the RDP desktop with the one of this version ($RD_FILE). It shows $small.")
-        else plan+=("$n. Give RDP a start file that shows $small ($RD_FILE), and name it in $RD_SES. A person's own start file still comes first."); fi
+        cl_rdp_desk_name "$RD_WANT"; line="Let RDP show $CL_OUT, from the next sign-in on"
+        [ "$RD_PICK" != "$RD_WANT" ] || line="Write the files of the RDP desktop anew, as this version of the toolbox makes them (RDP shows $CL_OUT)"
+        text="a start file ($RD_FILE)"; if [[ $RD_WANT == lite || $RD_WANT == full ]] && [ "$RD_LOOK" != 'ok' ]; then text+=", its look ($LK_DIR)"; fi
+        how=$line; line=', not ~/.xsession'; [ "$rh" = 0 ] || line=', not ~/.Xclients or ~/.xsession'
+        n=$((n + 1)); plan+=("$n. $how: $text and the settings of the service in /etc/xrdp. It is for everybody who signs in. Of a person's own start files only ~/startwm.sh still comes first$line.")
     fi
     if cl_rdp_fix root; then n=$((n + 1)); noroot=1; plan+=("$n. Switch the sign-in of root over RDP off (AllowRootLogin=false in $RD_SES). The service came with it switched on."); fi
     if cl_rdp_fix gate; then n=$((n + 1)); plan+=("$n. Let the screen of the VM and RDP be used by the same person at the same time: two lines go into the sign-in file of RDP ($RD_PAM) and two small files into /etc/xrdp."); fi
+    if cl_rdp_fix ungate; then n=$((n + 1)); plan+=("$n. Take the two lines of the toolbox out of the sign-in file of RDP ($RD_PAM). They are for a desktop beside GNOME; with GNOME itself they are in the way."); fi
     if cl_rdp_fix port; then n=$((n + 1)); plan+=("$n. Let the service listen for other computers: port=$port in $RD_INI."); fi
     if cl_rdp_fix tls && [ "$RD_TLS" = 'group' ]; then n=$((n + 1)); plan+=("$n. Let the service read its own key (the account xrdp goes into the group ssl-cert), so that it uses the better encryption (TLS)."); fi
     if cl_rdp_fix member; then n=$((n + 1)); plan+=("$n. Put you ($CL_PERSON) into the group $RD_GROUP. Only its members may sign in over RDP here."); fi
@@ -20870,47 +23164,76 @@ cl_rdp_force() {
         if [ "$RD_FW_DENY" = 1 ]; then confirm='cl_confirm_no'; plan+=("$n. Open port $port in the firewall of this computer ($RD_FW) although one of its rules refuses it: $RD_FW_RULE. Somebody may have wanted that; U brings that rule back. The firewall stays on.")
         else plan+=("$n. Open port $port for incoming connections in the firewall of this computer ($RD_FW${RD_FW_ZONES:+, zone $RD_FW_ZONES}). Only that one port; the firewall stays on."); fi
     fi
-    "$confirm" 'Set up RDP on this computer now?' 'This is what the toolbox will do:' "${plan[@]}" 'U on this page puts back what the toolbox changes here. Installed programs and a new password stay.' || return 0
+    if cl_rdp_fix close; then n=$((n + 1)); confirm='cl_confirm_no'; plan+=("$n. Close the RDP desktop that you have open now, or the next sign-in comes back to it. The programs in it end, and work that is not saved is lost. That cannot be put back."); fi
+    if [ "$n" -eq 0 ]; then
+        # (only extras were missing, and no package source has them)
+        if [ -n "$RD_WANT" ] && [ "$RD_WANT" = "$RD_PICK" ]; then
+            cl_rdp_desk_name "$RD_WANT"; cl_note OK 'Nothing to do' "RDP shows this one already: $CL_OUT." ${RD_LEAVE:+"$RD_LEAVE"} 'Nothing was changed.'
+        else cl_note INFO 'Nothing to do' 'What is still missing cannot be had from the package sources of this computer. Nothing was changed.'; fi
+        return 0
+    fi
+    # (too little memory or room on the disk, or a door for everybody: No stands first)
+    cl_rdp_room; text=$CL_OUT; told=$RD_LEAVE
+    if [ -n "$RD_EMPTY" ] && { cl_rdp_fix start || cl_rdp_fix firewall || cl_rdp_fix port || cl_rdp_fix free; }; then
+        text="Careful, an empty password: $RD_EMPTY. After this anybody who reaches this computer can sign in under that name over RDP, without a password. Users and passwords > P sets one.${text:+ $text}"
+    fi
+    [ -z "$text" ] || confirm='cl_confirm_no'
+    line=''
+    if cl_rdp_fix desk && [ "$RD_WANT" = 'gnome' ]; then line='GNOME can be open only once for each person: at the screen of the VM or over RDP. Opening it at the one place closes it at the other, with its programs; you are asked before that. (Lite and Full can be open beside it.)'; fi
+    if [ "$only" = 'desk' ] || cl_rdp_only_desk; then
+        title='Let RDP show another desktop?'
+        if [ -z "$RD_WANT" ] || [ "$RD_WANT" = "$RD_PICK" ]; then title='Bring the RDP desktop in order?'; fi
+    fi
+    "$confirm" "$title" 'This is what the toolbox will do:' "${plan[@]}" "$line" "$text" ${told:+"$told To try that again later: D, and the same choice."} 'U on this page puts back what the toolbox changes here.' || return 0
 
     if { cl_rdp_fix restart || cl_rdp_fix start; } && ! cl_rdp_same_open; then return 0; fi
 
     # ---- a password first: giving up here changes nothing ----
     if cl_rdp_fix password; then
+        CL_RC=0
         if ! cl_set_password "$CL_PERSON"; then
-            if [ -n "$CL_OUT" ]; then cl_note FAIL 'Not changed' "The password could not be set: ${CL_OUT:0:300}" 'Nothing else was changed.'
-            else cl_note INFO 'Nothing was changed' 'No password was given, and RDP needs one.'; fi
+            # (given up with Esc: nothing to say)
+            CL_OUT=${CL_OUT:0:300}
+            if [ -n "$CL_OUT" ] || [ "$CL_RC" -ne 0 ]; then cl_note FAIL 'Not changed' "The password could not be set: ${CL_OUT:-the system did not say why (code $CL_RC)}" 'Nothing else was changed.'; fi
             return 0
         fi
         password='Your account has a new password.'
-        did+=("$password")
+        did+=("$password On CloudShare enter it there, too: Edit environment > Edit users & access.")
     fi
 
     # ---- install (cannot be put back; the question said so) ----
     if cl_rdp_fix install; then
-        rc=0
+        rc=0; cl_rdp_manager; manager=$CL_OUT
         # (Ubuntu starts a new service as soon as it is installed. When this window is closed in the middle of that, there is a record already, and U switches the service off)
         if [ "$new" = 1 ]; then
             if cl_undo_begin rdp 'Remote desktop (RDP): installed and switched on' && first=$CL_UNDO_DIR && cl_undo_note service off && cl_undo_note unready 1 && cl_undo_end; then :
             else cl_undo_drop; cl_note FAIL 'Not installed' 'The record for "Put it back" could not be made, so the toolbox installed nothing.' "$password"; return 0; fi
         fi
-        if [ "$rh" = 1 ]; then local V_I_TITLE='Installing what RDP needs'; cl_vnc_rh_install || { rc=1; CL_OUT=$V_WHY; }
-        else cl_pkg_install 'Installing what RDP needs' --no-install-recommends "${pkgs[@]}" || rc=1; fi
+        if [ "$rh" = 1 ]; then local V_I_TITLE='Installing what RDP needs' V_I_AGAIN='cl_rdp_rh_again'; cl_vnc_rh_install || { rc=1; CL_OUT=$V_WHY; }
+        else cl_pkg_install 'Installing what RDP needs' --no-install-recommends "${RD_PKGS[@]}" || rc=1; fi
         if [ "$rc" != 0 ]; then
             text=$CL_OUT
             [ -z "$password" ] || text=${text//Nothing was changed/Nothing else was changed}
             if [ -n "$first" ] && ! cl_unit_exists xrdp.service; then CL_UNDO_DIR=$first; cl_undo_drop; fi
-            cl_note FAIL 'Not installed' "$text" "${password:+$password }The other steps were not started: they need these programs."
+            cl_note FAIL 'Not installed' "$text" "${password:+$password }The other steps were not started: they need these programs. When the reason is gone, press F again: it goes on with what is missing."
             return 0
         fi
-        did+=('The programs were installed.')
+        # (what the package tool could say only now, with EPEL there; the rest stood in the question)
+        did+=("The programs were installed.$(if [ "$RD_LEAVE" != "$told" ]; then printf ' %s' "$RD_LEAVE"; fi)")
         cl_busy 'Reading the new settings...'
-        how=" ${RD_FIXES[*]} "
+        how=" ${RD_FIXES[*]} "; here=$RD_HERE; here_name=$RD_HERE_NAME; here_prog=$RD_HERE_PROG
+        if [ -n "$here" ] && [ "$CL_DRYRUN" != 1 ]; then cl_rdp_manager_back "$manager" || failed+=("$RD_WHY"); fi
         cl_rdp_read
+        # (what was the desktop of this computer before stays that one, whatever the new programs brought along)
+        RD_HERE=$here; RD_HERE_NAME=$here_name; RD_HERE_PROG=$here_prog
+        # (D does only what its question has named. What else F would do is on the list again now, and with a restart on it the step "close" would not come)
+        if [ "$only" = 'desk' ]; then if cl_rdp_fix root; then RD_FIXES=('root'); else RD_FIXES=(); fi; fi
+        if [ -n "$RD_WANT" ]; then cl_rdp_wish "$RD_WANT"; fi
         # (on Red Hat and Rocky Linux a new service stays off until somebody switches it on: then there is nothing to put back yet)
         if [ -n "$first" ] && [ "$RD_ACTIVE" = 0 ] && ! cl_rdp_boots xrdp.service; then CL_UNDO_DIR=$first; cl_undo_drop; first=''; fi
         # (what only shows now, with the files of the new programs there; what the person has agreed to stays on the list)
-        for fix in desk gate; do if [[ $how == *" $fix "* ]] && ! cl_rdp_fix "$fix"; then how=${how/ $fix / }; fi; done
-        if [ "$RD_TLS" = 'group' ] && [[ $how != *' tls '* ]]; then how+='tls '; fi
+        for fix in desk gate ungate close; do if [[ $how == *" $fix "* ]] && ! cl_rdp_fix "$fix"; then how=${how/ $fix / }; fi; done
+        if [ "$new" = 1 ] && [ "$RD_TLS" = 'group' ] && [[ $how != *' tls '* ]]; then how+='tls '; fi
         read -ra RD_FIXES <<<"$how"
         if [ "$CL_DRYRUN" != 1 ] && { [ "$RD_HAVE" = 0 ] || [ "$RD_CONF" = 0 ]; }; then cl_note FAIL 'Installed, but not set up' "The programs are there, but the settings of the RDP service ($RD_INI) could not be read. Nothing else was changed." "$password"; return 0; fi
     fi
@@ -20919,11 +23242,18 @@ cl_rdp_force() {
     text=${did[*]-}
     if [ "$new" = 1 ] && [ "$RD_ACTIVE" = 1 ]; then text+=' The RDP service runs already, with the settings that it came with.'; fi
     [ -z "$text" ] || text="What was done before that: $text"
-    if ! cl_undo_begin rdp "Remote desktop (RDP): set up on port $port"; then cl_note FAIL 'Not set up' 'The record for "Put it back" could not be made, so the toolbox changed no settings.' "$text"; return 0; fi
-    if cl_rdp_fix desk; then files+=("$RD_ROOT$RD_FILE"); fi
-    if cl_rdp_fix desk || [ "$noroot" = 1 ]; then files+=("$RD_ROOT$RD_SES"); fi
+    line=''
+    for fix in ${RD_FIXES[@]+"${RD_FIXES[@]}"}; do case $fix in install | desk | root | gate | ungate | close) ;; *) line="Remote desktop (RDP): set up on port $port" ;; esac; done
+    if [ -z "$line" ]; then line='Remote desktop (RDP): set in order'; if [ -n "$RD_WANT" ]; then cl_rdp_desk_name "$RD_WANT" short; line="Remote desktop (RDP): shows $CL_OUT"; fi; fi
+    if ! cl_undo_begin rdp "$line"; then cl_note FAIL 'Not set up' 'The record for "Put it back" could not be made, so the toolbox changed no settings.' "$text"; return 0; fi
+    if cl_rdp_fix desk; then
+        files+=("$RD_ROOT$RD_FILE" "$RD_ROOT$RD_CHOICE"); cl_undo_note desk "$RD_WANT"; noted=1
+        if [[ $RD_WANT == lite || $RD_WANT == full ]] && [ "$RD_LOOK" != 'ok' ]; then cl_undo_note look 1; fi
+    fi
+    if { cl_rdp_fix desk && [ "$RD_WM" != "$RD_FILE" ]; } || [ "$noroot" = 1 ]; then files+=("$RD_ROOT$RD_SES"); fi
     if cl_rdp_fix port; then files+=("$RD_ROOT$RD_INI"); fi
     if cl_rdp_fix gate; then cl_undo_note gate 1; noted=1; fi
+    if cl_rdp_fix ungate; then cl_undo_note ungate 1; noted=1; fi
     if cl_rdp_fix tls && [ "$RD_TLS" = 'group' ]; then cl_undo_note group 'xrdp ssl-cert'; noted=1; fi
     if cl_rdp_fix member; then cl_undo_note member "$CL_PERSON $RD_GROUP"; noted=1; fi
     # (how the service was: off | stopped: only not running, it does start with the computer | noboot: the other way round. Right after an installation it can
@@ -20937,6 +23267,10 @@ cl_rdp_force() {
         if [ "$line" = 'off' ] && cl_rdp_boots xrdp-sesman.service; then cl_undo_note sesman boots; fi
     elif cl_rdp_fix boot; then cl_undo_note service noboot; noted=1; fi
     [ -z "$RD_MASKED" ] || { cl_undo_note masked "$RD_MASKED"; noted=1; }
+    # (only for the words of U: it cannot take that back)
+    [ -z "$password" ] || cl_undo_note password 1
+    # (root is dealt with: cl_rdp_unready)
+    [ "$noroot" = 0 ] || cl_undo_note ready 1
     # (gnome: enabled | started: it runs, but does not start with the computer)
     if cl_rdp_fix free; then line='enabled'; cl_unit_enabled gnome-remote-desktop.service || line='started'; cl_undo_note gnome "$line"; noted=1; fi
     if cl_rdp_fix firewall; then
@@ -20958,16 +23292,24 @@ cl_rdp_force() {
     if [ -n "$first" ]; then CL_UNDO_DIR=$first; cl_undo_drop; fi
 
     # ---- the steps; one that fails is written down and the next still runs ----
+    if [ "$noroot" = 1 ]; then if cl_rdp_set "$RD_SES" security AllowRootLogin false; then reload=1; if cl_rdp_fix root; then did+=('Root cannot sign in over RDP.'); fi; else failed+=("The sign-in of root over RDP could not be switched off: $RD_WHY."); fi; fi
     if cl_rdp_fix desk; then
         cl_busy 'Setting up the RDP desktop...'
-        cl_rdp_desk_text
-        if ! cl_write_file "$RD_ROOT$RD_FILE" 0755 "$CL_OUT"; then failed+=("The start file $RD_FILE could not be written.")
-        elif cl_rdp_set "$RD_SES" globals DefaultWindowManager "$RD_FILE"; then reload=1; did+=("RDP shows $small now.")
-        else failed+=("RDP does not show $small yet: $RD_WHY."); fi
+        cl_rdp_desk_name "$RD_WANT" short; line=$CL_OUT
+        cl_rdp_desk_set; rc=$?
+        if [ "$rc" = 1 ]; then failed+=("RDP does not show $line yet: $RD_WHY."); cl_rdp_unfix close
+        else
+            [ "$RD_WM" = "$RD_FILE" ] || reload=1
+            [ "$RD_PICK" = "$RD_WANT" ] || shown=1
+            did+=("RDP shows $line now.")
+            [ "$rc" = 0 ] || failed+=("Something is missing in it: $RD_WHY.")
+        fi
     fi
-    if [ "$noroot" = 1 ]; then if cl_rdp_set "$RD_SES" security AllowRootLogin false; then reload=1; if cl_rdp_fix root; then did+=('Root cannot sign in over RDP.'); fi; else failed+=("The sign-in of root over RDP could not be switched off: $RD_WHY."); fi; fi
     if cl_rdp_fix gate; then
         if cl_rdp_gate_on; then did+=('You can use the screen of the VM and RDP at the same time.'); else failed+=("The screen of the VM and RDP can still get in each other's way: $RD_WHY."); fi
+    fi
+    if cl_rdp_fix ungate; then
+        if cl_rdp_gate_off; then did+=("The two lines of the toolbox are out of the sign-in file of RDP."); else failed+=("The two lines of the toolbox still stand in the sign-in file of RDP: $RD_WHY."); fi
     fi
     if cl_rdp_fix port; then
         if cl_rdp_set "$RD_INI" globals port "$port"; then did+=('The service listens for other computers now.'); else failed+=("The service still listens for this computer only: $RD_WHY."); fi
@@ -20997,6 +23339,7 @@ cl_rdp_force() {
         cl_busy 'Restarting the RDP service...'
         if cl_rdp_restart "$port"; then did+=('The RDP service was restarted.'); else failed+=("The RDP service is not in order: $RD_WHY."); fi
     elif [ "$reload" = 1 ]; then cl_rdp_reload; fi
+    if cl_rdp_fix close; then cl_busy 'Closing your open RDP desktop...'; cl_rdp_end_mine; did+=('Your RDP desktop that was open was closed.'); fi
     if cl_rdp_fix firewall; then
         cl_busy 'Opening the port in the firewall...'
         if [ "$fw" = 2 ]; then did+=("Port $port is open in the firewall of this computer already.")
@@ -21009,12 +23352,20 @@ cl_rdp_force() {
     cl_rdp_read
     if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed. The log lists what the toolbox would have done.'; return 0; fi
     text=$(printf '%s\n' ${did[@]+"${did[@]}"})
-    if [ "${#failed[@]}" -eq 0 ] && [ "${#RD_PROBLEMS[@]}" -eq 0 ] && [ "$RD_UNREAD" -eq 0 ]; then
+    why=''
+    if [ "$shown" = 1 ]; then
+        if cl_rdp_inside; then why='You are working in the old one right now. To see the new one, sign out of it (closing its window is not enough) and sign in again.'
+        elif [ -n "$RD_OPEN" ]; then why="Whoever has an RDP desktop open keeps that one until they sign out ($RD_OPEN)."; fi
+    fi
+    if [ "$only" = 'desk' ] && [ "${#failed[@]}" -eq 0 ]; then
+        line=''; [ "${#RD_PROBLEMS[@]}" -eq 0 ] || line="RDP is not ready, though: ${RD_PROBLEMS[0]} F sets right what the toolbox can."
+        cl_note OK 'Done' "$text" "${why:-It comes with the next sign-in over RDP.}" "$line" 'D changes the desktop again. U puts back everything that this page has changed; installed programs stay.'
+    elif [ "${#failed[@]}" -eq 0 ] && [ "${#RD_PROBLEMS[@]}" -eq 0 ] && [ "$RD_UNREAD" -eq 0 ]; then
         cl_rdp_address; line=$CL_OUT
         how='those of your Linux account'; [ "$RD_ROOTSELF" = 0 ] || how='those of a Linux account of this computer (not root)'
-        cl_note OK 'RDP is on' "$text" "Connect to ${line:-this computer} with RDP. In CloudShare: choose RDP as the connection type. The user name and the password are $how." 'T tries your password, W shows whether a connection from outside arrives. U puts this back; the installed programs stay.'
+        cl_note OK 'RDP is on' "$text" "Connect to ${line:-this computer} with RDP. In CloudShare: choose RDP as the connection type. The user name and the password are $how." "$why" 'T tries your password, W shows whether a connection from outside arrives. U puts back everything that this page has changed; installed programs stay.'
     elif [ "${#failed[@]}" -eq 0 ] && [ "${#RD_PROBLEMS[@]}" -eq 0 ]; then
-        cl_note WARN 'Done, but not everything could be read' "$text" 'What the page could not read is marked [ ?? ] there. So the toolbox cannot say that RDP is ready.' 'T tries your password, W shows whether a connection from outside arrives. U puts this back; the installed programs stay.'
+        cl_note WARN 'Done, but not everything could be read' "$text" "$why" 'What the page could not read is marked [ ?? ] there. So the toolbox cannot say that RDP is ready.' 'T tries your password, W shows whether a connection from outside arrives. U puts back everything that this page has changed; installed programs stay.'
     else
         line=$(printf '%s\n' ${failed[@]+"${failed[@]}"})
         [ -n "$line" ] || line="Still open: ${RD_PROBLEMS[0]}"
@@ -21059,15 +23410,14 @@ cl_rdp_gate_off() {
 
 cl_rdp_restart_key() {
     # R: the service, by hand
-    local confirm='cl_confirm'
     if [ "$RD_HAVE" = 0 ]; then cl_note INFO 'RDP is not installed' 'There is no service to restart yet. F installs it and switches it on.'; return 0; fi
     if [ -n "$RD_MASKED" ]; then cl_note INFO 'Not restarted' 'Somebody has blocked the service, so that it cannot start. F takes the block away and starts it.'; return 0; fi
-    if [ "$RD_ACTIVE" = 0 ]; then cl_note INFO 'Not restarted' 'The RDP service is not running. F starts it, and makes it start with the computer.'; return 0; fi
+    if [ "$RD_COMING" = 1 ]; then cl_note INFO 'Not restarted' "$RD_COMING_SAYS"; return 0; fi
+    if [ "$RD_ACTIVE" = 0 ]; then cl_rdp_starts; cl_note INFO 'Not restarted' "The RDP service is not running. $CL_OUT"; return 0; fi
     cl_rdp_read_open
     if cl_rdp_inside; then cl_note INFO 'Not from inside an RDP desktop' 'You are working in a window of an RDP desktop. A restart would close it, and the toolbox with it. Start the toolbox from the console of the VM or over SSH, and press R there.'; return 0; fi
     cl_rdp_save_word
-    [ -z "$CL_OUT" ] || confirm='cl_confirm_no'
-    "$confirm" 'Restart the RDP service now?' 'Everybody who is connected over RDP is cut off.' "$CL_OUT" || return 0
+    cl_confirm_no 'Restart the RDP service now?' 'Everybody who is connected over RDP is cut off.' "$CL_OUT" || return 0
     cl_rdp_same_open || return 0
     cl_busy 'Restarting the RDP service...'
     if ! cl_rdp_restart "$RD_PORT"; then cl_note FAIL 'Not in order' "The RDP service is not in order: $RD_WHY."; return 0; fi
@@ -21097,13 +23447,13 @@ cl_rdp_own_try() {
 cl_rdp_try() {
     # T: one real sign-in as the person, with xrdp's own test program: the same way as a connection from outside, from the password to the desktop. The password goes in on the
     # program's standard input; it is on no command line, in no file and not in the log. A desktop that opens for the test is closed again; one that was open before stays.
-    local name=$CL_PERSON fd_in fd_out pid rc end line said='' disp='' result='' was i lines small how seen text
+    local name=$CL_PERSON fd_in fd_out pid rc end line said='' disp='' result='' was i lines how seen text
     local -a args=(-t Xorg -F 0)
-    cl_rdp_small; small=$CL_OUT
     if [ "$RD_HAVE" = 0 ]; then cl_note INFO 'RDP is not installed' 'There is nothing to sign in to yet. F installs it and switches it on.'; return 0; fi
     if [ "$RD_ROOTSELF" = 1 ]; then cl_note INFO 'Not for root' 'You work as root itself. This page never tries or opens a sign-in for root. Start the toolbox from your own account with sudo, then T tries that one.'; return 0; fi
     if ! cl_have xrdp-sesrun; then cl_note INFO 'Not possible here' 'The test program of the RDP service (xrdp-sesrun) is not on this computer. Try the sign-in from another computer and watch it with W.'; return 0; fi
-    if ! cl_unit_active xrdp-sesman.service; then cl_note INFO 'The RDP service is not running' 'So a sign-in cannot be tried. F starts it.'; return 0; fi
+    if [ "$RD_COMING" = 1 ]; then cl_note INFO 'Not yet' "$RD_COMING_SAYS"; return 0; fi
+    if ! cl_unit_active xrdp-sesman.service; then cl_rdp_starts; cl_note INFO 'The RDP service is not running' "So a sign-in cannot be tried. $CL_OUT"; return 0; fi
     case $RD_PW in none | locked) cl_note INFO 'Nothing to try' 'Your account has no password that works, and RDP needs one. F asks you for a new one.'; return 0 ;; esac
     cl_ask_secret "Password of $name (one real sign-in; a wrong password counts as a wrong try)" || return 0
     if [ -z "$CL_SECRET" ]; then cl_note INFO 'Not tried' 'No password was typed.'; return 0; fi
@@ -21182,11 +23532,17 @@ cl_rdp_try() {
     cl_log INFO "rdp: T, result: ${result:-not signed in}"
     how='Name, password and desktop are right. W shows whether a connection from another computer arrives.'
     case $result in
-        stays) cl_note OK 'Signed in, and the desktop came up' "The password is right, and RDP started a desktop for $name that stayed open for the 5 seconds of the test. The toolbox has closed it again." "$how" ;;
+        stays)
+            if [ "$RD_PICK" = 'gnome' ] && [ "$RD_DESK_STATE" != 'theirs' ] && [[ " $RD_AT_SCREEN " == *" $name "* ]]; then
+                cl_note OK 'Signed in' "The password is right. You are signed in at the screen of the VM as well, and GNOME can be open only once: so RDP showed its question whether to close the one at the screen. The toolbox has closed that question again; your desktop at the screen was not touched." "$how"
+                return 0
+            fi
+            cl_note OK 'Signed in, and the desktop came up' "The password is right, and RDP started a desktop for $name that stayed open for the 5 seconds of the test. The toolbox has closed it again." "$how"
+            ;;
         open) cl_note OK 'Signed in' "The password is right, and RDP leads $name to the desktop that is open already. It was not touched." "$how" ;;
         closed)
             text="The toolbox does not know why. What the service wrote about it stands in $RD_SLOG."
-            if cl_rdp_fix desk; then text="F gives RDP a start file that shows $small and stays."; elif [ "$RD_DESK_STATE" = 'theirs' ]; then text="What starts there is decided by $RD_DESK_WHY."; fi
+            if cl_rdp_fix desk; then text='F gives RDP a start file that stays.'; elif [ "$RD_DESK_STATE" = 'theirs' ]; then text="What starts there is decided by $RD_DESK_WHY."; fi
             cl_note WARN 'The password is right, but the desktop closed again' "RDP let $name in, and the desktop ended at once." "$text"
             ;;
         *)
@@ -21248,7 +23604,8 @@ cl_rdp_wait() {
     local -a seen=()
     if [[ $RD_WAIT =~ ^[0-9]{1,3}$ ]] && [ "$RD_WAIT" -gt 0 ]; then secs=$RD_WAIT; fi
     if [ "$RD_HAVE" = 0 ]; then cl_note INFO 'RDP is not installed' 'No connection can arrive yet. F installs it and switches it on.'; return 0; fi
-    if [ "$RD_ACTIVE" = 0 ]; then cl_note INFO 'The RDP service is not running' 'So no connection can arrive. F starts it.'; return 0; fi
+    if [ "$RD_COMING" = 1 ]; then cl_note INFO 'Not yet' "$RD_COMING_SAYS"; return 0; fi
+    if [ "$RD_ACTIVE" = 0 ]; then cl_rdp_starts; cl_note INFO 'The RDP service is not running' "So no connection can arrive. $CL_OUT"; return 0; fi
     if [ ! -r "$RD_LOG" ]; then cl_note INFO 'Cannot watch' "The log of the RDP service ($RD_LOG) could not be read, so the toolbox cannot show what arrives."; return 0; fi
     cl_rdp_address; addr=$CL_OUT
     cl_drain_keys
@@ -21322,7 +23679,7 @@ cl_rdp_back_cuts() {
 
 cl_rdp_putback() {
     # U: puts back what this page changed (the records of the tag "rdp"), newest first
-    local i text='' warn='' more='' epel='' bad='' n=0 cuts=0 confirm='cl_confirm'
+    local i text='' warn='' more='' desk='' look='' off='' left='' stay='Installed programs stay.' epel='' bad='' n=0 cuts=0
     local -a dirs=()
     cl_undo_list
     for i in "${!CL_U_DIR[@]}"; do
@@ -21330,21 +23687,31 @@ cl_rdp_putback() {
         dirs+=("${CL_U_DIR[i]}")
         if cl_rdp_back_cuts "${CL_U_DIR[i]}"; then cuts=1; fi
         if cl_undo_get "${CL_U_DIR[i]}" gnome; then more="GNOME's own remote desktop is switched on again."; fi
+        if cl_undo_get "${CL_U_DIR[i]}" desk; then desk='RDP shows the desktop that it showed before, from the next sign-in on.'; fi
+        if cl_undo_get "${CL_U_DIR[i]}" look; then look=1; fi
+        if cl_undo_get "${CL_U_DIR[i]}" password; then stay='Installed programs stay, and so does the new password of your account.'; fi
+        if cl_undo_get "${CL_U_DIR[i]}" service; then case $CL_OUT in off | stopped) off=$CL_OUT ;; esac; fi
         text+="${text:+$'\n'}- ${CL_U_WHEN[i]}  ${CL_U_TEXT[i]}"
     done
     if [ "${#dirs[@]}" -eq 0 ]; then cl_note INFO 'Nothing to put back' 'This page has not changed anything on this computer (or everything is back already).'; return 0; fi
     cl_rdp_read_open
+    if [ "$cuts" = 0 ] && [ -n "$desk$look" ] && [ -n "$RD_OPEN" ]; then warn="Whoever has an RDP desktop open keeps that one until they sign out ($RD_OPEN)."; fi
     if [ "$cuts" = 1 ] && cl_rdp_inside; then cl_note INFO 'Not from inside an RDP desktop' 'You are working in a window of an RDP desktop. Putting RDP back would close it, and the toolbox with it. Start the toolbox from the console of the VM or over SSH, and press U there.'; return 0; fi
     if [ "$cuts" = 1 ]; then cl_rdp_save_word; warn=$CL_OUT; fi
-    [ -z "$warn" ] || confirm='cl_confirm_no'
     if cl_vnc_rh && cl_pkg_installed epel-release; then epel='The package source EPEL stays, too. To take it away: sudo dnf remove epel-release'; fi
-    "$confirm" 'Put back what this page changed?' "$text" 'The settings of RDP get their old content, the port is closed again where this page opened it, and a service that this page switched on is switched off. What somebody changed in those files since then is lost.' "$more" "$warn" 'What stays: installed programs, and a new password of your account.' "$epel" || return 0
+    # (all of these records go back together: when RDP was off before the first of them, it is off afterwards, and no desktop is shown at all)
+    case $off in
+        off) desk='RDP is switched off then, as it was before: nobody can connect over RDP any more. To change only the desktop: No, and then D.' ;;
+        stopped) desk='The RDP service is stopped then, as it was before: nobody can connect over RDP until the computer starts the next time. To change only the desktop: No, and then D.' ;;
+    esac
+    [ -z "$look" ] || desk+="${desk:+ }The look of Lite and Full is taken away, too, when no other setting needs it."
+    cl_confirm_no "Put back what this page changed (${#dirs[@]})?" "$text" "$desk" 'The settings of RDP get their old content, and the port is closed again where this page opened it. What somebody changed in those files since then is lost.' "$more" "$warn" "$stay" "$epel" || return 0
     [ "$cuts" = 0 ] || cl_rdp_same_open || return 0
     local RD_LOOKED=1
     cl_busy 'Putting it back...'
-    for i in "${!dirs[@]}"; do if cl_put_back "${dirs[i]}"; then n=$((n + 1)); else bad+="${bad:+$'\n'}- $CL_OUT"; fi; done
+    for i in "${!dirs[@]}"; do if cl_put_back "${dirs[i]}"; then n=$((n + 1)); else bad+="${bad:+$'\n'}- $CL_OUT"; fi; left=${RD_LEFT:-$left}; done
     if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
-    if [ -z "$bad" ]; then cl_note OK 'Put back' "$n change(s) of this page were put back. The page shows how RDP is now."
+    if [ -z "$bad" ]; then cl_note OK 'Put back' "$n change(s) of this page were put back. The page shows how RDP is now." "$left"
     else
         text="The saved copies are still in $CL_STATE_DIR/undo."
         for i in "${dirs[@]}"; do [ -e "$i/put-back" ] || text="U tries it again. $text"; done
@@ -21353,25 +23720,51 @@ cl_rdp_putback() {
     return 0
 }
 
-cl_undo_warn_rdp() {
-    # -> CL_OUT: what else happens when a record of this page is put back (also from Toolbox > Put it back)
-    local dir=${1:-} text='' was=''
+cl_rdp_back_says() {
+    # cl_rdp_back_says RECORD_DIR -> CL_OUT: what else happens when this record goes back, one sentence in each line
+    local dir=$1 text='' was=''
     if cl_undo_get "$dir" service; then was=$CL_OUT; fi
-    if [ "$was" = 'off' ]; then text='The RDP service (xrdp) is switched off again, as it was before: nobody can connect over RDP then. '
-    elif [ "$was" = 'stopped' ]; then text='The RDP service (xrdp) is stopped again, as it was before: nobody can connect over RDP until the computer starts the next time. '
-    elif [ "$was" = 'noboot' ]; then text='The RDP service no longer starts with the computer. '; fi
-    if cl_rdp_back_cuts "$dir"; then cl_rdp_read_open; cl_rdp_save_word; text+=${CL_OUT:+$CL_OUT }; fi
-    if cl_fw_record "$dir"; then text+="Port ${CL_OUT%% *} (RDP) is closed again in the firewall of this computer; its other rules stay. "; cl_fw_back_text "$dir"; text+=$CL_OUT; fi
-    if cl_undo_get "$dir" gate; then text+="The two lines are taken out of the sign-in file of RDP again ($RD_PAM). "; fi
-    if cl_undo_get "$dir" member; then text+="${CL_OUT% *} leaves the group ${CL_OUT##* } again. "; fi
-    if cl_undo_get "$dir" gnome; then text+="GNOME's own remote desktop is switched on again. "; fi
+    if [ "$was" = 'off' ]; then text='The RDP service (xrdp) is switched off again, as it was before: nobody can connect over RDP then.'$'\n'
+    elif [ "$was" = 'stopped' ]; then text='The RDP service (xrdp) is stopped again, as it was before: nobody can connect over RDP until the computer starts the next time.'$'\n'
+    elif [ "$was" = 'noboot' ]; then text='The RDP service no longer starts with the computer.'$'\n'; fi
+    if cl_rdp_back_cuts "$dir"; then cl_rdp_read_open; cl_rdp_save_word; text+=${CL_OUT:+$CL_OUT$'\n'}; fi
+    if cl_fw_record "$dir"; then text+="Port ${CL_OUT%% *} (RDP) is closed again in the firewall of this computer; its other rules stay."$'\n'; cl_fw_back_text "$dir"; text+=${CL_OUT:+$CL_OUT$'\n'}; fi
+    if cl_undo_get "$dir" desk && [ "$was" != 'off' ]; then text+='RDP shows the desktop that it showed before, from the next sign-in on.'$'\n'; fi
+    if cl_undo_get "$dir" look; then text+='The look of Lite and Full is taken away when nothing needs it any more.'$'\n'; fi
+    if cl_undo_get "$dir" gate; then text+="The two lines are taken out of the sign-in file of RDP again ($RD_PAM)."$'\n'; fi
+    if cl_undo_get "$dir" ungate; then text+="The two lines of the toolbox go back into the sign-in file of RDP ($RD_PAM)."$'\n'; fi
+    if cl_undo_get "$dir" member; then text+="${CL_OUT% *} leaves the group ${CL_OUT##* } again."$'\n'; fi
+    if cl_undo_get "$dir" gnome; then text+="GNOME's own remote desktop is switched on again."$'\n'; fi
+    CL_OUT=$text
+}
+
+cl_undo_warn_rdp() {
+    # -> CL_OUT: what else happens when a record of this page is put back (also from Toolbox > Put it back). The changes of this page build on each other: the newer ones go back first
+    local dir text=''
+    cl_rdp_newer "${1:-}"
+    [ "${#RD_NEWER[@]}" = 0 ] || text="Newer changes of this page build on it, and they go back first (${#RD_NEWER[@]}). "
+    for dir in "${1:-}" ${RD_NEWER[@]+"${RD_NEWER[@]}"}; do
+        cl_rdp_back_says "$dir"
+        # (what two of them do is said once)
+        while IFS= read -r dir; do [ -z "$dir" ] || [[ $text == *"$dir"* ]] || text+="$dir "; done <<<"$CL_OUT"
+    done
     CL_OUT="${text}Programs that were installed stay on the computer."
 }
 
 cl_undo_before_rdp() {
-    # Before the files of a record go back. From Toolbox > Put it back, in a window of an RDP desktop, the toolbox would end in the middle: 75, nothing is touched and the record stays open
-    cl_rdp_back_cuts "${1:-}" || return 0
-    # (U has looked already, once for all its records)
+    # Before the files of a record go back. From Toolbox > Put it back, in a window of an RDP desktop, the toolbox would end in the middle: 75, nothing is touched and the record stays open.
+    # U has looked already, once for all its records, and takes them newest first. Toolbox > Put it back can name an older one: then the newer ones go back here, before it
+    local dir cuts=0
+    local -a newer=()
+    if [ "$RD_LOOKED" = 0 ] && [ "$CL_DRYRUN" != 1 ]; then cl_rdp_newer "${1:-}"; newer=(${RD_NEWER[@]+"${RD_NEWER[@]}"}); fi
+    for dir in "${1:-}" ${newer[@]+"${newer[@]}"}; do ! cl_rdp_back_cuts "$dir" || cuts=1; done
+    if [ "$cuts" = 1 ]; then cl_rdp_back_waits || return; fi
+    for dir in ${newer[@]+"${newer[@]}"}; do cl_put_back "$dir" || { CL_OUT="A newer change of this page has to go back first, and that did not work: $CL_OUT"; return 75; }; done
+    return 0
+}
+
+cl_rdp_back_waits() {
+    # 75 and CL_OUT: putting it back would close RDP desktops, and that must not happen now
     if [ "$RD_LOOKED" = 0 ] && cl_rdp_newcomer; then CL_OUT="Somebody has opened an RDP desktop while the question was on the screen, and it would close. Open now: $RD_OPEN. Nothing was changed."; return 75; fi
     cl_rdp_read_open
     cl_rdp_inside || return 0
@@ -21379,12 +23772,31 @@ cl_undo_before_rdp() {
     return 75
 }
 
+cl_rdp_look_goes() {
+    # cl_rdp_look_goes RECORD_DIR - takes the look away, when no RDP desktop is open: one that is open still reads its files. Else, and when it cannot be deleted, it gets a small record
+    # of its own, and U takes it away later (RD_LEFT says so). 1: it could not be taken away. 75: that was such a small record, and it does not work yet
+    cl_rdp_read_open
+    RD_WHY="the folder $LK_DIR could not be taken away"
+    if [ -n "$RD_OPEN" ]; then RD_WHY="the look of Lite and Full is still in use by the RDP desktops that are open ($RD_OPEN)"; elif cl_look_away "$RD_ROOT"; then RD_WHY=''; return 0; fi
+    if [ ! -s "$1/files.tsv" ] && [ "$(grep -vc '^look' "$1/notes.tsv" 2>/dev/null)" = 0 ]; then return 75; fi
+    [ -z "$RD_OPEN" ] || RD_LEFT="The look of Lite and Full stays as long as RDP desktops are open ($RD_OPEN). When they are signed out, U takes it away, too."
+    [ "$CL_DRYRUN" != 1 ] || return 0
+    if ! { cl_undo_begin rdp 'Remote desktop (RDP): the look of Lite and Full (it is still there)' && cl_undo_note look 1 && cl_undo_end; }; then cl_undo_drop; return 1; fi
+    [ -n "$RD_OPEN" ]
+}
+
 cl_undo_after_rdp() {
     # After the files of a record of this page are back: the firewall, the groups, the service. It works from the notes of the record only (it also runs from Toolbox > Put it back).
     # A service that could not be switched off: 75, the record stays open, and U tries it again
     local dir=${1:-} rc=0 why='' was='' name group unit later=0
+    RD_LEFT=''
     if cl_fw_record "$dir" && ! cl_fw_close "$dir"; then rc=1; why=$CL_OUT; fi
     if cl_undo_get "$dir" gate && ! cl_rdp_gate_off; then rc=1; why="${why:+$why; }$RD_WHY"; fi
+    if cl_undo_get "$dir" ungate; then
+        # (from Toolbox > Put it back nothing has been read yet)
+        local RD_GDM=1 RD_HAVE=1
+        cl_rdp_gate_on || { rc=1; why="${why:+$why; }$RD_WHY"; }
+    fi
     for unit in member group; do
         cl_undo_get "$dir" "$unit" || continue
         name=${CL_OUT% *}; group=${CL_OUT##* }
@@ -21411,6 +23823,8 @@ cl_undo_after_rdp() {
             else cl_rdp_reload; fi
         fi
     fi
+    # (the look belongs to all records of this page together: it goes when neither Lite nor Full is shown any more)
+    if cl_undo_get "$dir" look && ! cl_rdp_look_used && [ -e "$RD_ROOT$LK_DIR" ]; then cl_rdp_look_goes "$dir" || { rc=$?; why="${why:+$why; }$RD_WHY"; [ "$rc" != 75 ] || { rc=1; later=1; }; }; fi
     # (now that the port is free again)
     if cl_undo_get "$dir" gnome; then
         was=$CL_OUT; unit='gnome-remote-desktop.service'
@@ -21428,9 +23842,10 @@ cl_job_rdp() {
         cl_rdp_read
         cl_rdp_page
         if [ "$RD_NOPKG" = 1 ] || [ "$RD_SYSTEMD" = 0 ]; then cl_page_show 'Esc back' ''; return 0; fi
-        cl_page_show 'F force it on   T try my password   W wait for a connection   R restart   U put back   Esc back' 'FTWRU'
+        cl_page_show 'F force it on   D desktop   T try my password   W wait for a connection   R restart   U put back   Esc back' 'FDTWRU'
         case $CL_KEY in
             F) cl_rdp_force ;;
+            D) cl_rdp_force desk ;;
             T) cl_rdp_try ;;
             W) cl_rdp_wait ;;
             R) cl_rdp_restart_key ;;
@@ -22138,7 +24553,8 @@ cl_screen_hand_text() {
 cl_screen_done() {
     # cl_screen_done TITLE TEXT [HINT] - the message after a change, with a look at whether the screen really shows it
     local kind=OK text=$2 more='On the screen the new text stands below the old one. A screen on which somebody has begun to sign in shows it after that.'
-    if [ "$CL_DRYRUN" != 1 ] && [ -e "$SC_ROOT$SC_FILE" ]; then
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    if [ -e "$SC_ROOT$SC_FILE" ]; then
         if ! cl_screen_show; then text+=' The toolbox could not look at what the screen shows now.'
         elif [[ $CL_OUT != *"$SC_T_ADDR"* ]]; then
             kind=WARN
@@ -22159,6 +24575,7 @@ cl_screen_switch() {
             "The toolbox takes its text away.${SC_LINE:+ Your own line goes with it, before and after signing in: $SC_LINE_SAFE}" \
             'A copy is kept: Toolbox > Put it back.' || return 0
         if cl_screen_put 'Sign-in screen: the address and your own line taken off' '' ''; then
+            if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
             cl_note OK 'Taken off' "The $SC_WHERE shows only the text of the system again." "${SC_SAID:-What stood on the screen before stays above the new text until the screen is cleared.}"
         else cl_note FAIL 'Not taken off' "It did not work: $CL_OUT" "$SC_SAID"; fi
         return 0
@@ -22189,7 +24606,7 @@ cl_screen_switch() {
 
 cl_screen_edit() {
     # E: the own line. It goes into both texts; into the one before signing in only while A is on
-    local label='Your own line, for example: Log collector, lab 3 (at most 70 characters)' default='' line safe port text='' hand where note=''
+    local label='Your own line, for example: Log collector, lab 3 (at most 70 characters)' default='' line safe port text='' hand where note='' confirm='cl_confirm'
     # in the coloured screen the line stands in the field and can be changed (not when it holds a password); a numbered
     # list cannot do that
     if [ "$CL_MODE" = 'tui' ] && [ "$SC_LINE" = "$SC_LINE_SAFE" ]; then
@@ -22216,10 +24633,10 @@ cl_screen_edit() {
         cl_confirm 'Take your own line away?' "${SC_LINE_SAFE:+The line now: $SC_LINE_SAFE}" "$note" "$hand" 'It goes from the text before and after signing in. A copy is kept: Toolbox > Put it back.' || return 0
     else
         cl_screen_plain "$line" || note+="${note:+ }"'It has letters that some text screens cannot show: they put a box or a question mark there. Over SSH they are fine.'
-        cl_confirm 'Show this line to everybody?' "$safe" "$where" 'Everybody who can see the screen can read it, without signing in. So it must not hold a password.' "$note" "$hand" || return 0
-        if [ "$safe" != "$line" ]; then
-            cl_confirm_no 'This line looks as if it holds a password. Show it all the same?' 'Everybody who can see the screen of this computer could read the password. N goes back, and nothing is written.' || return 0
-        fi
+        text='Everybody who can see the screen can read it, without signing in. So it must not hold a password.'
+        if [ "$safe" != "$line" ]; then confirm='cl_confirm_no'; text='This line looks as if it holds a password, and everybody who can see the screen can read it, without signing in.'; fi
+        "$confirm" 'Show this line to everybody?' "$safe" "$where" "$text" "$note" "$hand" || return 0
+        text=''
     fi
     if [ "$SC_ISSUE" != 'none' ]; then
         # the file is written as a whole: with the line about SSH as it is right now
@@ -22232,6 +24649,7 @@ cl_screen_edit() {
         return 0
     fi
     SC_TYPED=''
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
     if [ -z "$text" ]; then
         if [ -n "$line" ]; then cl_note OK 'Your line is written' 'It appears at the end of the text after the next sign-in.' 'A puts it on the screen before signing in too, together with the address.'
         else cl_note OK 'Your line is gone' 'It does not appear after signing in any more.'; fi
@@ -22312,7 +24730,8 @@ cl_screen_tidy() {
     if [ "$SC_NEWS" = 1 ]; then cl_screen_set_news 0 || bad+=('the news'); fi
     rc=0
     if [ "$SC_PRO" = 1 ]; then cl_screen_set_pro 0; rc=$?; [ "$rc" = 1 ] && bad+=('the lines about paid support'); fi
-    if [ "${#bad[@]}" -gt 0 ]; then
+    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'
+    elif [ "${#bad[@]}" -gt 0 ]; then
         cl_screen_join "${bad[@]}"
         cl_note FAIL 'Not everything is out' "This did not work: $CL_OUT. The reason is in the log (Toolbox > What the toolbox did)." 'What did work can be put back: Toolbox > Put it back.'
     elif [ "$rc" = 2 ]; then
@@ -23309,6 +25728,7 @@ J_DCANY=''          # the first address of any of them that answers
 J_NAME=''           # the domain that is joined: it can turn out to be another one than the one that was typed
 J_DNS=''            # the DNS server that J sets
 J_STAYS=''          # a sentence about it, once it is set
+J_TIME=''           # a sentence about the clock: J has set the time server, or switched synchronising on
 J_RECORD=''         # the record of it, for L
 J_DEV=''            # NetworkManager: the adapter that leads to it
 J_WHOLE=''          # Ubuntu: DNS servers that somebody has set for the whole computer
@@ -23766,7 +26186,7 @@ cl_domain_dns() {
     # (and before them the clock: when it is days off, the package servers are refused)
     if [ "$answers$own" != 00 ]; then cl_domain_clock "$J_DNS" && cl_domain_programs || return 1; fi
     cl_busy "Setting the DNS server and looking for $domain..."
-    if ! cl_domain_dns_set "$how"; then cl_note FAIL 'Domain not found' "$CL_OUT"; return 1; fi
+    if ! cl_domain_dns_set "$how"; then cl_note FAIL 'Domain not found' "$CL_OUT" ${J_STAYS:+"$J_STAYS"}; return 1; fi
     return 0
 }
 
@@ -23853,7 +26273,7 @@ cl_domain_programs() {
 cl_domain_clock() {
     # cl_domain_clock ADDRESS - with more than five minutes between this clock and the one of the domain controller a join fails: offers to take the time from there.
     # 0: they fit, or the domain controller does not say what time it is. 1: they do not, and the person knows it
-    local addr=$1 apart apart2 after='' way='Press J again and say yes to the time server, or name another one with N on the page Time and time zone.'
+    local addr=$1 apart apart2 own was after='' way='Press J again and say yes to the time server, or name another one with N on the page Time and time zone.'
     cl_sntp_offset "$addr" || return 0
     [ "${CL_OUT#-}" -gt 300 ] || return 0
     apart2=$CL_OUT
@@ -23861,12 +26281,22 @@ cl_domain_clock() {
     cl_domain_time_text "$CL_OUT"
     apart="The clock of this computer and the clock of the domain controller are $CL_OUT. Over five minutes a join fails."
     cl_time_read
+    own=$Z_OWN
     if [ "$Z_KNOWN" = 1 ]; then
-        if [ "$Z_ACTIVE" != 1 ] || [ "$Z_MASKED" = 1 ]; then cl_time_sync_on "$apart"; cl_time_read; fi
+        if [ "$Z_ACTIVE" != 1 ] || [ "$Z_MASKED" = 1 ]; then
+            was=$Z_ACTIVE$Z_MASKED
+            cl_time_sync_on "$apart"; cl_time_read
+            [ "$Z_ACTIVE" != 1 ] || [ "$Z_ACTIVE$Z_MASKED" = "$was" ] || J_TIME='Synchronising of the clock stays switched on.'
+        fi
         if [ "$Z_ACTIVE" = 1 ] && cl_sntp_offset "$addr" && [ "${CL_OUT#-}" -gt 300 ]; then cl_time_servers "$addr" "$apart"; fi
         [ "$CL_DRYRUN" != 1 ] || return 0
         if cl_sntp_offset "$addr"; then
-            [ "${CL_OUT#-}" -gt 300 ] || return 0
+            if [ "${CL_OUT#-}" -le 300 ]; then
+                # (the join goes on without a word: what stays is said when it ends early)
+                [ "$Z_OWN" = "$own" ] || J_TIME+="${J_TIME:+ }This computer takes its time from $addr now. Toolbox > Put it back takes that back."
+                [ -z "$J_TIME" ] || J_STAYS="$J_TIME${J_STAYS:+ $J_STAYS}"
+                return 0
+            fi
             cl_domain_time_text "$CL_OUT"
             apart="The clock of this computer and the clock of the domain controller are $CL_OUT. Over five minutes a join fails."
         fi
@@ -23877,7 +26307,7 @@ cl_domain_clock() {
         way="${Z_SVC_TEXT:+This version of the toolbox cannot set the time service of this computer ($Z_SVC_TEXT). }This command puts the clock right, then press J again: sudo date -s '$apart2 seconds'"
         [ "$Z_ACTIVE" != 1 ] || after="This time service goes on running: after a while it can set the clock by its own time servers again, and then sign-in to the domain fails. Naming $addr as the only time server in its settings prevents that."
     fi
-    cl_note FAIL 'The clocks differ too much' "$apart The computer was not joined." "$way" "$after" ${J_STAYS:+"$J_STAYS"}
+    cl_note FAIL 'The clocks differ too much' "$apart The computer was not joined." "$way" "$after" ${J_TIME:+"$J_TIME"} ${J_STAYS:+"$J_STAYS"}
     return 1
 }
 
@@ -23890,6 +26320,7 @@ cl_domain_stays() {
     if [ -n "$text" ] && [ -n "$name" ]; then J_STAYS="$text, and this computer is called $name now. Toolbox > Put it back takes both back."
     elif [ -n "$text" ]; then J_STAYS="$text. Toolbox > Put it back takes it back."
     elif [ -n "$name" ]; then J_STAYS="This computer is called $name now. Toolbox > Put it back takes that back."; fi
+    [ -z "$J_TIME" ] || J_STAYS="$J_TIME${J_STAYS:+ $J_STAYS}"
 }
 
 cl_domain_stopped() {
@@ -23899,14 +26330,15 @@ cl_domain_stopped() {
 }
 
 cl_domain_pin() {
-    # The domain controller has an address in DNS that this computer cannot reach: make this computer always use the
-    # one that answers (a line in /etc/hosts). Asks first.
-    local addr=${J_DCGOOD%% *} short=${J_DCNAME%%.*}
+    # cl_domain_pin [TEXT] - the domain controller has an address in DNS that this computer cannot reach: make this computer always use the
+    # one that answers (a line in /etc/hosts). Asks first, with TEXT as the first sentence.
+    local addr=${J_DCGOOD%% *} short=${J_DCNAME%%.*} why='DNS gives this computer more than one address for it, and'
+    [ -z "${1:-}" ] || why='The likely reason: DNS gives more than one address for the domain controller, and'
     if [ -z "$J_DCNAME" ] || [ -z "$J_DCBAD" ] || [ -z "$addr" ] || [ "$J_PINNED" = 1 ]; then
         cl_note INFO 'Nothing to fix' 'Every address of the domain controller that DNS gives can be reached from this computer (or its address is fixed here already).'
         return 0
     fi
-    cl_confirm "Always use $addr for the domain controller $J_DCNAME?" "DNS gives this computer more than one address for it, and $J_DCBAD cannot be reached from here (the domain controller is in a second network that this computer is not in). Whenever the service for domain sign-ins picks that address, it finds no domain controller, and sign-in with domain accounts fails until it tries the other one." "Yes writes one line into the file /etc/hosts, so that this computer uses $addr for it. If the domain controller gets a new address later, take the line away again: Toolbox > Put it back." || return 0
+    cl_confirm "Always use $addr for the domain controller $J_DCNAME?" "${1:-}" "$why $J_DCBAD cannot be reached from here (it is in a second network). Whenever the sign-in service picks that one, sign-in with domain accounts fails." "Yes writes one line into the file /etc/hosts, so that this computer uses $addr for it. If the domain controller gets a new address later, take the line away again: Toolbox > Put it back." || return 0
     if ! cl_undo_begin dcpin "Domain: this computer always uses $addr for the domain controller $J_DCNAME" || ! cl_undo_save /etc/hosts; then
         cl_undo_drop
         cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'
@@ -24194,7 +26626,6 @@ cl_domain_ssh_offer() {
     cl_ssh_password on 'People of the domain sign in over SSH with their password, and at the moment SSH on this computer accepts no passwords.'
     case $? in
         0) ;;
-        1) cl_note INFO 'Not changed' 'Sign-in with a password over SSH stays off: Remote sign-in (SSH) > P switches it on.'; return 0 ;;
         3) cl_write_file "$CL_STATE_DIR/domain-ssh" 0600 'on'; return 0 ;;
         *) return 0 ;;
     esac
@@ -24487,7 +26918,7 @@ cl_domain_signin_back() {
 
 cl_domain_join() {
     local domain account password addr name text why signin='' copy='' off='' had=0 offer=0 known='' title='Not joined'
-    J_STAYS=''; J_DNS=''
+    J_STAYS=''; J_DNS=''; J_TIME=''
     if [ -n "$J_DOMAIN" ]; then cl_note INFO 'Already a member' "This computer is a member of $J_DOMAIN. To join another domain, leave this one first (L)."; return 0; fi
     if [ "${#J_MISSING[@]}" -gt 0 ] && ! cl_pkg_can "${J_MISSING[@]}"; then
         cl_note INFO 'Programs are missing' "A join needs programs that are not installed on this computer: ${J_MISSING[*]}." "$CL_OUT" 'After that J joins. Nothing was changed.'
@@ -24581,7 +27012,7 @@ cl_domain_join() {
         if [ "$signin" = 'no profile' ]; then
             if ! cl_domain_signin_keep; then
                 password=''
-                cl_note FAIL 'Not joined' "The sign-in files of this computer could not be copied${CL_OUT:+: $CL_OUT}." 'L needs that copy to bring them back, so nothing was changed.'
+                cl_note FAIL 'Not joined' "The sign-in files of this computer could not be copied${CL_OUT:+: $CL_OUT}." "L needs that copy to bring them back, so ${J_STAYS:+the computer was not joined. }${J_STAYS:-nothing was changed.}"
                 return 0
             fi
             copy=$CL_OUT
@@ -24654,8 +27085,10 @@ cl_domain_join() {
         return 0
     fi
     if [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then
-        cl_note WARN 'Joined, but the domain does not answer look-ups' "This computer is now a member of $domain, but it cannot look up $account@$domain. The likely reason: DNS gives more than one address for the domain controller $J_DCNAME, and $J_DCBAD cannot be reached from here." ${known:+"$known"} ${off:+"$off"}
-        cl_domain_pin
+        text="This computer is now a member of $domain, but it cannot look up $account@$domain."
+        # (one question says both, as long as there is nothing else to say)
+        if [ -z "$known$off" ]; then cl_log WARN "$text"; cl_domain_pin "$text"
+        else cl_note WARN 'Joined, but the domain does not answer look-ups' "$text" ${known:+"$known"} ${off:+"$off"}; cl_domain_pin; fi
     else
         cl_note WARN 'Joined, but the look-up did not answer yet' "This computer is now a member of $domain, but it could not look up $account@$domain yet. Give it a minute and try T (look up an account)." ${known:+"$known"} ${off:+"$off"}
     fi
@@ -24742,9 +27175,7 @@ cl_domain_leave() {
                     ;;
             esac
         fi
-    elif [ "$CL_ESC" = 1 ]; then
-        cl_note INFO 'Not left' 'You left the question with Esc. Nothing was changed.'
-        return 0
+    elif [ "$CL_ESC" = 1 ]; then return 0
     else
         cl_busy "Leaving $J_DOMAIN..."
         cl_run realm leave --verbose "$J_DOMAIN"
@@ -24782,7 +27213,7 @@ cl_domain_leave() {
 
 cl_domain_permit() {
     # Who of the domain may sign in here. The rule of now is highlighted, or the one of a group that was not found.
-    local group now=0
+    local group now=0 text
     if [ -z "$J_DOMAIN" ]; then cl_note INFO 'Not a member' 'This computer is not a member of a domain. Join one first (J).'; return 0; fi
     case $J_POLICY:$J_PERMITTED in
         allow-permitted-logins:?*) now=1 ;;
@@ -24793,7 +27224,12 @@ cl_domain_permit() {
     cl_choose 'Who of the domain may sign in on this computer?' 'Every account of the domain' 'Only the members of one group of the domain' 'Nobody of the domain (local accounts only)' || return 0
     case $CL_PICK in
         0)
-            cl_confirm 'Let every account of the domain sign in here?' || return 0
+            case $J_POLICY:$J_PERMITTED in
+                allow-permitted-logins:?*) text="At the moment only these can: ${J_PERMITTED:0:160}." ;;
+                allow-permitted-logins: | deny-any-login:*) text='At the moment nobody of the domain can.' ;;
+                *) text='' ;;
+            esac
+            cl_confirm 'Let every account of the domain sign in here?' "$text" 'The local accounts of this computer stay as they are. Toolbox > Put it back undoes this.' || return 0
             cl_domain_save "Domain: every account of $J_DOMAIN may sign in" || return 0
             cl_run realm permit --all
             ;;
@@ -25792,7 +28228,8 @@ cl_users_add() {
     else
         cl_users_pw_why
         why=$CL_OUT
-        cl_note WARN 'No password yet' "The account $name is there, but it has no password: nobody can sign in to it with a password yet. P sets one." "${why:+The system did not take the password: $why}"
+        # (given up with Esc: the message at the end says it)
+        [ -z "$why" ] || cl_note WARN 'No password yet' "The account $name is there, but it has no password: nobody can sign in to it with a password yet. P sets one." "The system did not take the password: $why"
     fi
 
     cl_users_own; local own=$CL_OUT
@@ -25960,7 +28397,7 @@ cl_users_admin() {
 
 cl_users_lock() {
     # L: lock an account (no sign-in at all, nothing is deleted) or unlock it again.
-    local i name extra='' kind nopw=0 pw_set=0
+    local i name extra='' kind nopw=0 pw_set=0 why=''
     cl_have usermod || { cl_users_no_tool usermod; return 0; }
     cl_users_pick 'Lock or unlock - whom?' || return 0
     i=$U_PICKED
@@ -26048,12 +28485,14 @@ cl_users_lock() {
             pw_set=1
         else
             cl_users_pw_why
-            [ -z "$CL_OUT" ] || cl_note FAIL 'Password not set' "The system did not take the new password: $CL_OUT"
+            why=$CL_OUT
         fi
     fi
     if cl_users_trial; then cl_users_trial_note; return 0; fi
     if [ "$pw_set" = 1 ]; then
         cl_note OK 'Unlocked' "$name can sign in again, with the new password." 'To undo: L again locks the account.'
+    elif [ -n "$why" ]; then
+        cl_note WARN 'Unlocked, but without a password' "The lock is off, but the system did not take the new password: $why" "$name has no password now: until P sets one, the account can only be used with a key (SSH)." 'To undo: L again locks the account.'
     else
         cl_note OK 'Unlocked' "The lock is off, but $name has no password: until P sets one, the account can only be used with a key (SSH)." 'To undo: L again locks the account.'
     fi
@@ -26226,9 +28665,7 @@ cl_users_remove() {
         if cl_confirm_no "Also delete the folder $home with all its files? This cannot be undone." "$yes" "$no" \
             "The account is removed with Y and with N; only $text on this answer. Esc stops here, and nothing is removed."; then
             delete=1
-        elif [ "$CL_ESC" = 1 ]; then
-            cl_note INFO 'Not removed' 'You left the question with Esc. Nothing was changed.'
-            return 0
+        elif [ "$CL_ESC" = 1 ]; then return 0
         fi
     fi
     if [ "$delete" = 0 ] && [ "$folder" = 'usual' ] && [ "$U_DEL_HOME" = 1 ]; then
@@ -27644,7 +30081,9 @@ cl_services_pick() {
     # cl_services_pick F|R TITLE -> CL_OUT: the service that was chosen. 1: none
     cl_services_choices "$1"
     if [ "${#SV_C_UNIT[@]}" -eq 0 ]; then cl_note INFO 'Nothing to choose' 'There is no service here that this key is meant for. The services that F and R leave alone are named at the end of the page.'; return 1; fi
-    cl_pick "$2" "${SV_C_TEXT[@]}" || return 1
+    # (a list with one line is no choice: the question that follows names the service)
+    CL_PICK=0
+    if [ "${#SV_C_UNIT[@]}" -gt 1 ]; then cl_pick "$2" "${SV_C_TEXT[@]}" || return 1; fi
     CL_OUT=${SV_C_UNIT[CL_PICK]}
 }
 
@@ -27956,24 +30395,18 @@ cl_job_services() {
     local rc
     while :; do
         if ! cl_services_alive; then
-            cl_page_begin 'Services'
-            cl_line INFO 'The part of Linux that starts and watches the services (systemd) does not run here. That is usual in a container and in some set-ups of WSL.'
-            cl_line '' 'So there is nothing that this page could show or change.'
-            cl_page_show 'Esc back'
+            cl_note INFO 'No services to show' 'The part of Linux that starts and watches the services (systemd) does not run here. That is usual in a container and in some set-ups of WSL.' 'So there is nothing that this page could show or change.'
             return 0
         fi
         cl_busy 'Looking at the services of this computer...'
         cl_services_faults; rc=$?
         if [ "$rc" -ne 0 ]; then
-            cl_page_begin 'Services'
-            cl_line '??' 'The list of services could not be read: the system gave no answer. So the toolbox cannot say whether one of them has a fault.'
-            cl_line '' 'Try it again in a minute. If it stays like this, restart the computer.'
-            cl_page_show 'Esc back'
+            cl_note '??' 'The list of services could not be read' 'The system gave no answer. So the toolbox cannot say whether one of them has a fault.' 'Try it again in a minute. If it stays like this, restart the computer.'
             return 0
         fi
         cl_services_read_files
         cl_services_page
-        cl_page_show 'F make a service run   R restart one   U put it back   A all services   Esc back' 'FRUA'
+        cl_page_show 'F make a service run   R restart one   U put back   A all services   Esc back' 'FRUA'
         case $CL_KEY in
             F) cl_services_make ;;
             R) cl_services_restart ;;
@@ -28756,6 +31189,7 @@ cl_events_page() {
             if [[ $EV_END < $old ]]; then
                 cl_line WARN "Nothing recorded $EV_WORDS$narrow. The newest line of the log is from $CL_OUT: that is long ago, so the log may not work any more. The page Services and logs > Services shows whether systemd-journald runs."
             else cl_line INFO "Nothing recorded $EV_WORDS$narrow. The log works: its newest line is from $CL_OUT."; fi
+            if [ "$EV_SPAN" = 7 ]; then cl_line '' 'W shows what is written from now on, line by line.'; else cl_line '' 'T looks further back, up to seven days. W shows what is written from now on, line by line.'; fi
         else cl_line '??' "Nothing was found $EV_WORDS$narrow. When the newest line of the log was written could not be read, so it is not certain that the log works."; fi
     fi
     case $EV_STATE in
@@ -30981,7 +33415,11 @@ cl_lastcheck_page() {
         if [ "${LK_TAG[i]}" = '==' ]; then cl_head "${LK_TEXT[i]}"; else cl_line "${LK_TAG[i]}" "${LK_TEXT[i]}"; fi
     done
     cl_blank
-    [ "$LK_N" = 0 ] || cl_line '' 'O shows the lines to look at as a list. Choose one, and the page that deals with it opens, if the toolbox has one.'
+    case $LK_N in
+        (0) ;;
+        (1) cl_line '' 'O opens the page that deals with the line to look at, if the toolbox has one.' ;;
+        (*) cl_line '' 'O shows the lines to look at as a list. Choose one, and the page that deals with it opens, if the toolbox has one.' ;;
+    esac
     cl_line '' 'Open this page about half an hour before you start, so that there is still time for N. The page itself changes nothing.'
     cl_line '' 'On CloudShare: is a port entered under "Allowed TCP Ports" (Edit Networks)? Then ONLY the ports in that list get in, and nothing on this computer shows it. Every port of the demo must be in the list, for example 22 for SSH.'
     cl_pkg_tool
@@ -31001,9 +33439,12 @@ cl_lastcheck_open() {
         items+=("${LK_TEXT[i]}"); at+=("$i")
     done
     [ "${#items[@]}" -gt 0 ] || return 1
-    CL_PICK_START=$first
-    cl_pick 'Which line?' "${items[@]}" || return 1
-    i=${at[CL_PICK]}
+    i=${at[0]}
+    if [ "${#items[@]}" -gt 1 ]; then
+        CL_PICK_START=$first
+        cl_pick 'Which line?' "${items[@]}" || return 1
+        i=${at[CL_PICK]}
+    fi
     if [ -z "${LK_PAGE[i]}" ]; then cl_note "${LK_TAG[i]}" 'The toolbox has no page for this' "${LK_TEXT[i]}"; return 1; fi
     "${LK_PAGE[i]}"
     return 0
@@ -32383,7 +34824,8 @@ cl_disk_biggest() {
         cl_disk_short "${D_FS_MNT[n]}" 60
         names+=("$CL_OUT")
     done
-    cl_pick 'Biggest folders: in which file system?' "${names[@]}" || return 0
+    CL_PICK=0
+    if [ "${#names[@]}" -gt 1 ]; then cl_pick 'Biggest folders: in which file system?' "${names[@]}" || return 0; fi
     mnt=${D_FS_MNT[CL_PICK]}
     cl_disk_short "$mnt" 40
     show=$CL_OUT
@@ -33091,9 +35533,10 @@ cl_time_why_silent() {
 }
 
 cl_time_trial() {
-    # 0 in a trial run (CL_DRYRUN): nothing was changed, so there is nothing to wait for and nothing to report.
+    # cl_time_trial [JOIN] - 0 in a trial run (CL_DRYRUN): nothing was changed, so there is nothing to wait for and nothing to report.
+    # JOIN: a join to a domain is under way, and it goes on without a word.
     [ "$CL_DRYRUN" = 1 ] || return 1
-    cl_note INFO 'Trial run' 'Nothing was changed.'
+    [ -n "${1:-}" ] || cl_note INFO 'Trial run' 'Nothing was changed.'
     return 0
 }
 
@@ -33294,7 +35737,7 @@ cl_time_sync_on() {
         cl_note FAIL 'Not switched on' "The system did not switch synchronising on${CL_OUT:+: $CL_OUT}" "$text" 'Every step is in the log (Toolbox > What the toolbox did).'
         return 0
     fi
-    cl_time_trial && return 0
+    cl_time_trial "$Z_JOIN" && return 0
     cl_busy "Waiting for a time server to answer (up to $Z_WAIT seconds)..."
     cl_time_wait
     cl_time_read
@@ -33314,6 +35757,8 @@ cl_time_sync_on() {
         server=$CL_OUT
         if [ "$Z_ANSWERED" = 1 ] && [ -n "$server" ]; then text="The clock of this computer is synchronised with the time server $server."
         else text="The time service${Z_SVC_TEXT:+ ($Z_SVC_TEXT)} is switched on, and the system counts the clock as synchronised."; fi
+        # (in the middle of a join there is nothing to read here: it measures the clock again and goes on)
+        if [ -n "$Z_JOIN" ]; then cl_log INFO "synchronising is on: $text"; return 0; fi
         cl_note OK 'Synchronising is on' "$text Local time: ${Z_LOCAL:-not readable}." 'From now on the time service starts by itself with the computer.'
     elif [ "$Z_HEARD" = 1 ]; then
         text='The time service keeps asking by itself, and the page shows it when that changes.'
@@ -33321,6 +35766,7 @@ cl_time_sync_on() {
         cl_note WARN 'Switched on, but no time server is followed yet' "$Z_WHY" "$text"
     elif [ "$Z_VERDICT" = 'WARN' ]; then
         cl_note WARN 'Switched on, but no time server answered yet' "$Z_WHY" "The time service keeps trying by itself. $keeps"
+    elif [ -n "$Z_JOIN" ]; then cl_log INFO 'synchronising is on, and the system does not say yet whether the clock is right'
     else
         cl_note INFO 'Switched on' 'Synchronising is switched on. The system did not say whether the clock is synchronised yet; the page shows it when it does.'
     fi
@@ -33370,8 +35816,8 @@ cl_time_servers_off() {
 }
 
 cl_time_servers_report() {
-    # cl_time_servers_report SERVERS SINCE - after the time service was started again with the person's own
-    # servers: says which server answered, or that none did and what to check.
+    # cl_time_servers_report SERVERS SINCE [JOIN] - after the time service was started again with the person's own
+    # servers: says which server answered, or that none did and what to check. JOIN: a join is under way, and it goes on without a word when all is well.
     local servers=$1 since=$2 server='' why='' text='' from="from: $1" named=" ($1)"
     local check='What to check: the name or address (can this computer find it?); that the server is switched on and gives out the time; that port 123 (UDP) is open between this computer and the server.'
     local stays='The change stays: this computer keeps asking, and the page Time and time zone shows it when a server answers. To go back to how it was: Toolbox > Put it back.'
@@ -33380,6 +35826,7 @@ cl_time_servers_report() {
     server=$CL_OUT
     if [ "$Z_ANSWERED" = 1 ] && [ -n "$server" ]; then
         if cl_time_one_of "$servers"; then
+            if [ -n "${3:-}" ]; then cl_log INFO "the clock is synchronised with $server (for the join)"; return 0; fi
             cl_note OK 'The time server answered' "This computer now gets its time from $server.${Z_DIFF:+ When it answered, the clock differed from it by $Z_DIFF.}" "Local time: ${Z_LOCAL:-not readable}." 'To go back to how it was: Toolbox > Put it back.'
         else
             # a name of any length can come from the network: the whole of it is on the page
@@ -33534,11 +35981,11 @@ RootDistanceMaxSec=$Z_TRUST"}"; then
         cl_note FAIL 'The time service did not start again' "Your time servers are written, but the time service could not be started again${CL_OUT:+: $CL_OUT}" 'To go back to how it was: Toolbox > Put it back. If the page Time and time zone then shows synchronising as switched off, S there switches it on again.'
         return 0
     fi
-    cl_time_trial && return 0
+    cl_time_trial "${2:-}" && return 0
     cl_busy "Waiting for a time server to answer (up to $Z_WAIT seconds)..."
     cl_time_wait
     cl_time_read
-    cl_time_servers_report "$servers" "$since"
+    cl_time_servers_report "$servers" "$since" "${2:-}"
     return 0
 }
 
@@ -36977,6 +39424,7 @@ P_HELD=''                                           # packages that somebody hol
 P_PKGS=()                                           # what waits, by the names of dnf: with the kind of processor
 P_DA_UNIT=''; P_DA_GET=0; P_DA_WIDE=1; P_DA_BOOT='never'     # dnf-automatic, see cl_updates_dnf_auto
 P_COUNT=''
+P_JUST=''                                              # what a key of this page has just done, for its first line ('': nothing, or a message has said it)
 P_SEC=''
 P_NOTED=''                                          # how many of them have a note that says whether they are for security (Red Hat)
 P_COUNT_BY=''
@@ -37156,6 +39604,26 @@ cl_updates_fetch() {
     return 0
 }
 
+cl_updates_own_said() {
+    # cl_updates_own_said TEXT -> CL_OUT: what the package program of a system with neither apt nor dnf said about its error: the last two lines that name one,
+    # else its last two lines. '' when it said nothing
+    local line
+    local -a bad=() all=()
+    while IFS= read -r line; do
+        cl_trim "$line"; line=$CL_OUT
+        # (the text comes from the log: without the lines of the toolbox itself)
+        [ -n "$line" ] && [[ ! $line =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9:]{8}\ \[ ]] || continue
+        all+=("$line")
+        [[ ! ${line,,} =~ error|fail|cannot|could\ not|not\ found|problem|conflict|unable ]] || bad+=("$line")
+    done <<<"$(tail -n 200 <<<"$1")"
+    [ "${#bad[@]}" -gt 0 ] || bad=(${all[@]+"${all[@]}"})
+    CL_OUT=''
+    [ "${#bad[@]}" -gt 0 ] || return 0
+    line=${bad[${#bad[@]} - 1]}
+    [ "${#bad[@]}" -lt 2 ] || line="${bad[${#bad[@]} - 2]}  $line"
+    cl_hide "$line"; cl_clean "${CL_OUT:0:300}"
+}
+
 cl_updates_why() {
     # cl_updates_why EXIT_CODE TEXT STEP - why did the package tool not do its work? STEP: list (reading the list
     # again) or install. -> P_WHY: '' (nothing wrong found), broken, lock, remove, space, clock, time, stale, pkg,
@@ -37167,7 +39635,7 @@ cl_updates_why() {
         [ "$rc" -ne 0 ] || return 0
         P_WHY='other'
         cl_pkg_own_why "$text" "$rc"
-        [[ $CL_OUT != *' cannot read.' ]] || CL_OUT="The package tool ($CL_PKG_OWN) stopped with an error (code $rc). Its lines say why."
+        if [[ $CL_OUT == *' cannot read.' ]]; then cl_updates_own_said "$text"; CL_OUT="The package tool ($CL_PKG_OWN) stopped with an error (code $rc).${CL_OUT:+ It said:  $CL_OUT}"; fi
         return 0
     fi
     if [ "$P_DNF" = 1 ]; then
@@ -37391,6 +39859,8 @@ cl_updates_own_report() {
     if [ "$P_REBOOT" = 1 ]; then n='The computer now waits for a restart: the new parts only take effect after it. Press R on the page when it suits.'
     elif [ -n "$P_REBOOT" ]; then n='No restart is needed.'
     else n='Whether a restart is needed could not be read. When the kernel is among the updates, it takes one.'; fi
+    # (what the package tool itself said about a restart is not known any more when the page is read again)
+    if [ "$kind" = 'OK' ]; then cl_updates_just "$text${more:+ $more} ${n/ Press R on the page when it suits./ R restarts it.}"; return 0; fi
     cl_note "$kind" "$title" "$text" "$more" "$n"
 }
 
@@ -37431,7 +39901,7 @@ cl_updates_own_refresh() {
     cl_updates_said; said=$CL_OUT
     cl_show_end 'Done. The next screen says how it went.'
     if [ "$rc" -ne 0 ]; then
-        cl_pkg_own_why "$said" "$rc"
+        cl_updates_why "$rc" "$said" list
         text='The list on this computer stays as it is.'
         [[ $said != *'Some of the repositories have not been refreshed'* ]] || text='Some package sources did answer, so parts of the list may have been renewed. The rest stays as it was.'
         cl_note FAIL 'The list was not read again' "$CL_OUT" "$text" "Every line the package tool printed is in the log: $CL_LOG"
@@ -37440,10 +39910,7 @@ cl_updates_own_refresh() {
     fi
     cl_busy 'Looking again at what waits...'
     cl_updates_read
-    if [ -z "$P_COUNT" ]; then text="How many updates wait could not be counted. $P_NOWHY"
-    elif [ "$P_COUNT" = 0 ]; then text='No updates wait.'
-    else cl_updates_count_text; text="$CL_OUT U installs what waits."; fi
-    cl_note OK 'The list was read again' "$text"
+    cl_updates_just 'The list of updates was read again.'
 }
 
 cl_updates_dnf() {
@@ -37977,10 +40444,17 @@ cl_updates_read() {
 
 # ---- the page ---------------------------------------------------------------------------
 
+cl_updates_just() {
+    # cl_updates_just TEXT - a key of this page did its work, and all went well: the next page says so in its first line. A message would only stand in the way until somebody presses Enter
+    P_JUST=$1
+    cl_log INFO "done: $1"
+}
+
 cl_updates_page() {
     # Builds the page from what cl_updates_read found.
     local n=${#P_ATTN[@]} text date row i shown total
     cl_page_begin 'Updates and software'
+    [ -z "$P_JUST" ] || cl_line OK "$P_JUST"
     if [ "$n" -gt 1 ]; then
         cl_updates_join "${P_ATTN[@]}"
         cl_line WARN "${CL_OUT^}. The lines below say what to do."
@@ -38261,9 +40735,9 @@ cl_updates_install_report() {
     if [ -n "$left" ] && [ "$left" -gt 0 ]; then
         cl_updates_held_why "$said2"
         if [ "$left" -eq 1 ]; then text+=" 1 update still waits. $CL_OUT"; else text+=" $left updates still wait. $CL_OUT"; fi
-    elif [ -n "$left" ] && [ "$n" != 0 ]; then
-        text+=' Nothing waits any more.'
     fi
+    if [ "$state" = 'ok' ]; then cl_updates_just "$text"; return 0; fi
+    if [ "$left" = 0 ] && [ "$n" != 0 ]; then text+=' Nothing waits any more.'; fi
     parts+=("$text")
     if [ "$P_REBOOT" = 1 ]; then parts+=('The computer now waits for a restart: the new parts only take effect after it. Press R on the page when it suits.')
     elif [ -n "$P_REBOOT" ]; then parts+=('No restart is needed.')
@@ -38409,10 +40883,7 @@ cl_updates_refresh_report() {
         cl_updates_count_text
         if [ "$P_COUNT" -eq 1 ]; then text="$CL_OUT U installs it."; else text="$CL_OUT U installs them."; fi
     fi
-    if [ "$state" = 'ok' ]; then
-        cl_note OK 'The list was read again' "$text"
-        return 0
-    fi
+    if [ "$state" = 'ok' ]; then cl_updates_just 'The list of updates was read again.'; return 0; fi
     parts+=("The list could not be read from every package source${hosts:+ (trouble with: $hosts)}. For those the old part of the list stays in use.")
     if [ "$why" = 'other' ]; then parts+=("$reason"); fi
     parts+=("As far as the list goes now: $text")
@@ -38492,7 +40963,7 @@ cl_updates_tools_report() {
     done
     if [ "${#still[@]}" -eq 0 ]; then
         cl_updates_join ${got[@]+"${got[@]}"}
-        cl_note OK 'Installed' "On this computer now: $CL_OUT."
+        cl_updates_just "Installed: $CL_OUT."
         return 0
     fi
     cl_updates_join "${still[@]}"
@@ -38526,7 +40997,7 @@ cl_updates_tools_report() {
             cl_updates_last_code "$said" ''
             if [ -n "$CL_OUT" ]; then cl_updates_why "$CL_OUT" "$said" install; fi
         fi
-        [ -n "$CL_OUT" ] || CL_OUT='The package tool did not install them. Its lines say why.'
+        [ -n "$CL_OUT" ] || CL_OUT='The package tool did not install them. Its lines in the log say why.'
         parts+=("$CL_OUT")
     fi
     if [ "${#got[@]}" -gt 0 ]; then
@@ -38631,6 +41102,7 @@ cl_updates_tools_done() {
 
 cl_updates_tools() {
     # T: installs the usual tools that are missing.
+    local CL_PKG_SAYS=1                                     # (cl_updates_tools_report says the reason, also after a second try)
     local i n rc list='' names='' size question left='' more='The list of updates is read again first when it is older than a day; nothing else is changed. Put it back cannot undo this, but the package tool can remove a tool again later.'
     local -a pkgs=()
     P_FRESH=1
@@ -38727,7 +41199,7 @@ cl_updates_restart() {
 }
 
 cl_job_updates() {
-    P_FRESH=0
+    P_FRESH=0; P_JUST=''
     while :; do
         if [ "$P_FRESH" != 1 ]; then
             cl_busy 'Asking the package tool what waits...'
@@ -38735,7 +41207,8 @@ cl_job_updates() {
         fi
         P_FRESH=0
         cl_updates_page
-        cl_page_show 'U install updates   C read list again   T usual tools   R restart   Esc back' 'UCTR'
+        cl_page_show 'U install updates   C read again   T tools   R restart the computer   Esc back' 'UCTR'
+        P_JUST=''
         case $CL_KEY in
             U) cl_updates_install ;;
             C) cl_updates_refresh ;;
@@ -59388,21 +61861,24 @@ cl_command_place() {
         *:/usr/bin:*) ;;
         *) return 0 ;;
     esac
-    if [ -f /usr/local/bin/cyberlab ] && [ ! -f /usr/bin/cyberlab ]; then CL_COMMAND_SEEN=0; return 0; fi
+    # (another program with that name there is nothing of the toolbox, and sudo does not find it either)
+    if [ ! -f /usr/bin/cyberlab ] && grep -q "^CL_NAME='CyberLAB Toolbox" -- /usr/local/bin/cyberlab 2>/dev/null; then CL_COMMAND_SEEN=0; return 0; fi
     CL_COMMAND_PATH='/usr/bin/cyberlab'
     return 0
 }
 
 cl_job_putback() {
     # Lists what the toolbox changed and puts one of it back.
-    local i warn
+    local i warn text first=1
     local -a items=()
     while :; do
         cl_undo_list
         if [ "${#CL_U_DIR[@]}" -eq 0 ]; then
-            cl_note INFO 'Put it back' 'There is nothing to put back: the toolbox has not changed a file on this computer yet (or everything is back already).'
+            # (behind the last one the message about it has said all there is to say)
+            [ "$first" = 0 ] || cl_note INFO 'Put it back' 'There is nothing to put back: the toolbox has not changed a file on this computer yet (or everything is back already).'
             return 0
         fi
+        first=0
         items=()
         for i in "${!CL_U_DIR[@]}"; do items+=("${CL_U_WHEN[i]}  ${CL_U_TEXT[i]}"); done
         cl_pick 'Put it back - choose what to undo (newest first)' "${items[@]}" || return 0
@@ -59416,14 +61892,21 @@ cl_job_putback() {
             [ "$CL_TESTMODE" = 1 ] && return 0
             continue
         fi
-        if ! cl_confirm_no "Put this back?  ${CL_U_TEXT[i]}" "The files that the toolbox changed on ${CL_U_WHEN[i]} get their old content again. Anything changed in those files since then is lost too." "$warn"; then
+        # (not every change is one of a file: then the page's own sentence says what happens)
+        text=''
+        if [ -s "${CL_U_DIR[i]}/files.tsv" ]; then text="The files that the toolbox changed on ${CL_U_WHEN[i]} get their old content again. Anything changed in those files since then is lost too."
+        elif [ -z "$warn" ]; then text="What the toolbox changed on ${CL_U_WHEN[i]} is taken back."; fi
+        if ! cl_confirm_no "Put this back?  ${CL_U_TEXT[i]}" "$text" "$warn"; then
             [ "$CL_TESTMODE" = 1 ] && return 0
             continue
         fi
         cl_busy 'Putting it back...'
         cl_put_back "${CL_U_DIR[i]}"
         case $? in
-            0) cl_note OK 'Put back' "${CL_U_TEXT[i]}" 'The old settings are in use again.' ;;
+            0)
+                if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'
+                else cl_note OK 'Put back' "${CL_U_TEXT[i]}" 'The old settings are in use again.'; fi
+                ;;
             2) cl_note INFO 'Not put back' "$CL_OUT" ;;
             *) cl_note FAIL 'Not everything is back' "$CL_OUT" "The saved copies are still in ${CL_U_DIR[i]}/files (the list of names is in files.tsv there)." ;;
         esac
@@ -59446,90 +61929,129 @@ cl_command_take() {
     return 0
 }
 
+cl_command_install() {
+    # cl_command_install VERSION KEEP [FILE] - copies the toolbox that runs here to its place as the command. KEEP: what is there now, in words, when a copy of it has to be kept for
+    # "Put it back". FILE: the command from before at another place, which goes afterwards
+    local mine=$1 keep=$2 old=${3:-} tmp='' copy='' text=''
+    local -a files=("$CL_COMMAND_PATH")
+    [ -z "$old" ] || files+=("$old")
+    # copied and looked at first: when that does not work, nothing has changed and no record is left behind
+    if ! tmp=$(mktemp -d 2>/dev/null) || [ -z "$tmp" ]; then
+        cl_note FAIL 'Not installed' 'A folder for the copy could not be made. Is the disk full? See Disk space.'
+        return 0
+    fi
+    if ! cl_command_take "$tmp"; then
+        rm -rf -- "${tmp:?}"
+        cl_note FAIL 'Not installed' "The toolbox file could not be copied: $CL_OUT" 'Nothing was changed.'
+        return 0
+    fi
+    copy=$CL_OUT
+    if [ -n "$keep" ]; then
+        # something else is there: keep it first
+        if ! { cl_undo_begin command "The cyberlab command: version $mine installed over $keep" && cl_undo_save "${files[@]}" && cl_undo_end; }; then
+            cl_undo_drop
+            rm -rf -- "${tmp:?}"
+            cl_note FAIL 'Not installed' 'The copy of the file that is there now could not be saved, so nothing was changed.'
+            return 0
+        fi
+        text="It took the place of $keep. A copy of that is kept: Toolbox > Put it back."
+    fi
+    if cl_run install -m 0755 -o root -g root -- "$copy" "$CL_COMMAND_PATH"; then
+        [ -z "$old" ] || cl_run rm -f -- "$old"
+        rm -rf -- "${tmp:?}"
+        if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+        cl_note OK 'Installed' "From now on, anybody on this computer who may use sudo starts the toolbox by typing:  sudo cyberlab" "$text" "The file is $CL_COMMAND_PATH. To take it away again: Toolbox > The cyberlab command."
+    else
+        rm -rf -- "${tmp:?}"
+        cl_note FAIL 'Not installed' "The file could not be written: $CL_OUT"
+    fi
+    return 0
+}
+
+cl_command_remove() {
+    # cl_command_remove SAME - takes the command away. SAME 1: the file that the toolbox was started from is the same, so no copy has to be kept
+    local same=$1 self=0 text='' said='The toolbox file you started from is still there.'
+    [ -n "$CL_SELF" ] || said=''
+    # (started with the command itself: this window runs from the file that goes, and there may be no other one on this computer)
+    if [ "$CL_SELF" = "$CL_COMMAND_PATH" ]; then
+        self=1; same=0
+        text='You have started the toolbox with this command. This window goes on until you leave it. To start the toolbox again after that, you need the file cyberlab-toolbox.sh or a new download.'
+        said='As long as this window is open, Toolbox > Put it back brings the command back.'
+    fi
+    cl_confirm_no "Remove the command $CL_COMMAND_PATH?" 'Only the command is removed. The log and the saved copies for "Put it back" stay.' "$text" || return 0
+    if [ "$self" = 1 ] && [ "$CL_DRYRUN" != 1 ]; then
+        if ! cl_keep_copy; then cl_note FAIL 'Not removed' "The copy that this window needs could not be saved in $CL_STATE_DIR. Is the disk full? See Disk space." 'Nothing was changed.'; return 0; fi
+    fi
+    if [ "$same" != 1 ]; then
+        if ! { cl_undo_begin command "The cyberlab command removed" && cl_undo_save "$CL_COMMAND_PATH" && cl_undo_end; }; then
+            cl_undo_drop
+            cl_note FAIL 'Not removed' 'The copy of the file could not be saved, so nothing was changed.'
+            return 0
+        fi
+    fi
+    if ! cl_run rm -f -- "$CL_COMMAND_PATH"; then cl_note FAIL 'Not removed' "$CL_OUT"
+    elif [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'
+    else
+        [ "$self" = 0 ] || CL_SELF="$CL_STATE_DIR/toolbox.sh"
+        cl_note OK 'Removed' "The command cyberlab is gone.${said:+ $said}"
+    fi
+    return 0
+}
+
 cl_job_command() {
-    # Installs (or removes) the short command "cyberlab".
-    local have=0 same=0 other='' detail='' mine='' tmp='' copy='' confirm='cl_confirm'
-    # the version of the file that I installs: after an update without a new start it is newer than what runs here
+    # The short command "cyberlab". It has no page: where it is not installed yet, one question; where it is, a short list of what can be done with it.
+    local other='' same=0 mine='' old='' title older=0
+    local -a kinds=() lines=()
+    # the version of the file that gets installed: after an update without a new start it is newer than what runs here
     if [ -n "$CL_SELF" ]; then mine=$(sed -n "s/^CL_VERSION='\([0-9A-Za-z._-]*\)'.*/\1/p" "$CL_SELF" 2>/dev/null | head -n 1); fi
     [ -n "$mine" ] || mine=$CL_VERSION
-    cl_page_begin 'The cyberlab command'
     cl_command_place
-    if [ -f "$CL_COMMAND_PATH" ]; then
-        have=1
-        if [ -n "$CL_SELF" ] && cmp -s -- "$CL_SELF" "$CL_COMMAND_PATH"; then same=1; fi
+    if [ ! -f "$CL_COMMAND_PATH" ]; then
+        cl_command_can || return 0
+        cl_confirm 'Install the command cyberlab?' 'Then anybody on this computer who may use sudo starts the toolbox by typing:  sudo cyberlab' "A copy of this toolbox (version $mine) goes to $CL_COMMAND_PATH. Toolbox > The cyberlab command takes it away again." || return 0
+        cl_command_install "$mine" ''
+        return 0
     fi
-    cl_line '' 'With the command installed, anybody on this computer who may use sudo starts the toolbox by typing:  sudo cyberlab'
-    cl_blank
-    if [ "$have" = 1 ] && [ "$same" = 1 ]; then cl_line OK "Installed: $CL_COMMAND_PATH (this version, $mine)."
-    elif [ "$have" = 1 ]; then
-        other=$(sed -n "s/^CL_VERSION='\([0-9A-Za-z._-]*\)'.*/\1/p" "$CL_COMMAND_PATH" 2>/dev/null | head -n 1)
-        if [ -n "$other" ] && grep -q "^CL_NAME='CyberLAB Toolbox" -- "$CL_COMMAND_PATH" 2>/dev/null; then
-            cl_line WARN "Installed, but not this copy: $CL_COMMAND_PATH is version $other, this one is $mine. I installs this one over it."
-            detail="The command that is there now (version $other) is replaced. A copy of it is kept first: Toolbox > Put it back."
-        else
-            other=''
-            cl_line WARN "A file called $CL_COMMAND_PATH is there already, and it is not this toolbox. I would replace it."
-            detail="The file that is there now is NOT this toolbox. It is replaced. A copy of it is kept first: Toolbox > Put it back."
-            confirm='cl_confirm_no'
-        fi
-    else cl_line INFO 'Not installed yet.'; fi
-    if [ "$have" = 1 ] && [ "$CL_COMMAND_SEEN" = 0 ]; then
-        cl_line WARN "sudo on this computer does not look for programs in the folder of $CL_COMMAND_PATH, so \"sudo cyberlab\" is not found. Remove the command with R and install it again with I: it then goes to /usr/bin, where sudo finds it."
+    if [ -n "$CL_SELF" ] && cmp -s -- "$CL_SELF" "$CL_COMMAND_PATH"; then same=1; fi
+    if grep -q "^CL_NAME='CyberLAB Toolbox" -- "$CL_COMMAND_PATH" 2>/dev/null; then other=$(sed -n "s/^CL_VERSION='\([0-9A-Za-z._-]*\)'.*/\1/p" "$CL_COMMAND_PATH" 2>/dev/null | head -n 1); fi
+    # (the toolbox was started with the command itself, or it is the same file)
+    if [ "$CL_SELF" = "$CL_COMMAND_PATH" ]; then same=1; fi
+    if [ "$same$other" = 0 ]; then
+        cl_command_can || return 0
+        cl_confirm_no 'Install the command cyberlab over another file?' "There is a file $CL_COMMAND_PATH already, and it is NOT this toolbox. It would be replaced. A copy of it is kept first: Toolbox > Put it back." 'After that, anybody on this computer who may use sudo starts the toolbox by typing:  sudo cyberlab' || return 0
+        cl_command_install "$mine" 'another file'
+        return 0
     fi
-    if [ "$have" = 1 ]; then cl_page_show 'I install this version   R remove the command   Esc back' 'IR'
-    else cl_page_show 'I install the command   Esc back' 'I'; fi
-    case $CL_KEY in
-        I)
-            if [ -z "$CL_SELF" ] || [ ! -f "$CL_SELF" ]; then
-                cl_note FAIL 'Cannot install' 'The toolbox was not started from a file, so there is nothing to copy. Save it as a file first (cyberlab-toolbox.sh) and start it with: sudo bash cyberlab-toolbox.sh'
-                return 0
-            fi
-            if [ "$CL_SELF" = "$CL_COMMAND_PATH" ]; then cl_note OK 'Already installed' "You started the toolbox with the command itself ($CL_COMMAND_PATH)."; return 0; fi
-            if [ "$same" = 1 ]; then cl_note OK 'Already installed' "$CL_COMMAND_PATH is this version already. Nothing was changed."; return 0; fi
-            "$confirm" "Install the command $CL_COMMAND_PATH?" 'A copy of this toolbox is put there. After that, anybody on this computer who may use sudo starts it by typing:  sudo cyberlab' "$detail" || return 0
-            # copied and looked at first: when that does not work, nothing has changed and no record is left behind
-            if ! tmp=$(mktemp -d 2>/dev/null) || [ -z "$tmp" ]; then
-                cl_note FAIL 'Not installed' 'A folder for the copy could not be made. Is the disk full? See Disk space.'
-                return 0
-            fi
-            if ! cl_command_take "$tmp"; then
-                rm -rf -- "${tmp:?}"
-                cl_note FAIL 'Not installed' "The toolbox file could not be copied: $CL_OUT" 'Nothing was changed.'
-                return 0
-            fi
-            copy=$CL_OUT
-            if [ "$have" = 1 ]; then
-                # something else is there: keep it first
-                if ! { cl_undo_begin command "The cyberlab command: version $mine installed over ${other:+version }${other:-another file}" && cl_undo_save "$CL_COMMAND_PATH" && cl_undo_end; }; then
-                    cl_undo_drop
-                    rm -rf -- "${tmp:?}"
-                    cl_note FAIL 'Not installed' 'The copy of the file that is there now could not be saved, so nothing was changed.'
-                    return 0
-                fi
-            fi
-            if cl_run install -m 0755 -o root -g root -- "$copy" "$CL_COMMAND_PATH"; then
-                rm -rf -- "${tmp:?}"
-                cl_note OK 'Installed' "From now on:  sudo cyberlab" "The file is $CL_COMMAND_PATH. To take it away again: Toolbox > The cyberlab command > R."
-            else
-                rm -rf -- "${tmp:?}"
-                cl_note FAIL 'Not installed' "The file could not be written: $CL_OUT"
-            fi
-            ;;
-        R)
-            cl_confirm_no "Remove the command $CL_COMMAND_PATH?" 'Only the command is removed. The log and the saved copies for "Put it back" stay.' || return 0
-            if [ "$same" != 1 ]; then
-                # not the copy that is running: keep it, so that it can be put back
-                if ! { cl_undo_begin command "The cyberlab command removed" && cl_undo_save "$CL_COMMAND_PATH" && cl_undo_end; }; then
-                    cl_undo_drop
-                    cl_note FAIL 'Not removed' 'The copy of the file could not be saved, so nothing was changed.'
-                    return 0
-                fi
-            fi
-            if cl_run rm -f -- "$CL_COMMAND_PATH"; then cl_note OK 'Removed' 'The command cyberlab is gone. The toolbox file you started from is still there.'
-            else cl_note FAIL 'Not removed' "$CL_OUT"; fi
+    title="The command cyberlab is installed: version $other"
+    if [ "$same" = 1 ]; then title="The command cyberlab is installed: this version ($mine)"
+    elif [ -z "$CL_SELF" ]; then :                       # (not started from a file: there is nothing to copy)
+    elif cl_update_newer "$other" "$mine"; then older=1; title="The command cyberlab is installed: version $other, newer than this one"
+    else kinds+=(install); lines+=("Install this version ($mine) over it"); fi
+    if [ "$CL_COMMAND_SEEN" = 0 ]; then
+        # (it lies in a folder where sudo of this computer does not look for programs)
+        title="The command cyberlab is here, but sudo does not find it"; kinds=(install); lines=('Install it where sudo finds it: then "sudo cyberlab" works')
+        old=$CL_COMMAND_PATH
+    fi
+    if [ "$older" = 1 ] && [ -z "$old" ]; then kinds=(leave install remove); lines=('Leave it as it is' "Put this older version ($mine) in its place" 'Remove it')
+    elif [ "${#kinds[@]}" -eq 0 ]; then kinds=(leave remove); lines=('Leave it as it is' 'Remove it'); else kinds+=(remove leave); lines+=('Remove it' 'Leave it as it is'); fi
+    cl_choose "$title" "${lines[@]}" || return 0
+    case ${kinds[CL_PICK]} in
+        remove) cl_command_remove "$same" ;;
+        install)
+            cl_command_can || return 0
+            [ "$older" = 0 ] || cl_confirm_no "Put the older version $mine in the place of $other?" 'Everybody on this computer then starts the older one with:  sudo cyberlab' 'A copy of the newer one is kept: Toolbox > Put it back.' || return 0
+            [ -z "$old" ] || CL_COMMAND_PATH='/usr/bin/cyberlab'
+            if [ "$same" = 1 ]; then cl_command_install "$mine" '' "$old"; else cl_command_install "$mine" "version $other" "$old"; fi
             ;;
     esac
     return 0
+}
+
+cl_command_can() {
+    # 0 when there is a file that can be copied
+    if [ -n "$CL_SELF" ] && [ -f "$CL_SELF" ]; then return 0; fi
+    cl_note FAIL 'Cannot install' 'The toolbox was not started from a file, so there is nothing to copy. Save it as a file first (cyberlab-toolbox.sh) and start it with: sudo bash cyberlab-toolbox.sh'
+    return 1
 }
 
 cl_job_log() {
@@ -59617,6 +62139,7 @@ VN_FRESH=0                      # 1: nothing can be replaced, but the command cy
 VN_READY=''                     # a file that is that version (or a newer one) already, and which version it is
 VN_READY_V=''
 VN_SKIP=()                      # sentences about files that are left alone
+VN_FAILED=''                    # why the update did not work, a sentence: the page then shows the way by hand
 VN_FOOT=''                      # the keys of the page
 VN_KEYS=''
 
@@ -59856,6 +62379,7 @@ cl_update_download() {
         if cl_update_check "$file" "$VN_PUBLIC"; then cl_log INFO "downloaded and checked: version $VN_PUBLIC"; return 0; fi
     else
         cl_update_why "${codes[0]}"
+        VN_KIND='newer'     # (that much is known already)
         CL_OUT="The download did not work: $VN_WHY."
     fi
     cl_log WARN "download not used: $CL_OUT"
@@ -60033,23 +62557,22 @@ cl_update_record() {
 }
 
 cl_update_do() {
-    # Key U: download, check, ask, keep the old files, replace them, offer to start the new version.
+    # There is a newer version, and this computer can have it. One question; then download, check, keep the old files, replace them, offer to start the new version.
+    # 1: it did not work, VN_FAILED = why
     local i files='' question record='' start='' good='' bad=''
-    cl_busy "Downloading version $VN_PUBLIC and checking it..."
-    if ! cl_update_download; then
-        cl_note FAIL 'Not updated' "$CL_OUT" "Nothing was changed: the toolbox is still version $CL_VERSION."
-        return 0
-    fi
     for i in "${!VN_T_FILE[@]}"; do files+="${files:+$'\n'}${VN_T_FILE[i]} (${VN_T_TEXT[i]})"; done
-    if [ "$VN_FRESH" = 1 ]; then question="Install version $VN_PUBLIC as the command cyberlab?"
-        files="This file is made: ${VN_T_FILE[0]}"$'\n'"After that, anybody on this computer who may use sudo starts the toolbox with:  sudo cyberlab"$'\n'"${VN_SKIP[*]}"
+    if [ "$VN_FRESH" = 1 ]; then
+        question="Install version $VN_PUBLIC as the command cyberlab?"
+        files="This file is made: ${VN_T_FILE[0]}"$'\n'"After that, anybody on this computer who may use sudo starts the toolbox with:  sudo cyberlab"
     else
-        question="Replace the toolbox by version $VN_PUBLIC?"
+        question="Update the toolbox to version $VN_PUBLIC?"
         files=$'These files are replaced:\n'"$files"
     fi
-    if ! cl_confirm "$question" "$files" "The new version was downloaded and checked. Toolbox > Put it back undoes this."; then
-        cl_update_clean
-        return 0
+    cl_confirm "$question" "There is a newer version. Yours is $CL_VERSION, on GitHub is $VN_PUBLIC." "$files" "${VN_SKIP[*]-}" 'It is downloaded and checked first. Toolbox > Put it back undoes this.' || return 0
+    cl_busy "Downloading version $VN_PUBLIC and checking it..."
+    if ! cl_update_download; then
+        VN_FAILED=$CL_OUT
+        return 1
     fi
     cl_busy "Putting version $VN_PUBLIC in place..."
     if ! cl_update_record; then
@@ -60069,35 +62592,35 @@ cl_update_do() {
         # nothing was written: no record of it either
         CL_UNDO_DIR=$record
         cl_undo_drop
-        cl_note INFO 'Trial run' 'Nothing was changed. The log says what would have been done.'
-        cl_update_start "$start"
+        cl_update_start "$start" '' 'Trial run: nothing was changed. The log says what would have been done.'
         return 0
     fi
     if [ -z "$good" ]; then
         # nothing changed, so there is nothing to put back either
         CL_UNDO_DIR=$record
         cl_undo_drop
-        cl_note FAIL 'Not updated' $'The new version could not be written:\n'"$bad" "Nothing was changed: the toolbox is still version $CL_VERSION."
-        return 0
+        VN_FAILED="The new version could not be written: ${bad//$'\n'/; }."
+        return 1
     fi
     cl_update_note ''
     if [ -n "$bad" ]; then
         cl_note WARN 'Only partly updated' "Version $VN_PUBLIC is now here:"$'\n'"$good" $'This file could not be written and is still the old version:\n'"$bad"
-    else cl_note OK 'Updated' "Version $VN_PUBLIC is now here:"$'\n'"$good" 'To go back to the version from before: Toolbox > Put it back.'; fi
-    cl_update_start "$start"
+        cl_update_start "$start"
+        return 0
+    fi
+    cl_update_start "$start" '' "The update is done. Version $VN_PUBLIC is now here:"$'\n'"$good" 'To go back to the version from before: Toolbox > Put it back.'
 }
 
 cl_update_start() {
-    # cl_update_start FILE [VERSION] - asks, then starts the new version in the place of this one
-    local later='the new version runs the next time you start the toolbox.'
+    # cl_update_start FILE [VERSION [TEXT...]] - asks, then starts the new version in the place of this one. TEXT: what has just been done, as the first lines of the question
+    local later='the new version runs the next time you start the toolbox.' version=${2:-$VN_PUBLIC}
     if [ "$1" != "$CL_SELF" ]; then
         # the file this window was started from is still the old one
         if [ "$1" = "$CL_COMMAND_PATH" ] && [ "$CL_COMMAND_SEEN" = 1 ]; then later='you can start the new version later with:  sudo cyberlab'
         else later="you can start the new version later with:  sudo bash $1"; fi
     fi
-    if cl_confirm "Start version ${2:-$VN_PUBLIC} now?" "This window still runs version $CL_VERSION. Yes ends it and starts the new version with the same options. No: $later"; then
-        cl_update_restart "$1"
-    fi
+    later="This window still runs version $CL_VERSION. Yes ends it and starts the new version with the same options. No: $later"
+    if cl_confirm "Start version $version now?" "${@:3}" "$later"; then cl_update_restart "$1"; fi
     return 0
 }
 
@@ -60140,48 +62663,22 @@ cl_update_line() {
     cl_show_text "$get"
     cl_show_text ''
     cl_show_text 'Then start it with:  sudo bash cyberlab-toolbox.sh'
-    cl_show_end 'Mark the line with the mouse to copy it.'
+    cl_show_end -w 'Mark the line with the mouse to copy it.'
 }
 
 cl_update_page() {
-    # The page for what cl_update_probe and cl_update_targets found -> VN_FOOT and VN_KEYS for cl_page_show
+    # The page for a look that found nothing out, or a newer version that cannot be put in place here -> VN_FOOT and VN_KEYS for cl_page_show
     local i
     VN_FOOT='Esc back'
     VN_KEYS=''
     cl_page_begin 'Look for a newer version'
     case $VN_KIND in
-        newest)
-            cl_line OK "This is the newest version ($CL_VERSION)."
-            cl_command_place
-            if [ "$CL_COMMAND_PATH" != "$CL_SELF" ] && cl_read -t 5 head -c 16384 -- "$CL_COMMAND_PATH"; then
-                cl_update_parse "$CL_OUT"
-                if cl_update_newer "$CL_VERSION" "$VN_FOUND"; then cl_line WARN "But the command cyberlab on this computer is still version $VN_FOUND. Toolbox > The cyberlab command: I there installs this version over it."; fi
-            fi
-            ;;
-        older) cl_line INFO "Your version is newer than the public one: yours is $CL_VERSION, on GitHub is $VN_PUBLIC. There is nothing to update." ;;
         newer)
             cl_line WARN "There is a newer version. Yours is $CL_VERSION, on GitHub is $VN_PUBLIC."
-            if [ "${#VN_T_FILE[@]}" -gt 0 ]; then
-                if [ "$VN_FRESH" = 1 ]; then
-                    cl_head 'What U does'
-                    cl_line '' "It downloads version $VN_PUBLIC, checks it, and asks before it installs it as the command cyberlab:"
-                    VN_FOOT='U install the new version   D download by hand   Esc back'
-                else
-                    cl_head 'What U replaces'
-                    cl_line '' "U downloads version $VN_PUBLIC, checks it, and asks before it replaces:"
-                    VN_FOOT='U update   D download by hand   Esc back'
-                fi
-                for i in "${!VN_T_FILE[@]}"; do cl_line '' "${VN_T_FILE[i]} (${VN_T_TEXT[i]})"; done
-                VN_KEYS='UD'
-            elif [ -n "$VN_READY" ]; then
-                cl_line INFO "Version $VN_READY_V is on this computer already, but this window still runs $CL_VERSION. S starts version $VN_READY_V."
-                VN_FOOT="S start version $VN_READY_V   Esc back"
-                VN_KEYS='S'
-            else
-                cl_line WARN 'The toolbox cannot replace itself here (the reason is below). D shows the one line that downloads the new version by hand.'
-                VN_FOOT='D download by hand   Esc back'
-                VN_KEYS='D'
-            fi
+            if [ -n "$VN_FAILED" ]; then cl_line FAIL "The update did not work, and nothing was changed. $VN_FAILED"; cl_line '' 'D shows the one line that downloads the new version by hand.'
+            else cl_line WARN 'The toolbox cannot replace itself here (the reason is below). D shows the one line that downloads the new version by hand.'; fi
+            VN_FOOT='D download by hand   Esc back'
+            VN_KEYS='D'
             if [ "${#VN_SKIP[@]}" -gt 0 ]; then
                 cl_head 'Left as it is'
                 for i in "${!VN_SKIP[@]}"; do cl_line '' "${VN_SKIP[i]}"; done
@@ -60215,29 +62712,64 @@ cl_update_page() {
             cl_line '' "What happened: $VN_WHY. The reason can be a page of a firewall or of a network that wants a sign-in first, or a fault at GitHub."
             ;;
     esac
-    case $VN_KIND in newest | newer | older) ;; *) cl_update_by_hand ;; esac
+    case $VN_KIND in newer) ;; *) cl_update_by_hand ;; esac
     cl_blank
     cl_line '' 'The toolbox only reads one public file for this. Nothing about this computer is sent.'
 }
 
+cl_update_newest() {
+    # Nothing to update. Only the command cyberlab can be behind, when it is another file than the one that runs: then that is the question
+    local reads='The toolbox only reads one public file for this. Nothing about this computer is sent.' old='' text='Yes puts this version over it.'
+    cl_command_place
+    if [ "$CL_COMMAND_PATH" != "$CL_SELF" ] && cl_read -t 5 head -c 16384 -- "$CL_COMMAND_PATH"; then
+        cl_update_parse "$CL_OUT"
+        if cl_update_newer "$CL_VERSION" "$VN_FOUND"; then
+            if [ -z "$CL_SELF" ]; then
+                cl_note OK "This is the newest version ($CL_VERSION)" "But the command cyberlab on this computer is still version $VN_FOUND. This toolbox was not started from a file, so there is nothing to copy: save it as a file (cyberlab-toolbox.sh), start it from there, and look here again." "$reads"
+                return 0
+            fi
+            # (where sudo does not find it, it moves to the right place)
+            if [ "$CL_COMMAND_SEEN" = 0 ]; then old=$CL_COMMAND_PATH; text='It lies where sudo does not find it. Yes puts this version into /usr/bin instead: then "sudo cyberlab" works.'; fi
+            if cl_confirm "Install this version as the command cyberlab, too?" "This is the newest version ($CL_VERSION). But the command cyberlab on this computer is still version $VN_FOUND." "$text A copy of the old one is kept: Toolbox > Put it back."; then
+                [ -z "$old" ] || CL_COMMAND_PATH='/usr/bin/cyberlab'
+                cl_command_install "$CL_VERSION" "version $VN_FOUND" "$old"
+            fi
+            return 0
+        fi
+    fi
+    cl_note OK "This is the newest version ($CL_VERSION)" 'There is nothing to update.' "$reads"
+}
+
 cl_job_update() {
+    # Look for a newer version. What was found is a message or a question; a page only where there is something to read: why it could not be found out, or put in place.
     cl_busy 'Looking on GitHub for a newer version (a few seconds)...'
     cl_update_probe
-    # the note in the status line says the same as this page
-    if [ "$VN_KIND" = 'newer' ]; then
-        cl_update_targets
-        cl_update_note "$VN_PUBLIC"
-        [ -n "$VN_READY" ] && [ "${#VN_T_FILE[@]}" -eq 0 ] && cl_update_note ''
-    elif [ -n "$VN_PUBLIC" ]; then cl_update_note ''; fi
+    # the note in the status line says the same as this item
+    case $VN_KIND in
+        newest) cl_update_note ''; cl_update_newest; return 0 ;;
+        older)
+            cl_update_note ''
+            cl_note INFO 'Nothing to update' "Your version is newer than the public one: yours is $CL_VERSION, on GitHub is $VN_PUBLIC."
+            return 0
+            ;;
+        newer)
+            cl_update_targets
+            cl_update_note "$VN_PUBLIC"
+            VN_FAILED=''
+            if [ "${#VN_T_FILE[@]}" -gt 0 ] && cl_update_do; then return 0; fi
+            if [ -z "$VN_FAILED" ] && [ -n "$VN_READY" ]; then
+                cl_update_note ''
+                cl_update_start "$VN_READY" "$VN_READY_V" "Version $VN_READY_V is on this computer already: $VN_READY"
+                return 0
+            fi
+            ;;
+        *) [ -z "$VN_PUBLIC" ] || cl_update_note '' ;;
+    esac
     while :; do
         cl_update_page
         cl_page_show "$VN_FOOT" "$VN_KEYS"
-        case $CL_KEY in
-            U) [[ $VN_KEYS == *U* ]] || return 0; cl_update_do; return 0 ;;
-            S) [[ $VN_KEYS == *S* ]] || return 0; cl_update_start "$VN_READY" "$VN_READY_V"; return 0 ;;
-            D) [[ $VN_KEYS == *D* ]] || return 0; cl_update_line ;;
-            *) return 0 ;;
-        esac
+        if [ "$CL_KEY" != 'D' ] || [[ $VN_KEYS != *D* ]]; then return 0; fi
+        cl_update_line
     done
 }
 

@@ -4,7 +4,7 @@ The everyday set-up jobs for Linux lab VMs in one Bash file: network address, re
 
 ![The main menu of the CyberLAB Toolbox for Linux](docs/images/main-menu.png)
 
-**Version 1.7.0** | Tested on Ubuntu 24.04 and 26.04 (Server and Desktop), Kali 2026.3, Red Hat Enterprise Linux 9.0 and 10.3, Rocky Linux 9.9 and 10.3 ([details](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)** | **[Sample files for demos](docs/SAMPLE-FILES.md)**
+**Version 1.8.0** | Tested on Ubuntu 24.04 and 26.04 (Server and Desktop), Kali 2026.3, Red Hat Enterprise Linux 9.0 and 10.3, Rocky Linux 9.9 and 10.3 ([details](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)** | **[Remote desktop (RDP)](docs/REMOTE-DESKTOP.md)** | **[Sample files for demos](docs/SAMPLE-FILES.md)**
 
 ## Start it
 
@@ -23,7 +23,7 @@ U=https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Too
 sudo bash cyberlab-toolbox.sh
 ```
 
-Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyberlab command** and press **I**. After that, `sudo cyberlab` starts it from any folder.
+Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyberlab command** and take **Yes**. After that, `sudo cyberlab` starts it from any folder.
 
 ## What it can do
 
@@ -31,7 +31,7 @@ Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyber
 | --- | --- |
 | [System overview](docs/GUIDE.md#system-overview) | See system, memory, disks, network, time, people, services and updates on one page, with what needs attention first |
 | [Network and firewall](docs/GUIDE.md#network-and-firewall) | Set a fixed or an automatic [address](docs/GUIDE.md#network), the DNS servers and the name of the computer. [Test a connection](docs/GUIDE.md#connection-test). Find out why [a name is not found](docs/GUIDE.md#a-name-is-not-found), [who can reach a program](docs/GUIDE.md#who-can-reach-this-program) on this VM, and whether [data arrives](docs/GUIDE.md#is-the-data-arriving) at a port |
-| [Remote access](docs/GUIDE.md#remote-access) | Get a desktop of the VM in CloudShare or on your PC over [RDP](docs/GUIDE.md#remote-desktop-rdp). Find out why nobody gets in over [SSH](docs/GUIDE.md#remote-sign-in-ssh), RDP or [VNC](docs/GUIDE.md#remote-desktop-vnc), and force it on with one key. Show the VM's [address on its sign-in screen](docs/GUIDE.md#address-on-the-sign-in-screen) |
+| [Remote access](docs/GUIDE.md#remote-access) | Get a [desktop of the VM over RDP](docs/REMOTE-DESKTOP.md), in CloudShare or on your PC: the one it has, or a new one for a server that has none. Find out why nobody gets in over [SSH](docs/GUIDE.md#remote-sign-in-ssh), RDP or [VNC](docs/GUIDE.md#remote-desktop-vnc), and force it on with one key. Show the VM's [address on its sign-in screen](docs/GUIDE.md#address-on-the-sign-in-screen) |
 | [Services and logs](docs/GUIDE.md#services-and-logs) | See which [services](docs/GUIDE.md#services) do not run, and why. Read [what happened on this VM](docs/GUIDE.md#what-happened-on-this-vm) in plain lines, [send the log to a SIEM](docs/GUIDE.md#send-the-logs-to-a-siem), and take a [last look before the demo](docs/GUIDE.md#last-check-before-the-demo) |
 | [Users and passwords](docs/GUIDE.md#users-and-passwords) | Add or remove a person, set a password, give or take administrator rights, lock an account |
 | [Disk space](docs/GUIDE.md#disk-space) | See how full the disks are and which folders take the space, and use the space after you made the disk bigger in the lab platform |
@@ -44,9 +44,9 @@ Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyber
 | --- | --- |
 | ![System overview](docs/images/overview.png) | ![Connection test](docs/images/connection-test.png) |
 
-| SSH does not work, and F repairs it | RDP: a desktop for a server that has none |
+| SSH does not work, and F repairs it | Over RDP: a [desktop](docs/REMOTE-DESKTOP.md) for a server that has none |
 | --- | --- |
-| ![Remote sign-in (SSH)](docs/images/ssh.png) | ![Remote desktop (RDP)](docs/images/rdp.png) |
+| ![Remote sign-in (SSH)](docs/images/ssh.png) | ![The Full desktop over RDP](docs/images/rdp-full.png) |
 
 ## Good to know
 

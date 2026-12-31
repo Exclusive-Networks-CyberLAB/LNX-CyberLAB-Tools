@@ -10,7 +10,7 @@ How to use every part of the toolbox, one menu item at a time. The short version
 - [Start one job without the menu](#start-one-job-without-the-menu)
 - [Where it was tested](#where-it-was-tested)
 - [If something goes wrong](#if-something-goes-wrong)
-- A guide of its own: [Sample files for demos](SAMPLE-FILES.md)
+- Guides of their own: [Remote desktop (RDP)](REMOTE-DESKTOP.md) | [Sample files for demos](SAMPLE-FILES.md)
 
 ## Start it
 
@@ -31,7 +31,7 @@ U=https://raw.githubusercontent.com/Exclusive-Networks-CyberLAB/LNX-CyberLAB-Too
 sudo bash cyberlab-toolbox.sh
 ```
 
-**Keep it on the VM.** In the toolbox choose **Toolbox > The cyberlab command** and press **I**. From then on it starts from any folder with:
+**Keep it on the VM.** In the toolbox choose **Toolbox > The cyberlab command** and take **Yes**. From then on it starts from any folder with:
 
 ```bash
 sudo cyberlab
@@ -107,7 +107,8 @@ Pages use the same marks everywhere:
 | give the VM a fixed address | [Network](#network) |
 | rename the VM | [Network](#network) |
 | reach the VM with SSH, or find out why that fails | [Remote sign-in (SSH)](#remote-sign-in-ssh) |
-| get a desktop of the VM in CloudShare, or on my PC | [Remote desktop (RDP)](#remote-desktop-rdp) |
+| get a desktop of the VM in CloudShare, or on my PC | [Remote desktop (RDP)](#remote-desktop-rdp), with [a guide of its own](REMOTE-DESKTOP.md) |
+| give a VM that has only a command line a desktop | [Remote desktop (RDP)](REMOTE-DESKTOP.md#which-desktop) |
 | get a desktop with a VNC program of my own | [Remote desktop (VNC)](#remote-desktop-vnc) |
 | open a port in CloudShare without shutting all the others | [CloudShare: the list of allowed ports](#cloudshare-the-list-of-allowed-ports) |
 | see the address of the VM on its screen, without signing in | [Address on the sign-in screen](#address-on-the-sign-in-screen) |
@@ -318,52 +319,18 @@ Good to know:
 
 ### Remote desktop (RDP)
 
-RDP is the remote desktop that Windows uses. It is also the way to a desktop in CloudShare: choose RDP as the connection type of the Linux VM. Everybody who signs in gets a desktop of their own, with the name and the password of their Linux account. **F** sets it up.
+RDP is the remote desktop that Windows uses. It is also the way to a desktop in CloudShare: choose RDP as the connection type of the Linux VM. Everybody who signs in gets a desktop of their own, with the name and the password of their Linux account. It works for a VM that has only a command line, too: the toolbox installs a desktop for it.
 
 ![Remote desktop (RDP)](images/rdp.png)
 
-- **F** forces it on. It lists what it will do, with the size of the download, and asks once. It installs the RDP service (xrdp) and a small desktop (Xfce, on Red Hat and Rocky Linux IceWM) when they are missing, starts the service, opens its port 3389 in the firewall of this computer and makes it start with the computer. Has your account no password? Then **F** asks you for one. A new VM often has no list of packages yet: then **F** offers to read it first, and goes on from there.
-- **T** tries your password: one real sign-in from this computer to itself, up to the desktop. So you know whether name and password are right, apart from the network. The desktop that opens for the test is closed again.
-- **W** waits one minute and shows every connection that arrives, in plain words: it speaks RDP, signed in, wrong password. Connect from CloudShare or from the other computer while it waits.
-- **R** restarts the RDP service. RDP desktops that are open are closed for that, and work in them that is not saved is lost. The question names whose they are.
-- **U** puts back what this page changed. A service that **F** switched on is switched off again. RDP desktops that are open can be closed for that: then the question says so. Installed programs stay, and so does a new password.
+- **F** sets it up, after one question. First you choose the desktop: **Only RDP** keeps the one that the VM has already, **Lite** is small and quick, **Full** has more programs and effects. Lite and Full have a dark CyberLAB look.
+- **D** changes the desktop later.
+- **T** tries your password: one real sign-in from this computer to itself, up to the desktop.
+- **W** waits one minute and shows every connection that arrives, in plain words. Connect from CloudShare or from the other computer while it waits.
+- **R** restarts the RDP service. RDP desktops that are open are closed for that; the question names whose they are.
+- **U** puts back what this page changed. Installed programs stay, and so does a new password.
 
-| When F is done | The desktop you get over RDP |
-| --- | --- |
-| ![RDP is on: the address to connect to](images/rdp-on.png) | ![The desktop you get over RDP](images/rdp-desktop.png) |
-
-**In CloudShare**, these settings have to fit. The end of the page lists them with the values of this VM:
-
-- In the settings of the VM, "Allow RDP" is on. Then choose **RDP** as the connection type.
-- The user name and the password that CloudShare has for the VM are the ones of the Linux account (**Edit environment > Edit users & access**). If you change the password on the VM, change it there, too.
-- Under **Edit Networks** > the adapter > **More Details**, "Internal IP" is the address that the VM really has, and "Inbound Access" is not "No Access".
-- If any port is entered in the [list of allowed ports](#cloudshare-the-list-of-allowed-ports), 3389 is in it too.
-
-No desktop comes up in CloudShare? Press **W** on the console of the VM and connect once more. Then you see whether the connection gets as far as the VM, and what happens to it. (RDP from CloudShare's viewer was not tried from beginning to end yet.)
-
-**From a Windows PC or another VM**, start Remote Desktop Connection and type the address that the page shows. It asks about the certificate, because the VM made it itself. That is normal here: go on with **Yes**.
-
-A window **Login to ...** asks for the user name and the password when your program has not sent them along. Type the ones of the Linux account, and leave **Session** at **Xorg**.
-
-Good to know:
-
-- What you see is a desktop of its own, not the picture on the screen of the VM.
-- The desktop stays open when you close the RDP window. The next sign-in comes back to it. To end it, log out inside it.
-- Start the toolbox on the console of the VM or over SSH, not in a window inside the RDP desktop. **R**, and mostly **F** and **U** too, would close that desktop. Then they refuse to run there.
-- Some programs insist on a sign-in before the desktop opens (NLA). The RDP service on the VM does not have that: switch NLA off in the settings of that program.
-- **F** never lets `root` in. If the settings of an RDP service that was there before let `root` in, the page says so.
-- If you have chosen a desktop for RDP yourself, for example in a file `~/startwm.sh` or `~/.xsession`, the toolbox leaves that as it is. The page names the file.
-- If one of the firewall's rules refuses the port, **F** names that rule before it opens the port, and **U** brings the rule back. With the firewall firewalld (Red Hat and Rocky Linux have it) such a rule always comes first, so there **F** leaves it alone.
-- RDP and VNC can run side by side.
-
-**On a VM with its own desktop (GNOME)**, for example Ubuntu Desktop, RDP shows the small desktop. The screen of the VM keeps GNOME and its sign-in screen.
-
-- You can be signed in at the screen of the VM and over RDP at the same time. On Ubuntu Desktop, signing out at the screen closes your RDP desktop, too.
-- GNOME has a remote desktop of its own (**Settings > System > Remote Desktop**), and it uses the same port. If "Remote Login" is on there, **F** switches it off, after a question, and **U** switches it on again. If somebody shares their own desktop there ("Desktop Sharing"), switch that off at the screen first, then press **F**.
-
-**On Red Hat and Rocky Linux 9**, the RDP service and the small desktop (IceWM) come from EPEL, the extra packages that the Fedora project makes for Red Hat and its relatives. The question says so, and nothing is installed without your yes. Red Hat gives no support for them. EPEL stays a package source, also after **U**. To take it away: `sudo dnf remove epel-release`
-
-**On Red Hat and Rocky Linux 10** there is no RDP service that the toolbox could install. The page says so, and names what works instead.
+**[Remote desktop (RDP): the guide](REMOTE-DESKTOP.md)** has everything else: which desktop fits your VM, the settings in CloudShare, the way from a Windows PC, what to do when no desktop comes up, and what is different on a VM with GNOME, Red Hat or Rocky Linux.
 
 ### Remote desktop (VNC)
 
@@ -685,6 +652,8 @@ Once the computer is a member:
 
 People of the domain sign in with their name and the domain, for example `anna@lab.local`. Over SSH the address of the VM comes after that: `ssh anna@lab.local@10.0.0.11`. Their home folder is made at the first sign-in. The accounts of this computer keep working as before.
 
+Over [RDP](REMOTE-DESKTOP.md) they get in once **P** lets in only the members of one group, for example `Domain Users`. With "Every account of the domain", RDP refuses them.
+
 A join cannot be undone with Put it back. **L** is the way back.
 
 On Red Hat a join changes the sign-in settings of the whole computer. **L** brings the old ones back. Has somebody changed these settings by hand? Then **J** says so and does not join, so that nothing of it is lost. It also names the command that gives these changes up; after that, **J** joins.
@@ -749,9 +718,9 @@ Not every change is in this list. [Changing your mind](#changing-your-mind-put-t
 
 ### The cyberlab command
 
-**I** installs the toolbox on this computer. After that, anybody who may use `sudo` starts it from any folder with `sudo cyberlab`. **R** removes the command again. The log and the saved copies stay.
+Asks whether the toolbox should be installed on this computer. After a **Yes**, anybody who may use `sudo` starts it from any folder with `sudo cyberlab`. Is it installed already? Then you can remove it here. The log and the saved copies stay.
 
-[Look for a newer version](#look-for-a-newer-version) updates the installed command. Do you have a newer `cyberlab-toolbox.sh` from somewhere else? Start that file and press **I** here: it replaces the installed one.
+[Look for a newer version](#look-for-a-newer-version) updates the installed command. Do you have a newer `cyberlab-toolbox.sh` from somewhere else? Start that file and open this item: it offers to replace the installed one.
 
 ### Support bundle
 
@@ -771,12 +740,11 @@ The bundle is a packed folder. A double click opens it on a Linux desktop, 7-Zip
 
 ### Look for a newer version
 
-When the toolbox starts, it looks on GitHub for a newer version, without making you wait. When there is one, a note stands at the top of the window. This page looks again and updates your copy.
+When the toolbox starts, it looks on GitHub for a newer version, without making you wait. When there is one, a note stands at the top of the window. This item looks again:
 
-- **U** downloads the new version, checks it, and asks before it replaces anything: the file you started and the installed command `cyberlab`. The question names every file. Then it offers to start the new version at once. **Toolbox > Put it back** brings the old one back.
-- **D** shows the one line that downloads the new version by hand.
-
-In a closed lab without a way to the internet, the page says that GitHub could not be reached. The toolbox works the same without it.
+- **There is a newer version:** it asks whether to update. The question names every file that is replaced: the one you started and the installed command `cyberlab`. After a **Yes** it downloads the new version, checks it, puts it in place and offers to start it at once. **Toolbox > Put it back** brings the old one back.
+- **You have the newest one:** it says so, and nothing is changed.
+- **GitHub cannot be reached**, for example in a closed lab: it says so. **D** shows the one line that downloads the new version by hand. The toolbox works the same without it.
 
 The look reads one public file. Nothing about this computer is sent. Add `--no-update-check` to the start line if the toolbox should not look by itself: `sudo bash cyberlab-toolbox.sh --no-update-check`.
 
@@ -839,9 +807,9 @@ With the installed command it is shorter: `sudo cyberlab --run overview`.
 - **Rocky Linux 9.9 and 10.3**: every page was tried, also what needs a network.
 - **Other Linux systems**, for example Debian, other Ubuntu versions, AlmaLinux, Fedora or openSUSE: the toolbox runs there, too, but nobody has tried every page. It works with the programs that it finds, and says so when one is missing. Read each question before you say yes.
 
-"What needs a network" means: joining a Windows domain, signing in with an account of the domain and leaving it again, a shared folder of a Windows server, sending the log to another computer, and SSH, RDP and VNC with **F** and back again. RDP was tried on Ubuntu, Kali and Rocky Linux 9.9, with real sign-ins from another VM, on Ubuntu also with Remote Desktop Connection of Windows. RDP and VNC beside the system's own desktop (GNOME) were tried on Ubuntu Desktop and Rocky Linux 9.9, VNC also on Red Hat Enterprise Linux 10.3.
+"What needs a network" means: joining a Windows domain, signing in with an account of the domain and leaving it again, a shared folder of a Windows server, sending the log to another computer, and SSH, RDP and VNC with **F** and back again. RDP was tried on Ubuntu, Kali and Rocky Linux 9.9, with real sign-ins from another VM, on Ubuntu also with Remote Desktop Connection of Windows. The Lite and the Full desktop were tried on Ubuntu 24.04 and 26.04 and on Rocky Linux 9.9. RDP and VNC beside the system's own desktop (GNOME) were tried on Ubuntu Desktop and Rocky Linux 9.9, VNC also on Red Hat Enterprise Linux 10.3.
 
-**In CloudShare.** VNC from one VM of an environment to another was tried with TigerVNC Viewer, on Ubuntu 26.04 and Rocky Linux 9. RDP from CloudShare's viewer was not tried from beginning to end yet: only that its connection reaches the VM.
+**In CloudShare.** RDP from CloudShare's viewer was tried on Ubuntu 24.04 and Rocky Linux 9. VNC from one VM of an environment to another was tried with TigerVNC Viewer, on Ubuntu 26.04 and Rocky Linux 9.
 
 **Toolbox > About** says whether it was tested on the system that you use.
 
