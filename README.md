@@ -4,7 +4,7 @@ The everyday set-up jobs for Linux lab VMs in one Bash file: network address, re
 
 ![The main menu of the CyberLAB Toolbox for Linux](docs/images/main-menu.png)
 
-**Version 1.8.1** | Tested on Ubuntu 24.04 and 26.04 (Server and Desktop), Kali 2026.3, Red Hat Enterprise Linux 9.0 and 10.3, Rocky Linux 9.9 and 10.3 ([details](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)** | **[Remote desktop (RDP)](docs/REMOTE-DESKTOP.md)** | **[Sample files for demos](docs/SAMPLE-FILES.md)**
+**Version 1.9.0** | Tested on Ubuntu 24.04 and 26.04 (Server and Desktop), Kali 2026.3, Red Hat Enterprise Linux 9.0 and 10.3, Rocky Linux 9.9 and 10.3 ([details](docs/GUIDE.md#where-it-was-tested)) | One file, nothing to install | **[Read the guide](docs/GUIDE.md)** | **[Remote desktop (RDP)](docs/REMOTE-DESKTOP.md)** | **[Sample files for demos](docs/SAMPLE-FILES.md)**
 
 ## Start it
 
@@ -37,7 +37,7 @@ Using it more often on the same VM? In the toolbox, choose **Toolbox > The cyber
 | [Disk space](docs/GUIDE.md#disk-space) | See how full the disks are and which folders take the space, and use the space after you made the disk bigger in the lab platform |
 | [Time and time zone](docs/GUIDE.md#time-and-time-zone) | Set the time zone, switch synchronising on, use your own time server, for example the domain controller |
 | [Updates and software](docs/GUIDE.md#updates-and-software) | Install updates and the usual tools (curl, git, unzip and more), restart the computer |
-| [Windows domain, shared folder](docs/GUIDE.md#windows-domain-shared-folder) | [Join a Windows domain](docs/GUIDE.md#windows-domain) and choose who of the domain may sign in, [connect a folder](docs/GUIDE.md#windows-shared-folder) that a Windows server shares, and fill a folder with [hundreds of realistic sample files](docs/SAMPLE-FILES.md) for a data-protection (DLP) demo |
+| [Windows domain, shared folder](docs/GUIDE.md#windows-domain-shared-folder) | [Join a Windows domain](docs/GUIDE.md#windows-domain) and choose who of the domain may sign in and who may use `sudo`, [connect a folder](docs/GUIDE.md#windows-shared-folder) that a Windows server shares, and fill a folder with [hundreds of realistic sample files](docs/SAMPLE-FILES.md) for a data-protection (DLP) demo |
 | [Toolbox](docs/GUIDE.md#toolbox) | Put a change back, install the `cyberlab` command, [look for a newer version](docs/GUIDE.md#look-for-a-newer-version), read the log, make a support bundle |
 
 | System overview | Connection test |

@@ -40,8 +40,8 @@ umask 022
 export -n COLUMNS LINES 2>/dev/null
 
 CL_NAME='CyberLAB Toolbox for Linux'
-CL_VERSION='1.8.1'
-CL_DATE='2026-12-31'
+CL_VERSION='1.9.0'
+CL_DATE='2027-01-01'
 
 # ======================================================================================
 # 10-core.sh - the pieces every job uses: the log, running commands, which system this is,
@@ -856,7 +856,7 @@ cl_prog_name() {
 # What a job uses:
 #   cl_page_begin TITLE; cl_head TEXT; cl_line TAG TEXT; cl_kv LABEL VALUE; cl_row TEXT; cl_blank
 #   cl_page_show FOOTER [KEYS]        -> CL_KEY (a letter of KEYS, or ESC). The items of FOOTER that begin with
-#                                     a letter of KEYS are buttons too: Left, Right and Enter work on them
+#                                     a letter of KEYS stand in a box on the page, like a menu: Up, Down and Enter
 #   cl_confirm QUESTION [DETAIL]      -> 0 yes, 1 no. Yes is highlighted first
 #   cl_confirm_no QUESTION [DETAIL]   the same with No highlighted first: a yes destroys something for good, cuts
 #                                     people off, takes away access or rights, or goes against a warning
@@ -941,10 +941,8 @@ CL_P_TEXT=()
 CL_D_TAG=()
 CL_D_TEXT=()
 CL_D_KIND=()
-CL_F_TEXT=()            # the bottom line of a page, item by item; the letter of those that start something
-CL_F_KEY=()
-CL_F_ROW=0
-CL_F_COL=0
+CL_F_KEY=()             # the actions of a page: their letters and their words, and the way back behind them
+CL_F_TEXT=()
 declare -A CL_PAGE_AT=()    # what was started last on a page, by the function that shows the page
 declare -A CL_PAGE_TOP=()   # and how far its text was scrolled, by function and title
 CL_M_PARENT=()
@@ -1704,55 +1702,10 @@ cl_foot_split() {
     return 0
 }
 
-cl_foot_items() {
-    # cl_foot_items FOOTER KEYS -> CL_F_TEXT: the items of a key line (between two of them stand three blanks), and
-    # CL_F_KEY: the letter of those that start something, '' for the others. An item starts something when its first
-    # word is one letter that stands in KEYS.
-    local rest=$1 item word
-    CL_F_TEXT=(); CL_F_KEY=()
-    while [ -n "$rest" ]; do
-        item=${rest%%   *}
-        rest=${rest:${#item}}
-        while [ "${rest:0:1}" = ' ' ]; do rest=${rest:1}; done
-        [ -n "$item" ] || continue
-        word=${item%% *}
-        CL_F_TEXT+=("$item")
-        if [ "${#word}" = 1 ] && [[ $2 == *"$word"* ]]; then CL_F_KEY+=("$word"); else CL_F_KEY+=(''); fi
-    done
-}
-
-cl_foot_rows() {
-    # cl_foot_rows WIDTH ITEM -> CL_FOOT: the items of CL_F_TEXT on one row or on two, never a part of one, and where ITEM
-    # stands there: CL_F_ROW (0, 1) and CL_F_COL (0 = at the left). Like cl_foot_split it makes the gaps narrower first.
-    # A window so narrow that it takes more than two rows gets the two that ITEM is on.
-    local width=$1 want=$2 try gap i row len
-    local -a rows=()
-    for try in 1:3 1:2 2:3 9:2; do
-        gap='   '; gap=${gap:0:${try#*:}}
-        rows=(''); row=0
-        for i in "${!CL_F_TEXT[@]}"; do
-            len=${#rows[row]}
-            if [ "$len" -gt 0 ] && [ $((len + ${#gap} + ${#CL_F_TEXT[i]})) -gt "$width" ]; then row=$((row + 1)); rows[row]=''; len=0; fi
-            if [ "$len" -gt 0 ]; then rows[row]+=$gap; len=$((len + ${#gap})); fi
-            if [ "$i" = "$want" ]; then CL_F_ROW=$row; CL_F_COL=$len; fi
-            rows[row]+=${CL_F_TEXT[i]}
-        done
-        [ "${#rows[@]}" -gt "${try%:*}" ] || break
-    done
-    CL_FOOT=(${rows[@]+"${rows[@]}"})
-    [ "${#rows[@]}" -gt 2 ] || return 0
-    row=0; [ "$CL_F_ROW" = 0 ] || row=$((CL_F_ROW - 1))
-    CL_FOOT=("${rows[row]}" "${rows[row + 1]}")
-    CL_F_ROW=$((CL_F_ROW - row))
-    # (two points at the end say that there is more)
-    if [ $((row + 2)) -lt "${#rows[@]}" ] && [ $((${#CL_FOOT[1]} + 4)) -le "$width" ]; then CL_FOOT[1]+='  ..'; fi
-}
-
 cl_frame() {
-    # cl_frame FOOTER [two|rows] - an empty screen with the title bar, the status line and the footer. CL_WHERE is
-    # shown at the right of the title bar. With "two" a footer that does not fit may take two rows; with "rows" it is
-    # in CL_FOOT already (cl_foot_rows). CL_BODY is the row of the lower border for what is drawn inside (CL_ROWS - 1,
-    # or one less with a footer of two rows).
+    # cl_frame FOOTER [two] - an empty screen with the title bar, the status line and the footer. CL_WHERE is
+    # shown at the right of the title bar. With "two" a footer that does not fit may take two rows. CL_BODY is the row
+    # of the lower border for what is drawn inside (CL_ROWS - 1, or one less with a footer of two rows).
     # -> 1 when the window is too small to draw in (a note is shown instead).
     local footer=$1 row left right
     CL_BUF=$'\e[0m'
@@ -1782,11 +1735,7 @@ cl_frame() {
         cl_status_fit $((CL_COLS - 2))
         cl_put 2 2 "$A_DIM" "$CL_OUT"
     fi
-    case ${2:-} in
-        rows) ;;
-        two) cl_foot_split "$footer" $((CL_COLS - 2)) ;;
-        *) CL_FOOT=("$footer") ;;
-    esac
+    if [ "${2:-}" = 'two' ]; then cl_foot_split "$footer" $((CL_COLS - 2)); else CL_FOOT=("$footer"); fi
     if [ "${#CL_FOOT[@]}" -gt 1 ]; then
         CL_BODY=$((CL_ROWS - 2))
         cl_fit "$CL_COLS" " ${CL_FOOT[0]}"
@@ -2044,21 +1993,94 @@ cl_tag_text() {
     esac
 }
 
+cl_page_actions() {
+    # cl_page_actions FOOTER KEYS -> CL_F_KEY and CL_F_TEXT: what can be started on a page, and the way back behind it. That is every
+    # item of its key line (between two of them stand three blanks) whose first word is one letter of KEYS. Empty when there is none
+    local rest=$1 item word
+    CL_F_KEY=(); CL_F_TEXT=()
+    while [ -n "$rest" ]; do
+        item=${rest%%   *}
+        rest=${rest:${#item}}
+        while [ "${rest:0:1}" = ' ' ]; do rest=${rest:1}; done
+        word=${item%% *}
+        if [ "${#word}" != 1 ] || [[ $2 != *"$word"* ]]; then continue; fi
+        item=${item#* }
+        CL_F_KEY+=("$word"); CL_F_TEXT+=("${item^}")
+    done
+    if [ "${#CL_F_KEY[@]}" -gt 0 ]; then CL_F_KEY+=('Esc'); CL_F_TEXT+=('Back'); fi
+}
+
+cl_page_box() {
+    # cl_page_box ROOM TEXT - how the box with the actions fits on a page that has ROOM rows, when its text takes TEXT of them (uses the
+    # variables of cl_page_show) -> b_cols columns with b_rows lines each, each of them b_wide wide; b_top and b_left, where the box
+    # begins, and b_width; p_rows, how many rows the text has. One column when there is room for everything, else as many as that
+    # takes, or as the window has room for: then the box stands at the lower end, and the text moves above it
+    local room=$1 text=$2 n=${#CL_F_KEY[@]} max=$((CL_COLS - 4)) need=0 cols rows i
+    for i in "${CL_F_TEXT[@]}"; do [ "${#i}" -le "$need" ] || need=${#i}; done
+    # (blank, mark, blank, key, two blanks, words, blank)
+    need=$((need + 9))
+    b_cols=1; b_rows=$n
+    for cols in 2 3; do
+        [ $((text + b_rows + 2)) -gt "$room" ] && [ $((cols * need + 2)) -le "$max" ] || break
+        rows=$(((n + cols - 1) / cols))
+        if [ "$rows" -lt "$b_rows" ]; then b_cols=$cols; b_rows=$rows; fi
+    done
+    # (three rows of the text stay in the lowest window, too: there are two columns then, with words that are cut if need be)
+    if [ "$b_cols" = 1 ] && [ $((room - b_rows - 2)) -lt 3 ]; then b_cols=2; b_rows=$(((n + 1) / 2)); fi
+    b_wide=$need
+    if [ "$b_cols" = 1 ] && [ "$b_wide" -lt 40 ]; then b_wide=40; fi
+    [ $((b_cols * b_wide + 2)) -le "$max" ] || b_wide=$(((max - 2) / b_cols))
+    b_width=$((b_cols * b_wide + 2))
+    b_left=$(((CL_COLS - b_width) / 2 + 1))
+    p_rows=$((room - b_rows - 2))
+    b_top=$((4 + p_rows))
+    if [ "$text" -lt "$p_rows" ]; then b_top=$((4 + text + 1)); fi
+}
+
+cl_page_box_draw() {
+    # Draws that box, in the colours of the questions and lists; the highlighted action looks like the line of a menu
+    local i row col key text
+    for ((row = b_top; row < b_top + b_rows + 2; row++)); do cl_fill "$row" "$b_left" "$b_width" "$A_DLG"; done
+    cl_box "$b_top" "$b_left" $((b_rows + 2)) "$b_width" "$A_DLG" s 'What do you want to do?'
+    for i in "${!CL_F_KEY[@]}"; do
+        row=$((b_top + 1 + i % b_rows))
+        col=$((b_left + 1 + i / b_rows * b_wide))
+        key=${CL_F_KEY[i]}
+        text=${CL_F_TEXT[i]}
+        [ "${#text}" -le $((b_wide - 9)) ] || text="${text:0:b_wide-11}.."
+        if [ "$i" = "$item" ]; then
+            printf -v text ' %s %-3s  %s' "$C_MARK" "$key" "$text"
+            cl_fit "$b_wide" "$text"
+            cl_put "$row" "$col" "$A_SEL" "$CL_OUT"
+        else
+            cl_put "$row" $((col + 3)) "$A_DLG_HI" "$key"
+            cl_put "$row" $((col + 8)) "$A_DLG" "$text"
+        fi
+    done
+}
+
 cl_page_draw() {
-    # Draws the page of cl_page_show (uses its variables: footer, top, item, p_width).
-    local width height n row kind tag attr total room=$((CL_COLS - 4)) text
-    if [ "$item" -lt 0 ]; then cl_frame "$footer" two || return 0
-    else
-        cl_foot_rows $((CL_COLS - 2)) "$item"
-        cl_frame "$footer" rows || return 0
-        cl_put $((CL_BODY + 1 + CL_F_ROW)) $((CL_F_COL + 1)) "$A_SEL" "$C_MARK${CL_F_TEXT[item]}$C_BACK"
-    fi
+    # Draws the page of cl_page_show (uses its variables: footer, top, item, p_width) -> p_rows, how many rows of its text there are
+    local width height n row kind tag attr total foot=$footer text
+    # (with actions the bottom line says how the box is used: below, when it is known whether the text is longer than its place)
+    [ "$item" -lt 0 ] || foot=''
+    cl_frame "$foot" two || return 0
     cl_box 3 1 $((CL_BODY - 2)) "$CL_COLS" "$A_BOX" d "$CL_P_TITLE"
     width=$((CL_COLS - 6))
     height=$((CL_BODY - 4))
     # (a long page takes a while to lay out: only when it is new, or the window has another width)
     if [ "$p_width" != "$width" ]; then cl_page_layout "$width"; p_width=$width; fi
     total=${#CL_D_KIND[@]}
+    p_rows=$height
+    if [ "$item" -ge 0 ]; then
+        cl_page_box "$height" "$total"
+        height=$p_rows
+        foot='Up/Down choose   Enter do it'
+        [ "$total" -le "$height" ] || foot+='   PgUp/PgDn scroll'
+        foot+='   Esc back'
+        [ "$CL_COLS" -lt 72 ] || foot+='   F1 help'
+        cl_put "$CL_ROWS" 2 "$A_BAR" "$foot"
+    fi
     [ "$top" -gt $((total - height)) ] && top=$((total - height))
     [ "$top" -lt 0 ] && top=0
     for ((n = 0; n < height && top + n < total; n++)); do
@@ -2086,12 +2108,8 @@ cl_page_draw() {
         text=" lines $((top + 1))-$((top + n)) of $total, PgDn/PgUp "
         n=$((CL_COLS - 31)); [ "${#text}" -le 31 ] || n=$((CL_COLS - ${#text}))
         cl_put "$CL_BODY" "$n" "$A_BOX" "$text"
-        room=$((n - 4))
     fi
-    [ "$item" -ge 0 ] || return 0
-    # how the buttons in the bottom line are used, as long as there is room for it
-    for text in "$p_hint" ' Left/Right, Enter = do it ' ' Left/Right, Enter, Esc ' ' Left/Right, Enter ' ''; do [ "${#text}" -gt "$room" ] || break; done
-    cl_put "$CL_BODY" 3 "$A_BOX" "$text"
+    [ "$item" -lt 0 ] || cl_page_box_draw
 }
 
 cl_page_print() {
@@ -2115,15 +2133,23 @@ cl_page_print() {
 
 cl_page_early() {
     # The keys that were typed before the page was on the screen, one after the other, until none comes for 1/4 second.
-    # -> 0: one that counts is there for cl_key: a letter (whoever types it ahead knows the page), or a key that moves the
-    # text or goes back. Enter, Tab and Right were meant for the screen before, or came by impatience: they start nothing
+    # -> 0: one that counts is there for cl_key: a letter (whoever types it ahead knows the page), or a key that moves
+    # something or goes back. Enter, Tab and Right were meant for the screen before, or came by impatience: they start nothing
     # and choose nothing. 1: no more of them, from now on every key counts.
+    # (Down, Down, Enter in a hurry, when the page has just come: once it has been there for 0.6 seconds, and every key that
+    # was waiting has been read, the next one was pressed by somebody who saw it. p_shown, a variable of cl_page_show: since when)
     local gap=120
     CL_HOLD=''
     [ "$CL_SMALL" = 0 ] || return 1
-    # (the letter that led here counts once more, but not in a row: there it is only held down)
-    case $CL_LAST in [[:alnum:]]) cl_hold 0 ;; esac
-    while cl_key_next 0.25; do
+    # (the letter that led here counts once more, but not in a row: there it is only held down. The same for Left, which has closed a list: held down a
+    # moment too long it would leave this page, too. Right is waited for like Enter: held down it would jump to the second column of the actions)
+    case $CL_LAST in [[:alnum:]]) cl_hold 0 ;; LEFT) [ "$item" -lt 0 ] || cl_hold 40 20 ;; esac
+    while :; do
+        if [[ $CL_LAST != 'ENTER' && $CL_LAST != 'RIGHT' ]] && ! cl_key_waiting; then
+            cl_now
+            [ $((CL_NOW - p_shown)) -lt 60 ] || break
+        fi
+        cl_key_next 0.25 || break
         if [ "$CL_KEY" = "$CL_HOLD" ] && cl_key_held; then continue; fi
         case $CL_KEY in ENTER | TAB | RIGHT) ;; *) CL_HOLD=''; cl_key_back; return 0 ;; esac
         gap=120; [ "$CL_KEY" != "$CL_LAST" ] || gap=60
@@ -2135,24 +2161,16 @@ cl_page_early() {
     return 1
 }
 
-cl_page_next() {
-    # cl_page_next 1|-1 - the next action of the page to the right or to the left -> item. 1 when there is none on that side
-    local i=$((item + $1))
-    while [ "$i" -ge 0 ] && [ "$i" -lt "${#CL_F_KEY[@]}" ]; do
-        if [ -n "${CL_F_KEY[i]}" ]; then item=$i; return 0; fi
-        i=$((i + $1))
-    done
-    return 1
-}
-
 cl_page_show() {
     # cl_page_show FOOTER [KEYS] - shows the page. FOOTER names the keys in plain words ("S static address   Esc
     # back"), KEYS are the letters that end the page ("SD"). -> CL_KEY: one of those letters (upper case), or ESC.
-    # The items of FOOTER that begin with one of these letters are buttons as well: Left and Right go from one to the
-    # next, Enter gives the letter of the highlighted one. A page that is shown again by the same function begins with the
-    # one that was started last, and its text stands where it stood.
-    local footer=${1:-Esc back} keys=${2:-} top=0 height line
-    local from=${FUNCNAME[1]:-main} item=-1 i p_hint=' Enter = do it ' p_width='' early=1 drawn='' at
+    # The items of FOOTER that begin with one of these letters stand in a box on the page, like the lines of a menu: Up and
+    # Down go from one to the next, Enter gives the letter of the highlighted one. The text moves with PgUp and PgDn then; on a
+    # page without such items with Up and Down, too. A page that is shown again by the same function begins with the one that
+    # was started last, and its text stands where it stood.
+    local footer=${1:-Esc back} keys=${2:-} top=0 line n
+    local from=${FUNCNAME[1]:-main} item=-1 i p_width='' p_rows=1 p_shown='' early=1 drawn='' at
+    local b_cols=1 b_rows=1 b_wide=0 b_top=0 b_left=0 b_width=0
     keys=${keys^^}
     if [ "$CL_MODE" != 'tui' ]; then
         cl_page_print
@@ -2172,12 +2190,11 @@ cl_page_show() {
     fi
     at="$from $CL_P_TITLE"
     top=${CL_PAGE_TOP[$at]:-0}
-    cl_foot_items "$footer" "$keys"
-    if cl_page_next 1; then
-        i=$item
-        if cl_page_next 1; then p_hint=' Left/Right choose, Enter = do it '; fi
-        item=$i
-        for i in "${!CL_F_KEY[@]}"; do if [ -n "${CL_F_KEY[i]}" ] && [ "${CL_F_KEY[i]}" = "${CL_PAGE_AT[$from]:-}" ]; then item=$i; fi; done
+    cl_page_actions "$footer" "$keys"
+    n=${#CL_F_KEY[@]}
+    if [ "$n" -gt 0 ]; then
+        item=0
+        for i in "${!CL_F_KEY[@]}"; do [ "${CL_F_KEY[i]}" != "${CL_PAGE_AT[$from]:-}" ] || item=$i; done
     fi
     while :; do
         drawn=''
@@ -2185,34 +2202,35 @@ cl_page_show() {
             cl_page_draw
             cl_flush
             drawn='there'
+            [ -n "$p_shown" ] || { cl_now; p_shown=$CL_NOW; }
             cl_page_early || early=0
         fi
         cl_wait_key cl_page_draw "$drawn"
-        height=$((CL_BODY - 4))
         case $CL_KEY in
-            UP) top=$((top - 1)) ;;
-            DOWN) top=$((top + 1)) ;;
-            PGUP) top=$((top - height)) ;;
-            PGDN | ' ') top=$((top + height)) ;;
+            UP) if [ "$n" -gt 0 ]; then item=$(((item + n - 1) % n)); else top=$((top - 1)); fi ;;
+            DOWN) if [ "$n" -gt 0 ]; then item=$(((item + 1) % n)); else top=$((top + 1)); fi ;;
+            TAB) [ "$n" -eq 0 ] || item=$(((item + 1) % n)) ;;
+            PGUP) top=$((top - p_rows)) ;;
+            PGDN | ' ') top=$((top + p_rows)) ;;
             HOME) top=0 ;;
             END) top=999999 ;;
-            RIGHT) cl_page_next 1 ;;
-            TAB) if [ "$item" -ge 0 ] && ! cl_page_next 1; then item=-1; cl_page_next 1; fi ;;
+            # (to the next column, if there is one: Right starts nothing on a page)
+            RIGHT) if [ "$n" -gt 0 ] && [ $(((n - 1) / b_rows)) -gt $((item / b_rows)) ]; then item=$((item + b_rows)); [ "$item" -lt "$n" ] || item=$((n - 1)); fi ;;
             LEFT)
-                if cl_page_next -1; then
-                    # (held down, Left ends at the first action: it leaves the page only when it is pressed again)
-                    i=$item
-                    if cl_page_next -1; then item=$i; else cl_hold 40 20; fi
+                if [ "$item" -ge "$b_rows" ]; then
+                    # (held down, Left ends in the first column: it leaves the page only when it is pressed again)
+                    item=$((item - b_rows))
+                    [ "$item" -ge "$b_rows" ] || cl_hold 40 20
                 else CL_KEY='ESC'; fi
                 ;;
             BS) CL_KEY='ESC' ;;
-            ENTER) if [ "$item" -ge 0 ]; then CL_KEY=${CL_F_KEY[item]}; elif [ -z "$keys" ]; then CL_KEY='ESC'; fi ;;
+            ENTER) if [ "$n" -gt 0 ]; then CL_KEY=${CL_F_KEY[item]^^}; elif [ -z "$keys" ]; then CL_KEY='ESC'; fi ;;
             ?) if [ -z "$keys" ] && [ "${CL_KEY,,}" = 'q' ]; then CL_KEY='ESC'; fi ;;
         esac
         if [ "$CL_KEY" = 'ESC' ]; then CL_PAGE_AT[$from]=''; CL_PAGE_TOP[$at]=0; return 0; fi
         if [ "${#CL_KEY}" = 1 ] && [[ -n $keys && $keys == *"${CL_KEY^^}"* ]]; then CL_KEY=${CL_KEY^^}; CL_PAGE_AT[$from]=$CL_KEY; CL_PAGE_TOP[$at]=$top; return 0; fi
         # (the page is not drawn after every key when they come fast: the ends hold here, too)
-        i=$((${#CL_D_KIND[@]} - height))
+        i=$((${#CL_D_KIND[@]} - p_rows))
         [ "$top" -le "$i" ] || top=$i
         [ "$top" -ge 0 ] || top=0
     done
@@ -2979,7 +2997,7 @@ cl_help_draw() {
 cl_help() {
     # cl_help DRAW_FUNCTION - the help for the screen that this function has drawn (uses the variables of its caller): in a
     # menu the text of the highlighted item, in a list the highlighted line in full, then the keys that work there. Pages have
-    # no text of their own here: their keys are read from the bottom line, where three blanks stand between two of them.
+    # no text of their own here: their keys are read from the key line, where three blanks stand between two of them.
     local kind=$1 foot='' key item h_title='Help' h_text='' h_top=0 h_rows=1 h_more=0 CL_TYPING=0
     local -a h_keys=()
     local move='move the highlight; PgUp and PgDn by a page, Home and End to the first and the last line'
@@ -3026,14 +3044,12 @@ cl_help() {
                 [ "${key:0:1}" != '(' ] || continue
                 if [ "$kind" != 'cl_page_draw' ] || [ "${#key}" -eq 1 ]; then h_keys+=("$key|${item#* }"); fi
             done
-            # (the actions of a page are buttons in its bottom line)
-            key='Esc/Left'
+            # (the actions of a page stand in a box like the lines of a menu, and the arrow keys belong to it)
             if [ "$kind" = 'cl_page_draw' ] && [ "${#h_keys[@]}" -gt 0 ]; then
-                h_keys+=('Left/Right|choose an action in the bottom line' 'Enter|start the highlighted one')
-                key='Esc/Backspace'
-            fi
-            h_keys+=("Up/Down|$scroll")
-            [ "$kind" = 'cl_page_draw' ] && h_keys+=("$key|back")
+                h_keys+=('Up/Down|choose an action in the box' 'Enter|start the highlighted one' "PgUp/PgDn|scroll the text by a page; Home and End to the top and the end")
+                [ "${b_cols:-1}" = 1 ] || { h_keys+=('Left/Right|go to the column beside it; Left in the first column goes back' 'Esc|back, like Backspace'); kind='columns'; }
+            else h_keys+=("Up/Down|$scroll"); fi
+            [ "$kind" = 'cl_page_draw' ] && h_keys+=('Esc/Left|back, like Backspace')
             ;;
     esac
     case $kind in pick | ask | secret) h_keys+=('F1|this help') ;; *) h_keys+=('F1 or ?|this help') ;; esac
@@ -3375,7 +3391,8 @@ cl_run_bar_show() {
     if [ "$b_total" -gt 0 ]; then cl_bar "$percent" $((width - 2)); else CL_OUT=''; fi
     [ "${#what}" -le "$width" ] || what="..${what: -$((width - 2))}"
     parts=("$CL_OUT" "$now" "$what" '')
-    # (in a low window only what moves, and what a key does now)
+    # (what can be done stands in the box, like everywhere. In a low window only what moves, and what a key does now)
+    [ "$CL_ROWS" -lt 20 ] || [ -n "$b_state" ] || state="${state:+$state }S or Esc stops it."
     if [ "$CL_ROWS" -ge 20 ]; then cl_dialog_lines "$text"; [ "${#d_lines[@]}" -eq 0 ] || d_lines+=('')
     elif [ -n "$state" ]; then parts=("$CL_OUT" "$now"); fi
     cl_wrap "$width" "$state"
@@ -8449,7 +8466,7 @@ cl_nettest_one() {
             cl_line FAIL "$addr is not the address of one computer: in the network of this computer${dev:+ (adapter $dev)} it is the address that means \"everybody at once\". Nothing was tested."
             cl_head 'What this means'
             cl_line '' 'Press T again and type the address or the name of the computer itself.'
-            cl_page_show 'T another test   Up/Down scroll   Esc back' 'T'
+            cl_page_show 'T run another test   Esc back' 'T'
             [ "$CL_KEY" = 'T' ]
             return
         fi
@@ -8726,7 +8743,7 @@ cl_nettest_one() {
     else
         cl_line '' 'Without a ping the toolbox cannot tell whether the computer is there. Press T again and give a port, like 3389 for a Windows computer or 22 for a Linux one.'
     fi
-    cl_page_show 'T another test   Up/Down scroll   Esc back' 'T'
+    cl_page_show 'T run another test   Esc back' 'T'
     [ "$CL_KEY" = 'T' ]
 }
 
@@ -9731,14 +9748,14 @@ cl_watch_page_seen() {
 }
 
 cl_watch_page() {
-    local i keys='W watch'
+    local i keys='W watch the port'
     cl_page_begin "Is the data arriving? Port $WT_PORT"
     cl_watch_page_seen
     cl_watch_page_listen
     cl_watch_page_wall
     for i in ${WT_S_LET[@]+"${WT_S_LET[@]}"}; do if [ "$i" = 1 ] && [ "$WT_DONE" = 1 ]; then keys+='   F let a sender in'; break; fi; done
-    keys+='   P another port'
-    [ "${#WT_U_DIR[@]}" -eq 0 ] || keys+='   U take rules away'
+    keys+='   P choose another port'
+    [ "${#WT_U_DIR[@]}" -eq 0 ] || keys+='   U take the rules away'
     cl_page_show "$keys   Esc back" 'WFPU'
 }
 
@@ -10968,7 +10985,7 @@ cl_ports_port() {
             *) PT_WEB=''; PT_WEBOF='' ;;
         esac
         cl_ports_port_page
-        cl_page_show 'F open it   C close it again   K who holds a port   U put back   R read again   Esc back' 'FCKUR'
+        cl_page_show 'F open it   C close it again   K show who holds a port   U put back what was changed   R check everything again   Esc back' 'FCKUR'
         case $CL_KEY in
             F) cl_ports_open ;;
             C) cl_ports_close "$PT_PORT" "$PT_PROTO" ;;
@@ -10985,7 +11002,7 @@ cl_job_ports() {
         cl_busy 'Looking who waits for connections ...'
         cl_ports_read
         cl_ports_page
-        cl_page_show 'P pick a port   K who holds a port   C close a port again   U put back   R read again   Esc back' 'PKCUR'
+        cl_page_show 'P pick a port   K show who holds a port   C close a port again   U put back what was changed   R check everything again   Esc back' 'PKCUR'
         case $CL_KEY in
             P) if cl_ports_pick; then PT_WEB=''; PT_WEBOF=''; cl_ports_port; fi ;;
             K) cl_ports_holds ;;
@@ -12157,10 +12174,10 @@ cl_job_names() {
             keys+='F'
             if [ "$NM_F" = 'hosts' ]; then foot='F switch the old line off   '; else foot='F forget old answers   '; fi
         fi
-        foot+='N another name   R ask again   '
+        foot+='N look up another name   R ask again   '
         if cl_names_can_public; then keys+='P'; foot+='P ask a public DNS server   '; fi
         if [ "$NM_DIG" = 0 ] && [ -n "$NM_ASK" ]; then keys+='D'; foot+='D install dig   '; fi
-        if [ -n "$NM_UNDO" ]; then keys+='U'; foot+='U hosts file back   '; fi
+        if [ -n "$NM_UNDO" ]; then keys+='U'; foot+='U bring the hosts file back   '; fi
         cl_names_page
         cl_page_show "${foot}Esc back" "$keys"
         [[ $keys == *"$CL_KEY"* ]] || return 0
@@ -15123,7 +15140,7 @@ cl_job_ssh() {
         cl_busy 'Checking what SSH needs on this computer...'
         cl_ssh_read
         cl_ssh_page
-        cl_page_show 'F force it on   P password on/off   R restart   T try my password   W wait for a connection   U put back   Esc back' 'FPRTWU'
+        cl_page_show 'F force it on   P turn password sign-in on/off   R restart SSH   T try my password   W wait for a connection   U put back what was changed   Esc back' 'FPRTWU'
         case $CL_KEY in
             F) cl_ssh_force ;;
             P) cl_ssh_password ;;
@@ -19690,7 +19707,7 @@ cl_job_vnc() {
         cl_busy 'Checking what VNC needs on this computer...'
         cl_vnc_read
         cl_vnc_page
-        cl_page_show 'F force it on   S start/stop my server   P VNC password   W wait for a connection   U put back   R read again   Esc back' 'FSPWUR'
+        cl_page_show 'F force it on   S start/stop my server   P set a VNC password   W wait for a connection   U put back what was changed   R check everything again   Esc back' 'FSPWUR'
         case $CL_KEY in
             F) cl_vnc_force ;;
             S) cl_vnc_startstop ;;
@@ -24107,7 +24124,7 @@ cl_job_rdp() {
         cl_rdp_read
         cl_rdp_page
         if [ "$RD_NOPKG" = 1 ] || [ "$RD_SYSTEMD" = 0 ]; then cl_page_show 'Esc back' ''; return 0; fi
-        cl_page_show 'F force it on   D desktop   T try my password   W wait for a connection   R restart   U put back   Esc back' 'FDTWRU'
+        cl_page_show 'F force it on   D choose the desktop   T try my password   W wait for a connection   R restart RDP   U put back what was changed   Esc back' 'FDTWRU'
         case $CL_KEY in
             F) cl_rdp_force ;;
             D) cl_rdp_force desk ;;
@@ -25016,7 +25033,7 @@ cl_job_screen() {
             off) foot='A take the address off' ;;
             *) foot='A write the text again' ;;
         esac
-        foot+='   E your own line   V what it looks like'; keys='AEV'
+        foot+='   E write your own line   V show what it looks like'; keys='AEV'
         if [ -n "$SC_HELP$SC_NEWS$SC_PRO" ]; then foot+='   T take links and news out'; keys+='T'; fi
         cl_page_show "$foot   Esc back" "$keys"
         case $CL_KEY in
@@ -25983,6 +26000,10 @@ J_PKGS=(realmd sssd-ad sssd-tools adcli libnss-sss libpam-sss)
 J_PKGS_RHEL=(realmd sssd-ad sssd-tools adcli oddjob oddjob-mkhomedir)
 J_MISSING=()
 J_SUDO_FILE='/etc/sudoers.d/cyberlab-domain-admins'
+J_ADM=''            # a group of the domain with administrator rights here: see cl_domain_admins_now and cl_domain_admins_find
+J_ADM_SHOWN=''      # the same group in the words of the texts: Domain Admins, without this computer's own domain
+J_ADM_FREE=0        # 1: sudo asks its members for no password
+J_ADM_IN=''         # 1: the account of the join is in it, 0: it is not, '': not known, '?': not even whether there is such a group
 J_DCNAME=''
 J_DCGOOD=''
 J_DCBAD=''
@@ -26031,8 +26052,9 @@ cl_sntp_offset() {
 }
 
 cl_domain_is_name() {
-    # 0 when TEXT looks like the name of a domain: a host name with at least one dot
-    cl_is_hostname "${1:-}" && [[ $1 == *.* ]]
+    # 0 when TEXT looks like the name of a domain: a host name with at least one dot. An address is none: the last part of a name is
+    # never a number (some networks give out the address of their router as the search domain)
+    cl_is_hostname "${1:-}" && [[ $1 == *.* && ${1##*.} == *[!0-9]* ]]
 }
 
 cl_domain_is_account() {
@@ -26689,7 +26711,18 @@ cl_domain_page() {
         elif cl_domain_authselect; then cl_line WARN 'No home folder is made for a domain account at its first sign-in. To switch that on: sudo authselect enable-feature with-mkhomedir - and then: sudo systemctl enable --now oddjobd'
         elif [ "$CL_FAMILY" = 'debian' ] || cl_have pam-auth-update; then cl_line WARN 'No home folder is made for a domain account at its first sign-in. Leaving and joining again with the toolbox sets that up.'
         else cl_line WARN 'No home folder is made for a domain account at its first sign-in: the sign-in settings (PAM) of this computer have no part for that (pam_mkhomedir).'; fi
-        if [ -f "$J_SUDO_FILE" ]; then cl_line INFO "A group of the domain has administrator rights here (sudo): $(sed -n 's/^%\(.*\) ALL=(.*/\1/p' "$J_SUDO_FILE" | head -n 1 | tr -d '\\')"; fi
+        if ! cl_domain_admins_now; then
+            if cl_have visudo; then cl_line INFO 'Administrator rights here (sudo): the toolbox has given them to nobody of the domain. A gives them to a group, like Domain Admins.'; fi
+        elif [ -z "$J_ADM" ]; then cl_line '??' "Administrator rights here (sudo): the file of the toolbox for that ($J_SUDO_FILE) has been changed by hand, so this page cannot say who has them. A deletes that file."
+        else
+            cl_domain_admins_known
+            case $?$J_ADM_FREE in
+                1?) cl_line WARN "Administrator rights here (sudo): the members of $J_ADM_SHOWN. But the domain knows no such group, or it does not answer at the moment. A gives them to another group." ;;
+                2?) cl_line WARN "Administrator rights here (sudo): the members of $J_ADM_SHOWN. But in this domain that is not the built-in group: somebody has made a group of that name. A gives the rights to another group." ;;
+                ?1) cl_line INFO "Administrator rights here (sudo): the members of $J_ADM_SHOWN, without typing a password. An identity or security tool may report that. A changes it." ;;
+                *) cl_line INFO "Administrator rights here (sudo): the members of $J_ADM_SHOWN, with their own password. A changes that." ;;
+            esac
+        fi
         # over SSH a domain account signs in with its password: say whether that is switched on
         cl_domain_ssh "$J_DOMAIN"
         case $J_SSH in
@@ -27049,7 +27082,7 @@ cl_domain_sssd_set() {
             if [[ $line =~ ^[[:space:]]*\[([^]]*)\] ]]; then cl_trim "${BASH_REMATCH[1]}"; part=$CL_OUT
             elif [[ $line =~ ^[[:space:]]*([A-Za-z_]+)[[:space:]]*=(.*)$ ]]; then
                 key=${BASH_REMATCH[1],,}
-                case $key in domains | default_domain_suffix | id_provider | access_provider | use_fully_qualified_names | ad_gpo_*) ;; *) continue ;; esac
+                case $key in domains | default_domain_suffix | id_provider | access_provider | use_fully_qualified_names | ad_gpo_* | ldap_id_mapping | ldap_idmap_range_*) ;; *) continue ;; esac
                 cl_trim "${BASH_REMATCH[2]}"
                 J_SSS[$part/$key]=$CL_OUT; J_SSS_AT[$part/$key]=${file#"$J_ROOT"}
                 # (a copy that "Put it back" holds stands there afterwards)
@@ -27445,6 +27478,7 @@ cl_domain_signin_back() {
 
 cl_domain_join() {
     local domain account password addr name text why signin='' copy='' off='' had=0 offer=0 known='' title='Not joined' rdp='' who own='- the local accounts of this computer keep working as before'
+    local admins='' admintext='' kind='OK'
     J_STAYS=''; J_DNS=''; J_TIME=''
     if [ -n "$J_DOMAIN" ]; then cl_note INFO 'Already a member' "This computer is a member of $J_DOMAIN. To join another domain, leave this one first (L)."; return 0; fi
     if [ "${#J_MISSING[@]}" -gt 0 ] && ! cl_pkg_can "${J_MISSING[@]}"; then
@@ -27469,7 +27503,7 @@ cl_domain_join() {
             return 0
         fi
     fi
-    cl_ask 'Name of the domain, like lab.example.com' "${J_KEPT[domain]:-$J_GUESS}" cl_domain_is_name 'Type the full name of the domain, with its dots, like lab.example.com (not the short name like LAB).' || return 0
+    cl_ask 'Name of the domain, like lab.example.com' "${J_KEPT[domain]:-$J_GUESS}" cl_domain_is_name 'Type the full name of the domain, with its dots, like lab.example.com (not the short name like LAB, and not an address).' || return 0
     domain=${CL_ANSWER,,}
     J_KEPT[domain]=$domain
     cl_busy "Looking for the domain $domain..."
@@ -27512,11 +27546,21 @@ cl_domain_join() {
     password=$CL_SECRET
     CL_SECRET=''
     if [ -z "$password" ]; then cl_note WARN 'No password' "No password was typed for $account. The computer was not joined." ${J_STAYS:+"$J_STAYS"}; return 0; fi
+    # the administrators of the domain are administrators of this computer, too (the owner's word of 1 January 2027). On Windows a join does that by itself. Here the person decides
+    if cl_have visudo; then
+        cl_sudo_ask 'Domain Admins' "${J_KEPT[sudo]:-0}" || { password=''; cl_domain_stopped; return 0; }
+        admins=$CL_OUT
+        case $admins in
+            asks) J_KEPT[sudo]=0; admintext='may use sudo here, with their own password' ;;
+            free) J_KEPT[sudo]=1; admintext='may use sudo here, without typing a password' ;;
+            *) J_KEPT[sudo]=2; admintext='get no administrator rights here' ;;
+        esac
+    fi
     text=''
     if [ "$signin" = 'no profile' ]; then
         text=$'\n''- the sign-in settings of this computer change to the profile sssd with-mkhomedir (authselect); L brings the old files back'
     elif [ -n "$signin" ] && [ "$signin" != 'sssd with-mkhomedir' ]; then
-        text=$'\n'"- the sign-in settings of this computer (authselect) change from the profile $signin to sssd with-mkhomedir"
+        text=$'\n'"- the sign-in settings of this computer (authselect) change from the profile ${signin%% *} to sssd with-mkhomedir"
         [[ $signin != *' '* ]] || off=" ${signin#* } "
         cl_trim "${off/ with-mkhomedir / }"; off=$CL_OUT
         [ -z "$off" ] || text+=$'\n'"- off while it is a member: $off"
@@ -27528,9 +27572,10 @@ cl_domain_join() {
         if cl_domain_rdp_only && [ -z "$CL_OUT" ]; then who="sign in here, also over RDP, as name@$domain (P changes that)"; fi
     fi
     # (16 lines fit into the window of an 80 x 24 screen, also with the lines about the sign-in settings of a Red Hat)
-    if ! cl_confirm "Join the domain $domain now?" "- this computer gets an account of its own in the domain, named ${name^^}
+    if ! cl_confirm "Join the domain $domain now?" "- this computer gets an account in the domain, named ${name^^}
 - every account of the domain can then $who
-- each of them gets a home folder at the first sign-in
+- each of them gets a home folder at the first sign-in${admintext:+
+- Domain Admins $admintext}
 $own$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then password=''; cl_domain_stopped; return 0; fi
     # the settings file of the sign-in service: L deletes the empty rest of it, a join that does not work only when there was no such file before
     if [ -e "$J_ROOT/etc/sssd/sssd.conf" ] || [ -L "$J_ROOT/etc/sssd/sssd.conf" ]; then had=1; fi
@@ -27582,12 +27627,20 @@ $own$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then pa
             if [ -z "$signin" ]; then cl_domain_sssd_back
             elif ! cl_domain_signin_back; then why+="${why:+ }$CL_OUT"; fi
         fi
+        admintext=''
+        if [ "$title" != 'Not joined' ]; then
+            # (a member is a member: what was answered about sudo counts)
+            J_STAYS=''; J_KEPT=()
+            cl_undo_forget domain
+            if [ -n "$admins" ]; then cl_domain_admins_join "$domain" "$account" "$admins"; admintext=$CL_OUT; fi
+        fi
         cl_domain_fail_text "$text"
-        [ "$title" = 'Not joined' ] || J_STAYS=''
-        cl_note FAIL "$title" "$CL_OUT" ${why:+"$why"} ${J_STAYS:+"$J_STAYS"} 'The details are in the log (Toolbox > What the toolbox did).'
+        cl_note FAIL "$title" "$CL_OUT" ${why:+"$why"} ${admintext:+"$admintext"} ${J_STAYS:+"$J_STAYS"} 'The details are in the log (Toolbox > What the toolbox did).'
         return 0
     fi
     J_KEPT=()
+    # (what "Put it back" could bring back of an earlier membership that ended without L would harm this one)
+    cl_undo_forget domain
     # (on other systems than Debian's the join tool has done that itself)
     if [ -z "$signin" ] && cl_have pam-auth-update; then cl_run env DEBIAN_FRONTEND=noninteractive pam-auth-update --enable mkhomedir; fi
     [ -z "$off" ] || off="Off while this computer is a member: $off. To switch one of them on again now: sudo authselect enable-feature NAME"
@@ -27598,7 +27651,11 @@ $own$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then pa
         elif ! cl_domain_rdp_on; then cl_log WARN "RDP refuses the accounts of the domain: $J_RDP_WHY"; fi
         cl_domain_rdp_names on || cl_log WARN "RDP ignores a domain that a program sends in a field of its own: $RD_WHY"
     fi
-    if [ "$CL_DRYRUN" = 1 ]; then cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+    if [ "$CL_DRYRUN" = 1 ]; then
+        case $admins in asks | free) cl_log DRY "write $J_SUDO_FILE (the members of Domain Admins $admintext)" ;; esac
+        cl_note INFO 'Trial run' 'Nothing was changed.'
+        return 0
+    fi
     cl_busy 'Checking that the domain answers...'
     text=''
     for addr in 1 2 3 4 5 6 7 8; do
@@ -27607,6 +27664,12 @@ $own$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then pa
         sleep 2
     done
     cl_domain_controllers "$domain"
+    admintext=''
+    if [ -n "$admins" ]; then
+        [ "$admins" = 'none' ] || cl_busy 'Giving the administrators of the domain their rights...'
+        cl_domain_admins_join "$domain" "$account" "$admins" || kind='WARN'
+        admintext=$CL_OUT
+    fi
     if [ -n "$text" ]; then
         cl_busy 'Looking at the settings of SSH...'
         cl_domain_ssh "$domain" all
@@ -27630,7 +27693,7 @@ $own$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then pa
                 theirs) text+=" RDP refuses them: $J_RDP_WHY. To let them in: $J_RDP_HOW" ;;
             esac
         fi
-        cl_note OK 'Joined' "This computer is now a member of $domain." "Checked: it can look up $account@$domain." "$text" ${known:+"$known"} ${off:+"$off"}
+        cl_note "$kind" 'Joined' "This computer is now a member of $domain." "Checked: it can look up $account@$domain." "$text" ${admintext:+"$admintext"} ${known:+"$known"} ${off:+"$off"}
         [ "$offer" = 0 ] || cl_domain_ssh_offer "$domain"
         # the look-up can work now and fail later when DNS gives an address of the domain controller that cannot be
         # reached from here: offer the fix right away
@@ -27640,10 +27703,10 @@ $own$text" '"Put it back" cannot undo this. L (leave the domain) does.'; then pa
     if [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then
         text="This computer is now a member of $domain, but it cannot look up $account@$domain."
         # (one question says both, as long as there is nothing else to say)
-        if [ -z "$known$off" ]; then cl_log WARN "$text"; cl_domain_pin "$text"
-        else cl_note WARN 'Joined, but the domain does not answer look-ups' "$text" ${known:+"$known"} ${off:+"$off"}; cl_domain_pin; fi
+        if [ -z "$known$off$admintext" ]; then cl_log WARN "$text"; cl_domain_pin "$text"
+        else cl_note WARN 'Joined, but the domain does not answer look-ups' "$text" ${admintext:+"$admintext"} ${known:+"$known"} ${off:+"$off"}; cl_domain_pin; fi
     else
-        cl_note WARN 'Joined, but the look-up did not answer yet' "This computer is now a member of $domain, but it could not look up $account@$domain yet. Give it a minute and try T (look up an account)." ${known:+"$known"} ${off:+"$off"}
+        cl_note WARN 'Joined, but the look-up did not answer yet' "This computer is now a member of $domain, but it could not look up $account@$domain yet. Give it a minute and try T (look up an account)." ${admintext:+"$admintext"} ${known:+"$known"} ${off:+"$off"}
     fi
     return 0
 }
@@ -27854,48 +27917,227 @@ cl_domain_save() {
     return 0
 }
 
+cl_domain_admins_now() {
+    # Which group of the domain has administrator rights here, by the rule of the toolbox? -> J_ADM, with the domain behind it, J_ADM_SHOWN, and J_ADM_FREE, 1 when sudo asks its
+    # members for no password. J_ADM stays '' when the file holds anything else than that one rule: somebody has changed it, and A only takes it away as a whole. 1: no group has them
+    local line rules=0
+    J_ADM=''; J_ADM_SHOWN=''; J_ADM_FREE=0
+    [ -f "$J_SUDO_FILE" ] || return 1
+    while read -r line || [ -n "$line" ]; do
+        case $line in '' | '#'* | 'Defaults:%'*' !targetpw') continue ;; esac
+        rules=$((rules + 1))
+        case $line in
+            %?*@?*' ALL=(ALL:ALL) ALL') J_ADM=${line%' ALL=(ALL:ALL) ALL'} ;;
+            %?*@?*' ALL=(ALL:ALL) NOPASSWD: ALL') J_ADM=${line%' ALL=(ALL:ALL) NOPASSWD: ALL'}; J_ADM_FREE=1 ;;
+            *) rules=9 ;;
+        esac
+        # (the blanks of a name have a backslash in front of them, and nothing else has one)
+        line=${J_ADM//\\ /}
+        [[ $line != *[[:space:]\\,:=!\"]* ]] || rules=9
+    done 2>/dev/null <"$J_SUDO_FILE"
+    J_ADM=${J_ADM#%}
+    J_ADM=${J_ADM//\\/}
+    if [ "$rules" -ne 1 ]; then J_ADM=''; J_ADM_FREE=0; fi
+    cl_domain_admins_shown "$J_ADM"
+    return 0
+}
+
+cl_domain_admins_known() {
+    # cl_domain_admins_known - does the domain know the group of the rule (J_ADM)? 1: no, or it does not answer at the moment. 2: it does, and it is not the built-in group of that name
+    cl_read -t 5 getent group "$J_ADM" && [ -n "$CL_OUT" ] || return 1
+    ! cl_domain_admins_other "${J_ADM%@*}" "${J_ADM##*@}" "$CL_OUT" || return 2
+    return 0
+}
+
+cl_domain_admins_other() {
+    # cl_domain_admins_other GROUP DOMAIN LINE - 0: GROUP is called Domain Admins, but it is not the built-in group of the domain. Where that one has another name (another language, or
+    # somebody has renamed it), whoever may make groups in the domain can take the name. LINE: what getent says about the group. The built-in one has the number 512 in every domain, and the
+    # sign-in service makes the number here out of that one (from 200000 on, in steps of 200000), unless its settings say something else
+    local name skip gid key map part="domain/$2"
+    IFS=: read -r name skip gid skip <<<"$3"
+    [ "${1,,}" = 'domain admins' ] && [[ $gid =~ ^[0-9]{6,10}$ ]] && [ "$gid" -ge 200000 ] && [ $((gid % 200000)) -ne 512 ] || return 1
+    cl_domain_sssd_set
+    # (the domain can have its name in other letters there than the person has typed)
+    for key in "${!J_SSS[@]}"; do [ "${key,,}" != "domain/${2,,}/id_provider" ] || part=${key%/*}; done
+    map=${J_SSS[$part/ldap_id_mapping]:-true}
+    [ "${J_SSS[$part/id_provider]:-}" = 'ad' ] && [ "${map,,}" != 'false' ] || return 1
+    for key in min max size; do [ -z "${J_SSS[$part/ldap_idmap_range_$key]:-}" ] || return 1; done
+    return 0
+}
+
+cl_domain_admins_shown() {
+    # cl_domain_admins_shown GROUP[@DOMAIN] -> J_ADM_SHOWN. This computer writes the names of the domain in small letters
+    J_ADM_SHOWN=$1
+    [ -z "$J_DOMAIN" ] || [[ ${1,,} != *"@${J_DOMAIN,,}" ]] || J_ADM_SHOWN=${1%@*}
+    [[ $J_ADM_SHOWN != 'domain admins'* ]] || J_ADM_SHOWN="Domain Admins${J_ADM_SHOWN#domain admins}"
+}
+
+cl_domain_admins_find() {
+    # cl_domain_admins_find DOMAIN ACCOUNT - the group of the administrators of the domain -> J_ADM, as this computer calls it, without the domain; J_ADM_IN: is the account in it?
+    # It is called Domain Admins. In a domain of another language it has another name, but its number in the domain is 512 everywhere, and the sign-in service makes the number of the
+    # group here out of that one (from 200000 on, in steps of 200000). 1: the domain answers, but there is no such group, and CL_OUT says why
+    local domain=$1 account=$2 line='' gid='' gids name skip try other=0
+    J_ADM='domain admins'; J_ADM_IN=''
+    gids=$(LC_ALL=C timeout 20 id -G "$account@$domain" 2>/dev/null)
+    for try in 1 2 3; do
+        line=$(LC_ALL=C timeout 15 getent group "$J_ADM@$domain" 2>/dev/null)
+        if cl_domain_admins_other "$J_ADM" "$domain" "$line"; then other=1; line=''; fi
+        # (the domain does not answer at all: the usual name stands, and the rule counts as soon as it does)
+        [ -z "$line" ] && [ -n "$gids" ] || break
+        for gid in $gids; do
+            [[ $gid =~ ^[0-9]{6,10}$ ]] && [ $((gid % 200000)) -eq 512 ] || continue
+            line=$(LC_ALL=C timeout 15 getent group "$gid" 2>/dev/null)
+            name=${line%%:*}
+            [[ ${name,,} != ?*"@${domain,,}" ]] || break
+            line=''
+        done
+        [ -z "$line" ] && [ "$other" = 0 ] && [ "$try" -lt 3 ] || break
+        sleep 2
+    done
+    if [ "$other" = 1 ] && [ -z "$line" ]; then CL_OUT='in this domain that name belongs to a group that somebody has made, not to the built-in one'; return 1; fi
+    if [ -z "$line" ]; then J_ADM_IN='?'; CL_OUT='the domain has no group of that name'; [ -z "$gids" ]; return; fi
+    IFS=: read -r name skip gid skip <<<"$line"
+    [[ ${name,,} != ?*"@${domain,,}" ]] || J_ADM=${name%@*}
+    if [ -n "$gids" ]; then
+        J_ADM_IN=0
+        [[ " ${gids//$'\n'/ } " != *" $gid "* ]] || J_ADM_IN=1
+    fi
+    return 0
+}
+
+cl_domain_admins_text() {
+    # cl_domain_admins_text GROUP DOMAIN asks|free - the rule of sudo: the members of this group of the domain may run everything, with their own password or without typing one.
+    # -> CL_OUT, checked by the system's own checker. 1, and CL_OUT says why, when there is none
+    local who="%${1// /\\ }@$2" text
+    cl_sudo_reads || return 1
+    if [ "$3" = 'free' ]; then
+        text="# Written by the CyberLAB toolbox: the members of this group of the domain may use sudo without typing a password.
+$who ALL=(ALL:ALL) NOPASSWD: ALL"
+    else
+        text='# Written by the CyberLAB toolbox: the members of this group of the domain may use sudo (with their own password).'$'\n'
+        # (openSUSE: sudo asks for the password of root there. The line in front makes it ask these people for their own one)
+        cl_users_groups
+        [ "$U_TARGETPW" != 1 ] || text+="Defaults:$who !targetpw"$'\n'
+        text+="$who ALL=(ALL:ALL) ALL"
+    fi
+    cl_sudo_valid "$text" || return 1
+    CL_OUT=$text
+    return 0
+}
+
+cl_domain_admins_join() {
+    # cl_domain_admins_join DOMAIN ACCOUNT asks|free|none - J: administrator rights for the administrators of the domain. L takes them away, so there is no record for "Put it back".
+    # -> CL_OUT, what to say about it. 1: it is not as it was asked for
+    local why='' how='with their own password'
+    [ "$3" != 'free' ] || how='without typing a password'
+    # (a rule that is left from an earlier membership counts for this one as well when it is the same domain: it goes in any case)
+    if [ -e "$J_SUDO_FILE" ] && ! cl_run rm -f -- "$J_SUDO_FILE"; then
+        CL_OUT="A rule for administrator rights (sudo) is left from an earlier membership, and it could not be deleted: $J_SUDO_FILE. A tries it again."
+        return 1
+    fi
+    if [ "$3" = 'none' ]; then CL_OUT=''; return 0; fi
+    if ! cl_domain_admins_find "$1" "$2"; then why=$CL_OUT
+    elif ! cl_domain_admins_text "$J_ADM" "$1" "$3"; then why=$CL_OUT
+    elif ! cl_write_file "$J_SUDO_FILE" 0440 "$CL_OUT"; then why="the file $J_SUDO_FILE could not be written"; fi
+    if [ -n "$why" ]; then
+        cl_log WARN "no administrator rights for Domain Admins: $why"
+        CL_OUT="Domain Admins got no administrator rights here: $why. A gives them to a group."
+        return 1
+    fi
+    cl_domain_admins_shown "$J_ADM"
+    case $J_ADM_IN in
+        1) CL_OUT="$2 and the other members of $J_ADM_SHOWN can use sudo here, $how. A changes that." ;;
+        0) CL_OUT="The members of $J_ADM_SHOWN can use sudo here, $how. $2 is not one of them. A gives the rights to another group." ;;
+        '?') CL_OUT="The members of $J_ADM_SHOWN can use sudo here, $how. The domain did not say yet whether it has a group of that name: look at this page again in a minute. A changes it." ;;
+        *) CL_OUT="The members of $J_ADM_SHOWN can use sudo here, $how. A changes that." ;;
+    esac
+    return 0
+}
+
 cl_domain_admins() {
-    # Administrator rights (sudo, with their own password) for one group of the domain.
-    local group shown escaped text tmp
+    # Administrator rights (sudo) for one group of the domain, with or without typing a password. When a group has them: that is switched over, another group gets them, or they are taken away
+    local group domain=$J_DOMAIN shown text how want='' old='' was='for nobody of the domain' now line='' careful='' confirm='cl_confirm'
     if [ -z "$J_DOMAIN" ]; then cl_note INFO 'Not a member' 'This computer is not a member of a domain. Join one first (J).'; return 0; fi
-    if [ -f "$J_SUDO_FILE" ]; then
-        if cl_confirm_no 'Take the administrator rights of the domain group away again?' "The toolbox gave them with the file $J_SUDO_FILE. Yes removes that file."; then
-            if cl_undo_begin domain 'Domain: administrator rights of the domain group taken away' && cl_undo_save "$J_SUDO_FILE"; then cl_undo_end; else cl_undo_drop; cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'; return 0; fi
-            cl_run rm -f -- "$J_SUDO_FILE"
-            cl_note OK 'Taken away' 'The group of the domain has no administrator rights on this computer any more.'
+    if cl_domain_admins_now; then
+        old=$J_ADM_SHOWN
+        was='a rule that was changed by hand'
+        CL_PICK=2
+        if [ -n "$J_ADM" ]; then
+            was="with a password for $J_ADM_SHOWN"
+            [ "$J_ADM_FREE" = 0 ] || was="without a password for $J_ADM_SHOWN"
+            text='sudo asks them for no password any more'
+            [ "$J_ADM_FREE" = 0 ] || text='sudo asks them for their own password again'
+            cl_choose "$J_ADM_SHOWN: administrators here. What shall change?" "$text" 'Give the rights to another group instead' 'Take the administrator rights away' || return 0
         fi
-        return 0
+        if [ "$CL_PICK" = 2 ]; then
+            text="The toolbox gave them with the file $J_SUDO_FILE. Yes removes that file."
+            [ -n "$J_ADM" ] || text+=' Somebody has changed it by hand: what was added there goes with it.'
+            if cl_confirm_no 'Take the administrator rights of the domain group away again?' "$text"; then
+                if [ "$CL_DRYRUN" = 1 ]; then cl_log DRY "delete $J_SUDO_FILE"; cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
+                cl_domain_admins_save "Domain: sudo taken away. Before: $was" || return 0
+                cl_run rm -f -- "$J_SUDO_FILE" || { cl_note FAIL 'Not changed' "The file $J_SUDO_FILE could not be deleted."; return 0; }
+                cl_note OK 'Taken away' 'The group of the domain has no administrator rights on this computer any more.'
+            fi
+            return 0
+        fi
+        if [ "$CL_PICK" = 0 ]; then
+            # (the rule names its domain itself)
+            group=${J_ADM%@*}; domain=${J_ADM##*@}; shown=$J_ADM_SHOWN
+            want='free'
+            [ "$J_ADM_FREE" = 0 ] || want='asks'
+            old=''
+        fi
     fi
-    cl_ask 'Which group of the domain gets administrator rights on this computer?' "${J_KEPT[admins]:-Domain Admins}" cl_domain_is_account 'Type the name of the group only, without the domain.' || return 0
-    shown=$CL_ANSWER
-    J_KEPT[admins]=$shown
-    group=${CL_ANSWER,,}
-    cl_busy "Looking up the group $shown..."
-    if [ "$CL_DRYRUN" != 1 ] && [ -z "$(LC_ALL=C timeout 15 getent group "$group@$J_DOMAIN" 2>/dev/null)" ]; then
-        cl_note FAIL 'Group not found' "The domain has no group called $shown (or the domain did not answer). Nothing was changed."
-        return 0
+    if [ -z "$want" ]; then
+        J_ADM=''
+        if ! cl_have visudo; then
+            cl_note INFO 'Not possible on this computer' 'Administrator rights come from the program sudo, and it is not installed here. Nothing was changed.'
+            return 0
+        fi
+        cl_ask 'Which group of the domain gets administrator rights on this computer?' "${J_KEPT[admins]:-Domain Admins}" cl_domain_is_account 'Type the name of the group only, without the domain.' || return 0
+        shown=$CL_ANSWER
+        J_KEPT[admins]=$shown
+        group=${CL_ANSWER,,}
+        cl_busy "Looking up the group $shown..."
+        [ "$CL_DRYRUN" = 1 ] || line=$(LC_ALL=C timeout 15 getent group "$group@$J_DOMAIN" 2>/dev/null)
+        if [ "$CL_DRYRUN" != 1 ] && [ -z "$line" ]; then
+            cl_note FAIL 'Group not found' "The domain has no group called $shown (or the domain did not answer). Nothing was changed."
+            return 0
+        fi
+        if cl_domain_admins_other "$group" "$J_DOMAIN" "$line"; then
+            confirm='cl_confirm_no'
+            careful='Careful: in this domain, that is not the built-in group of the administrators. Somebody has made a group of that name.'
+        fi
+        # (the same group once more: nobody loses anything)
+        [ "${old,,}" != "$group" ] || old=''
+        cl_sudo_ask "$shown" || return 0
+        want=$CL_OUT
+        [ "$want" != 'none' ] || return 0
     fi
-    cl_confirm "Give the members of $shown administrator rights on this computer?" 'They can then run any command as root with sudo, after typing their own password. Only do this for a group you trust with this computer.' || return 0
-    escaped=${group// /\\ }
-    text="# Written by the CyberLAB toolbox: the members of this group of the domain may use sudo (with their own password).
-%$escaped@$J_DOMAIN ALL=(ALL:ALL) ALL"
-    # (openSUSE: sudo asks for the password of root there. The line in front makes it ask these people for their own one)
-    cl_users_groups
-    if [ "$U_TARGETPW" = 1 ]; then text=${text/"%$escaped@$J_DOMAIN ALL="/"Defaults:%$escaped@$J_DOMAIN !targetpw"$'\n'"%$escaped@$J_DOMAIN ALL="}; fi
+    how='with their own password'; now='with a password'
+    text="They can then run any command as root with sudo, after typing their own password. Only do this for a group you trust with this computer."
+    if [ "$want" = 'free' ]; then
+        how='without typing a password'; now='without a password'
+        text="They can then run any command as root with sudo, without being asked for anything. So whoever sits at a session that one of them has left open can do that, too. An identity or security tool may report this. Only do it for a group you trust with this computer."
+    fi
+    if [ -n "$J_ADM" ] && [ "$want" = 'asks' ]; then cl_confirm "Let sudo ask the members of $shown for their own password again?" 'They stay administrators.' || return 0
+    elif [ -n "$J_ADM" ]; then cl_confirm "Let the members of $shown use sudo $how?" "$text" || return 0
+    else "$confirm" "Give the members of $shown administrator rights on this computer?" "$text" ${careful:+"$careful"} ${old:+"The members of $old lose them."} || return 0; fi
     if [ "$CL_DRYRUN" = 1 ]; then cl_log DRY "write $J_SUDO_FILE"; cl_note INFO 'Trial run' 'Nothing was changed.'; return 0; fi
-    # the rule is checked by the system's own checker before it is put in place: a bad file there can break sudo
-    tmp=$(mktemp /tmp/cyberlab-sudo.XXXXXX) || { cl_note FAIL 'Not changed' 'A work file could not be made.'; return 0; }
-    printf '%s\n' "$text" >"$tmp"
-    if ! LC_ALL=C visudo -cf "$tmp" >/dev/null 2>&1; then
-        rm -f -- "$tmp"
-        cl_note FAIL 'Not changed' 'The system refused the rule for that group name, so nothing was changed.'
-        return 0
-    fi
-    rm -f -- "$tmp"
-    if cl_undo_begin domain "Domain: administrator rights for the group $shown of $J_DOMAIN" && cl_undo_save "$J_SUDO_FILE"; then cl_undo_end; else cl_undo_drop; cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'; return 0; fi
-    if cl_write_file "$J_SUDO_FILE" 0440 "$text"; then J_KEPT[admins]=''; cl_note OK 'Done' "The members of $shown (of $J_DOMAIN) can use sudo on this computer, with their own password. To take it back: this key again, or Toolbox > Put it back."
+    cl_domain_admins_text "$group" "$domain" "$want" || { cl_note FAIL 'Not changed' "${CL_OUT^}, so nothing was changed."; return 0; }
+    text=$CL_OUT
+    cl_domain_admins_save "Domain: sudo $now for $shown. Before: $was" || return 0
+    if cl_write_file "$J_SUDO_FILE" 0440 "$text"; then J_KEPT[admins]=''; cl_note OK 'Done' "The members of $shown (of $domain) can use sudo on this computer, $how. To take it back: this key again, or Toolbox > Put it back."
     else cl_note FAIL 'Not changed' "The file $J_SUDO_FILE could not be written."; fi
     return 0
+}
+
+cl_domain_admins_save() {
+    # cl_domain_admins_save TEXT - a record of the rule for "Put it back". 1, after a note, when it cannot be saved
+    if cl_undo_begin domain "$1" && cl_undo_save "$J_SUDO_FILE"; then cl_undo_end; return 0; fi
+    cl_undo_drop
+    cl_note FAIL 'Not changed' 'The copy of the old settings could not be saved, so nothing was changed.'
+    return 1
 }
 
 cl_domain_lookup() {
@@ -27934,7 +28176,7 @@ cl_job_domain() {
         if [ -n "$J_DOMAIN" ] && ! cl_unit_active sssd; then fix='   F start the sign-in service'
         elif [ -n "$J_DCBAD" ] && [ -n "$J_DCGOOD" ] && [ "$J_PINNED" != 1 ]; then fix='   F use the address that answers'; fi
         if [ -n "$J_DOMAIN" ]; then
-            cl_page_show "P who may sign in   A admin rights for a group   T look up an account$fix   L leave   Esc back" "PATL${fix:+F}"
+            cl_page_show "P choose who may sign in   A change admin rights (sudo)   T look up an account$fix   L leave the domain   Esc back" "PATL${fix:+F}"
         else
             cl_page_show "J join a domain$fix   Esc back" "J${fix:+F}"
         fi
@@ -27957,7 +28199,10 @@ cl_job_domain() {
 #
 # Never done here: any change to root or to an account of the system itself; locking,
 # demoting or removing the person who started the toolbox or the last administrator;
-# any change to the sudo settings files; sudo without a password; an empty password.
+# any change to the sudo settings files of others; an empty password.
+# sudo without a password: only for somebody for whom the person has chosen that, in the
+# box of cl_sudo_ask or with the switch of S (the owner's word of 1 January 2027). A file
+# of its own holds them.
 # Account changes are not listed under "Put it back": every question says how to undo.
 # ======================================================================================
 
@@ -27978,6 +28223,8 @@ U_RULE_OFF=''
 # administrators has no line of its own that says otherwise. 2: there is no such group, and everybody may use sudo that way
 U_TARGETPW=0
 U_ROOTPW=0
+# U_GROUP_FREE 1: the settings of sudo ask nobody in the group of the administrators for a password (somebody has set that by hand)
+U_GROUP_FREE=0
 U_GRPS=()
 U_HOMEBASE='/home'
 U_LOGIN_DEFS='/etc/login.defs'
@@ -27986,7 +28233,12 @@ U_SUDOERS_DIR='/etc/sudoers.d'
 # (openSUSE keeps its own there; a file /etc/sudoers counts instead of the first one)
 U_SUDOERS_VENDOR='/usr/etc/sudoers'
 U_SUDOERS_DIR_VENDOR='/usr/etc/sudoers.d'
-U_SUDO_FILES=()
+# what stands in them, one rule after the other, and the file of each (cl_users_sudo_rules). U_SUDO_READ: does sudo read U_SUDOERS_DIR? 1 yes, 0 no, '' not known
+U_RULES=()
+U_RULES_IN=()
+U_SUDO_READ=''
+# whom these settings never ask for the password, whatever the rules say (Defaults !authenticate): ,anna,%wheel,ALL,
+U_NOASK=','
 U_ADDUSER_CONF='/etc/adduser.conf'
 U_DELUSER_CONF='/etc/deluser.conf'
 U_MOUNTS='/proc/mounts'
@@ -28008,6 +28260,15 @@ U_LAST=()
 U_NOW=()
 U_FILE=()
 U_NOPASS=()
+U_FREE=()
+U_LATER=()
+# 1: a rule of somebody else names this person and gives every command
+U_ALL=()
+# the file of the toolbox (in U_SUDOERS_DIR) with the accounts that sudo asks for no password, one line for each of them. Of several rules for
+# somebody the last one counts, and sudo reads these files by their names: hence the zz
+U_FREE_NAME='zz-cyberlab-no-password'
+U_FREE_RULE='ALL=(ALL:ALL) NOPASSWD: ALL'
+U_FREE_HEAD='# Written by the CyberLAB toolbox: sudo asks these accounts for no password (Users and passwords > S changes that)'
 U_ST_PW='unknown'
 U_ST_KIND=''
 U_ST_EXPIRED=0
@@ -28232,52 +28493,131 @@ cl_users_state() {
     return 0
 }
 
-cl_users_sudo_files() {
-    # -> U_SUDO_FILES: the settings files of sudo on this computer that can be read. Without administrator rights there are none
-    local file main=$U_SUDOERS
-    U_SUDO_FILES=()
+cl_users_sudo_rules() {
+    # -> U_RULES: the lines of the settings files of sudo in the order in which sudo reads them (the last rule for somebody counts), U_RULES_IN, the file of each, U_SUDO_READ and U_NOASK.
+    # A line that goes on behind a backslash is one line here, without the blanks in its lists; a comment behind a rule is cut off. A line that is a comment as a whole stays.
+    # Without administrator rights none of these files can be read
+    local main=$U_SUDOERS line re='^Defaults(:([^[:space:]]+))?[[:space:]]+([^#]*[,[:space:]])?!authenticate([[:space:],]|$)'
+    U_RULES=(); U_RULES_IN=(); U_SUDO_READ=''; U_NOASK=','
     [ -e "$main" ] || main=$U_SUDOERS_VENDOR
-    for file in "$main" "$U_SUDOERS_DIR_VENDOR"/* "$U_SUDOERS_DIR"/*; do
-        [ -f "$file" ] && [ -r "$file" ] || continue
-        # sudo itself skips files in these folders whose name ends in ~ or has a dot
-        if [ "$file" != "$main" ]; then case ${file##*/} in *~ | *.*) continue ;; esac; fi
-        U_SUDO_FILES+=("$file")
+    [ -f "$main" ] && [ -r "$main" ] || return 0
+    U_SUDO_READ=0
+    cl_users_sudo_file "$main" 0
+    for line in ${U_RULES[@]+"${U_RULES[@]}"}; do
+        [[ ! $line =~ $re ]] || U_NOASK+="${BASH_REMATCH[2]:-ALL},"
     done
     return 0
+}
+
+cl_users_sudo_file() {
+    # cl_users_sudo_file FILE DEPTH - adds the lines of one of these files. Where it names another file or a folder (@include, @includedir; with a # in front in the older way), the lines
+    # of those stand at that place: what follows in this file counts after them
+    local file=$1 depth=$2 line='' part next own=${HOSTNAME:-}
+    local -a list=()
+    [ -f "$file" ] && [ -r "$file" ] && [ "$depth" -lt 9 ] || return 0
+    while IFS= read -r part || [ -n "$part" ] || [ -n "$line" ]; do
+        line+=$part
+        if [[ $line != '#'* ]]; then
+            if [ -n "$part" ] && [[ $line == *\\ ]]; then line="${line%?} "; continue; fi
+            line=${line%%[[:space:]]#[!0-9]*}
+            line=${line%[[:space:]]#}
+            while [[ $line == *,[[:space:]]* ]]; do line=${line//,[[:space:]]/,}; done
+            while [[ $line == *[[:space:]],* ]]; do line=${line//[[:space:]],/,}; done
+        fi
+        cl_trim "$line"
+        line=''
+        [ -n "$CL_OUT" ] || continue
+        if [[ ! $CL_OUT =~ ^[@#]include(dir)?[[:space:]]+(\"([^\"]+)\"|(([^[:space:]\\]|\\.)+)) ]]; then
+            U_RULES+=("$CL_OUT"); U_RULES_IN+=("$file")
+            continue
+        fi
+        next=${BASH_REMATCH[3]}${BASH_REMATCH[4]//\\/}
+        next=${next//[%]h/${own%%.*}}
+        [[ $next == /* ]] || next=${file%/*}/$next
+        if [ -z "${BASH_REMATCH[1]}" ]; then cl_users_sudo_file "$next" $((depth + 1)); continue; fi
+        next=${next%/}
+        [ "$next" != "$U_SUDOERS_DIR" ] || U_SUDO_READ=1
+        list=("$next"/*)
+        # (sudo goes by the plain letters, capitals first. The shell goes by the language of the person)
+        [ "${#list[@]}" -lt 2 ] || mapfile -t list < <(printf '%s\n' "${list[@]}" | LC_ALL=C sort)
+        for next in "${list[@]}"; do
+            # (in a folder, sudo itself skips files whose name ends in ~ or has a dot)
+            case ${next##*/} in *~ | *.*) continue ;; esac
+            cl_users_sudo_file "$next" $((depth + 1))
+        done
+    done 2>/dev/null <"$file"
+    return 0
+}
+
+cl_users_rule_free() {
+    # cl_users_rule_free RULE - what a rule of U_RULES says about every command, as root, on this computer: 0 without a password, 1 with one. 2: it is about something else
+    # (single commands, another account than root, another computer). Of several rules for somebody the last one counts
+    local host own=${HOSTNAME:-} right=${1#*=} re='^(\((ALL|root|#0)(:[^)]*)?\))?(([A-Z_]+:)*)ALL(,|$)'
+    [[ $1 == *=* ]] || return 2
+    cl_trim "${1%%=*}"
+    host=${CL_OUT##*[[:space:]]}
+    [ "$host" = 'ALL' ] || [ "$host" = "$own" ] || [ "$host" = "${own%%.*}" ] || return 2
+    [[ ${right//[[:space:]]/} =~ $re ]] || return 2
+    [[ ":${BASH_REMATCH[4]}" == *:NOPASSWD:* ]]
+}
+
+cl_users_last_word() {
+    # cl_users_last_word NAME - does the last rule for this account, or for the group of the administrators, give it every command without a password? 1 when it asks for one, and CL_OUT
+    # is the file of that rule
+    local name=$1 line who n last=''
+    cl_users_sudo_rules
+    [[ $U_NOASK != *,ALL,* && $U_NOASK != *",$name,"* && $U_NOASK != *",%$U_GROUP,"* ]] || return 0
+    for n in ${U_RULES[@]+"${!U_RULES[@]}"}; do
+        line=${U_RULES[n]}
+        who=",${line%%[[:space:]]*},"
+        [[ $line == *=* ]] && [[ $who == *",$name,"* || $who == *",%$U_GROUP,"* ]] || continue
+        cl_users_rule_free "$line"
+        case $? in 0) last='' ;; 1) last=${U_RULES_IN[n]} ;; esac
+    done
+    cl_clean "$last"
+    [ -z "$last" ]
 }
 
 cl_users_groups() {
     # Which group makes an administrator on this computer? The settings of sudo say it: a line that begins with %sudo or %wheel. A group of
     # such a name without a line has no rights. -> U_GROUP, the one that S and A switch; U_ASK, every one that counts; U_NORULE, U_RULE_OFF,
     # U_ROOTPW. When the settings cannot be read (without administrator rights), the usual group of the system stands, or the one that is there
-    local file line group rules=' ' read=0 all=0 own=' '
+    local line group rules=' ' free=' ' read=0 all=0 own=' ' there=0 re
     local -a order=(sudo wheel admin)
     [ "$CL_FAMILY" != 'rhel' ] || order=(wheel sudo admin)
-    U_NORULE=0; U_RULE_OFF=''; U_TARGETPW=0; U_ROOTPW=0
-    cl_users_sudo_files
-    for file in ${U_SUDO_FILES[@]+"${U_SUDO_FILES[@]}"}; do
-        while read -r line || [ -n "$line" ]; do
-            read=1
-            for group in "${order[@]}"; do
-                if [[ $line == *"%$group"* ]] && [[ "$line " =~ (^|[^A-Za-z0-9_.-])%$group([^A-Za-z0-9_.-]) ]]; then
-                    case $line in
-                        Defaults*'!targetpw'*) own+="$group " ;;
-                        Defaults*) ;;
-                        '#'*) [ -n "$U_RULE_OFF" ] || U_RULE_OFF=$group ;;
-                        *) rules+="$group " ;;
-                    esac
-                fi
-            done
-            if [[ $line =~ ^Defaults[[:space:]]+([^#]*,[[:space:]]*)?targetpw([[:space:],#]|$) ]]; then U_TARGETPW=1; fi
-            if [[ $line =~ ^ALL[[:space:]]+ALL[[:space:]]*= ]]; then all=1; fi
-        done <"$file"
-    done 2>/dev/null
+    U_NORULE=0; U_RULE_OFF=''; U_TARGETPW=0; U_ROOTPW=0; U_GROUP_FREE=0
+    cl_users_sudo_rules
+    for line in ${U_RULES[@]+"${U_RULES[@]}"}; do
+        read=1
+        for group in "${order[@]}"; do
+            # (%sudo@lab.local and %sudo\ admins@lab.local are groups of a domain)
+            re='(^|[^A-Za-z0-9_.-])%'$group'([^A-Za-z0-9_.@\-])'
+            if [[ $line == *"%$group"* ]] && [[ "$line " =~ $re ]]; then
+                case $line in
+                    Defaults*'!targetpw'*) own+="$group " ;;
+                    Defaults*) ;;
+                    '#'*) [ -n "$U_RULE_OFF" ] || U_RULE_OFF=$group ;;
+                    *)
+                        rules+="$group "
+                        cl_users_rule_free "$line"
+                        case $? in 0) free+="$group " ;; 1) while [[ $free == *" $group "* ]]; do free=${free/" $group "/ }; done ;; esac ;;
+                esac
+            fi
+        done
+        if [[ $line =~ ^Defaults[[:space:]]+([^#]*,[[:space:]]*)?targetpw([[:space:],#]|$) ]]; then U_TARGETPW=1; fi
+        if [[ $line =~ ^ALL[[:space:]]+ALL[[:space:]]*= ]]; then all=1; fi
+    done
     U_GROUP=${order[0]}
     if [ "$read" = 1 ]; then
-        [ "$rules" != ' ' ] || U_NORULE=1
+        # (the first one that has a line and is there. Ubuntu has a line for a group admin, too, which is not there: when the one of the group sudo has a # in front, no group
+        # has the rights)
         for group in "${order[@]}"; do
-            if [[ $rules == *" $group "* ]]; then U_GROUP=$group; break; fi
+            [[ $rules == *" $group "* ]] || continue
+            [[ $rules == *" $U_GROUP "* ]] || U_GROUP=$group
+            if cl_read getent group "$group"; then U_GROUP=$group; there=1; break; fi
         done
+        if [ "$rules" = ' ' ] || { [ "$there" = 0 ] && [ -n "$U_RULE_OFF" ] && [[ $rules != *" $U_RULE_OFF "* ]]; }; then U_NORULE=1; U_GROUP=${order[0]}; fi
+        if [[ $free == *" $U_GROUP "* || $U_NOASK == *,ALL,* || $U_NOASK == *",%$U_GROUP,"* ]]; then U_GROUP_FREE=1; fi
         U_ROOTPW=$U_TARGETPW
         if [ "$U_NORULE" = 0 ] && [[ $own == *" $U_GROUP "* ]]; then U_ROOTPW=0; fi
         if [ "$U_ROOTPW$U_NORULE$all" = '111' ]; then U_ROOTPW=2; fi
@@ -28286,9 +28626,9 @@ cl_users_groups() {
             if cl_read getent group "$group"; then U_GROUP=$group; break; fi
         done
     fi
-    # the groups that count in the table. Ubuntu, Debian and Kali: a member of one of the other two is named there as well
+    # the groups that count in the table: every one that has a line. (Settings that cannot be read: on Ubuntu, Debian and Kali all three)
     U_ASK=("$U_GROUP")
-    if [ "$CL_FAMILY" = 'debian' ]; then U_ASK=(sudo admin wheel)
+    if [ "$CL_FAMILY" = 'debian' ] && [ "$read" = 0 ]; then U_ASK=(sudo admin wheel)
     else
         for group in "${order[@]}"; do
             if [ "$group" != "$U_GROUP" ] && [[ $rules == *" $group "* ]]; then U_ASK+=("$group"); fi
@@ -28303,6 +28643,13 @@ cl_users_own() {
     [ "$U_ROOTPW" = 0 ] || CL_OUT='the password of root'
 }
 
+cl_users_how() {
+    # -> CL_OUT: what sudo asks an administrator for here, in the words of the texts
+    cl_users_own
+    CL_OUT="after typing $CL_OUT"
+    [ "$U_GROUP_FREE" = 0 ] || CL_OUT="without typing a password (a settings file of sudo says so for the whole group $U_GROUP)"
+}
+
 cl_users_no_group() {
     # -> CL_OUT: why the toolbox cannot switch administrator rights on this computer, and U_HAND: how that is done by hand ('' = not known)
     U_HAND=''
@@ -28315,30 +28662,158 @@ cl_users_no_group() {
     else CL_OUT="this computer has no group $U_GROUP"; fi
 }
 
+cl_sudo_ask() {
+    # cl_sudo_ask WHO [FIRST [WHOSE]] - administrator rights (sudo) for WHO: with a password, without one, or none? The same box wherever the toolbox gives such rights.
+    # FIRST: the line that is highlighted, counted from 0. WHOSE: the password that sudo asks for here; '-' where it asks nobody, and then there is only yes or no.
+    # -> CL_OUT asks, free or none; 1 when given up
+    local without='Yes, without a password. Identity or security tools may report it'
+    # (in a narrow window the end of that line would be cut off, and the end is what matters)
+    [ "$CL_COLS" -ge 80 ] || without='Yes, without one. Identity tools may report it'
+    CL_PICK_START=${2:-0}
+    if [ "${3:-}" = '-' ]; then
+        [ "$CL_PICK_START" -lt 2 ] || CL_PICK_START=1
+        cl_choose "Administrator rights (sudo) for $1?" 'Yes. sudo asks for no password here: its settings say so' 'No administrator rights' || return 1
+        CL_OUT='asks'
+        [ "$CL_PICK" = 0 ] || CL_OUT='none'
+        return 0
+    fi
+    cl_choose "Administrator rights (sudo) for $1?" "Yes. sudo asks for ${3:-their own password} (the usual way)" "$without" 'No administrator rights' || return 1
+    case $CL_PICK in 0) CL_OUT='asks' ;; 1) CL_OUT='free' ;; *) CL_OUT='none' ;; esac
+    return 0
+}
+
+cl_sudo_reads() {
+    # Does sudo read the folder in which the toolbox puts its rules? 1 when it does not, and CL_OUT says so
+    cl_users_sudo_rules
+    [ "$U_SUDO_READ" = 0 ] || return 0
+    CL_OUT="sudo does not read the folder $U_SUDOERS_DIR on this computer: its settings file has no line for it (@includedir)"
+    cl_log WARN "no rule for sudo: $CL_OUT"
+    return 1
+}
+
+cl_sudo_valid() {
+    # cl_sudo_valid TEXT - 0 when the system's own checker takes this text as settings of sudo. A bad file among them can break sudo, so this comes before every one that is written.
+    # 1, and CL_OUT says why
+    local tmp
+    cl_have visudo || { CL_OUT='the program visudo is missing here, and no rule is written without its check'; cl_log WARN "sudo: $CL_OUT"; return 1; }
+    tmp=$(mktemp /tmp/cyberlab-sudo.XXXXXX) || { CL_OUT='a work file could not be made'; cl_log WARN "sudo: $CL_OUT"; return 1; }
+    # (no room there: the checker would take the empty file)
+    printf '%s\n' "$1" 2>/dev/null >"$tmp" || { rm -f -- "$tmp"; CL_OUT='a work file could not be written'; cl_log WARN "sudo: $CL_OUT"; return 1; }
+    if CL_OUT=$(LC_ALL=C visudo -cf "$tmp" 2>&1); then rm -f -- "$tmp"; return 0; fi
+    rm -f -- "$tmp"
+    cl_log WARN "visudo refused the rule \"${1##*$'\n'}\": $(printf '%s' "$CL_OUT" | tail -n 4 | tr '\n' '|')"
+    CL_OUT='the system refused the rule for that name'
+    return 1
+}
+
+cl_users_free() {
+    # cl_users_free NAME 1|0 - 1: sudo asks this account for no password, 0: it asks again. That is a line for the account in the file of the toolbox, or none; a line of an account
+    # that is gone goes with every change. What somebody else has written into that file stays. 1: not changed, and CL_OUT says why
+    local name=$1 file="$U_SUDOERS_DIR/$U_FREE_NAME" line who text='' on=0
+    # (a name of capitals only means something else in these settings: ALL is everybody)
+    if [[ ! $name =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || [[ $name =~ ^[A-Z][A-Z0-9_]*$ ]]; then CL_OUT='sudo would take that name for something else'; cl_log WARN "no rule for the name $name: $CL_OUT"; return 1; fi
+    if [ "$2" = 1 ]; then
+        for who in ${U_NAME[@]+"${U_NAME[@]}"}; do
+            [ "${who,,}" = "${name,,}" ] && [ "$who" != "$name" ] || continue
+            CL_OUT="sudo takes capitals and small letters in a name for the same, and the rule would count for $who as well"
+            cl_log WARN "no rule for the name $name: $CL_OUT"
+            return 1
+        done
+        cl_sudo_reads || return 1
+    fi
+    if [ -f "$file" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            # (a line that goes on from the one before belongs to that one)
+            if [ "$on" = 0 ]; then
+                [ -n "$line" ] && [ "$line" != "$U_FREE_HEAD" ] || continue
+                who=${line%" $U_FREE_RULE"}
+                if [ "$who" != "$line" ] && [[ $who =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] && [[ ! $who =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+                    [ "$who" != "$name" ] || continue
+                    # (2: there is no such account. No answer at all is another thing)
+                    cl_read getent passwd "$who"
+                    [ "$CL_RC" -ne 2 ] || continue
+                fi
+            fi
+            on=0
+            [[ $line != *\\ ]] || on=1
+            text+=$'\n'$line
+        done 2>/dev/null <"$file"
+    fi
+    [ "$2" = 0 ] || text+=$'\n'"$name $U_FREE_RULE"
+    if [ -z "$text" ]; then
+        [ -e "$file" ] || return 0
+        cl_run rm -f -- "$file" && return 0
+        CL_OUT="the file $file could not be deleted"
+        return 1
+    fi
+    text=$U_FREE_HEAD$text
+    cl_sudo_valid "$text" || return 1
+    cl_write_file "$file" 0440 "$text" || { CL_OUT="the file $file could not be written"; return 1; }
+    # (a rule of somebody else may stand behind this one, and then that one counts)
+    if [ "$2" = 0 ] || cl_users_trial || cl_users_last_word "$name"; then return 0; fi
+    line=$CL_OUT
+    cl_users_free "$name" 0
+    CL_OUT="sudo would go on asking $name for the password: a rule in $line counts after the one of the toolbox, and the toolbox never changes such files"
+    cl_log WARN "the rule for $name was taken away again: $CL_OUT"
+    return 1
+}
+
 cl_users_sudoers() {
-    # Which people do the sudo settings files name directly (a line like "anna ALL=(ALL) ALL")? -> U_FILE, U_NOPASS.
-    # Only read: the toolbox never changes these files. Without root rights they cannot be read; then nothing is found.
-    # U_NOPASS is only set for a rule like "NAME ALL=(ALL) NOPASSWD: ALL": every command, as root, without a password.
-    # A rule that lifts the password for single commands, or for commands as another account than root, does not
-    # make somebody an administrator who gets by without a password.
-    local file first rest i shown compact
-    local all_re='=(\((ALL|root)(:[^)]*)?\))?([A-Z_]+:)*NOPASSWD:ALL($|[^A-Za-z0-9_])'
-    cl_users_sudo_files
-    for file in ${U_SUDO_FILES[@]+"${U_SUDO_FILES[@]}"}; do
-        cl_clean "$file"
-        shown=$CL_OUT
-        while read -r first rest || [ -n "$first" ]; do
-            [[ $rest == *=* ]] || continue
-            [[ $first != [#%@+]* ]] || continue
-            compact=${rest//[[:space:]]/}
-            for i in "${!U_NAME[@]}"; do
-                [ "${U_UID[i]}" -ne 0 ] || continue
-                [[ ",$first," == *",${U_NAME[i]},"* ]] || continue
-                U_FILE[i]=$shown
-                if [[ $compact =~ $all_re ]]; then U_NOPASS[i]=1; fi
-            done
-        done <"$file"
-    done 2>/dev/null
+    # Which people do the sudo settings files name directly (a line like "anna ALL=(ALL) ALL")? -> U_FILE, U_NOPASS. In the file of the toolbox: U_FREE, and U_LATER when
+    # a file that counts after it asks for the password all the same.
+    # Only read: the toolbox changes none of these files but its own. Without root rights they cannot be read; then nothing is found.
+    # U_NOPASS is only set for a rule like "NAME ALL=(ALL) NOPASSWD: ALL": every command, as root, without a password (and no rule for the group
+    # of the administrators behind it that asks for one). A rule that lifts the password for single commands, or for commands as another account
+    # than root, does not make somebody an administrator who gets by without a password.
+    local line who n i free
+    cl_users_sudo_rules
+    for n in ${U_RULES[@]+"${!U_RULES[@]}"}; do
+        line=${U_RULES[n]}
+        who=${line%%[[:space:]]*}
+        case $who in
+            Defaults:*) [[ $line == *'!authenticate'* ]] || continue; who=${who#Defaults:}; free=0 ;;
+            '#'* | '@'* | '+'* | Defaults*) continue ;;
+            *) [[ $line == *=* ]] || continue; cl_users_rule_free "$line"; free=$? ;;
+        esac
+        for i in "${!U_NAME[@]}"; do
+            [ "${U_UID[i]}" -ne 0 ] || continue
+            cl_clean "${U_RULES_IN[n]}"
+            if [[ ",$who," != *",${U_NAME[i]},"* ]]; then
+                if [ "${U_ADMIN[i]}" = 1 ] && [[ ",$who," == *",%$U_GROUP,"* ]]; then
+                    case $free in 0) U_LATER[i]='' ;; 1) U_NOPASS[i]=0; U_LATER[i]=$CL_OUT ;; esac
+                fi
+                continue
+            fi
+            if [ "$line" = "${U_NAME[i]} $U_FREE_RULE" ] && [ "${U_RULES_IN[n]}" = "$U_SUDOERS_DIR/$U_FREE_NAME" ]; then U_FREE[i]=1; U_LATER[i]=''; continue; fi
+            U_FILE[i]=$CL_OUT
+            [ "$free" = 2 ] || [[ $line == Defaults* ]] || U_ALL[i]=1
+            case $free in 0) U_NOPASS[i]=1; U_LATER[i]='' ;; 1) U_NOPASS[i]=0; U_LATER[i]=$CL_OUT ;; esac
+        done
+    done
+    # (whom these settings never ask: there the order does not matter)
+    for i in "${!U_NAME[@]}"; do
+        if [[ $U_NOASK == *",${U_NAME[i]},"* ]]; then U_NOPASS[i]=1; U_LATER[i]=''
+        elif [[ $U_NOASK == *,ALL,* ]] || [[ ${U_ADMIN[i]} == 1 && $U_NOASK == *",%$U_GROUP,"* ]]; then U_LATER[i]=''; fi
+    done
+    return 0
+}
+
+cl_users_named() {
+    # cl_users_named NAME - does a settings file of sudo that is not the toolbox's name an account that is only about to be added? -> CL_OUT, what to say about it, or ''
+    local name=$1 line who n found='' how=''
+    cl_users_sudo_rules
+    for n in ${U_RULES[@]+"${!U_RULES[@]}"}; do
+        line=${U_RULES[n]}
+        who=${line%%[[:space:]]*}
+        # (names of accounts: sudo takes capitals and small letters for the same. A new one has small letters only)
+        [[ $line == *=* ]] && [[ $who != Defaults* ]] && [[ ",${who,,}," == *",$name,"* ]] || continue
+        # (the line of the toolbox itself, whatever its letters: A takes it away)
+        [ "${line,,}" != "$name ${U_FREE_RULE,,}" ] || [ "${U_RULES_IN[n]}" != "$U_SUDOERS_DIR/$U_FREE_NAME" ] || continue
+        found=${U_RULES_IN[n]}
+        ! cl_users_rule_free "$line" || how=' (administrator rights without a password)'
+    done
+    CL_OUT=''
+    [ -z "$found" ] || { cl_clean "$found"; CL_OUT="A settings file of sudo ($CL_OUT) names an account $name already$how. What it gives counts for the new account, too: the toolbox never changes such files."; }
     return 0
 }
 
@@ -28349,7 +28824,7 @@ cl_users_read() {
     local -A members=() gids=() sessions=()
     cl_person
     U_NAME=(); U_UID=(); U_GID=(); U_FULL=(); U_HOME=(); U_SHELL=(); U_ADMIN=(); U_OTHER=(); U_PW=(); U_KIND=()
-    U_EXPIRED=(); U_LOCKED=(); U_LAST=(); U_NOW=(); U_FILE=(); U_NOPASS=()
+    U_EXPIRED=(); U_LOCKED=(); U_LAST=(); U_NOW=(); U_FILE=(); U_NOPASS=(); U_FREE=(); U_LATER=(); U_ALL=()
     U_MIN=1000; U_OK=1; U_WHO=1; U_MAINGRP=''; U_GRPS=(); U_HOMEBASE='/home'
 
     # from which number on an account belongs to a person (a value that cannot be right is not believed)
@@ -28380,8 +28855,10 @@ cl_users_read() {
         gids[$name]=$gid
         members[$name]=",$rest,"
     done <<<"$out"
+    # (when the settings of sudo could be read, it is that one or none: another one has no rights there)
     for group in "$U_GROUP" sudo wheel admin; do
         if [ "$U_NORULE" = 0 ] && [ -n "${members[$group]:-}" ]; then U_MAINGRP=$group; break; fi
+        [ "${#U_RULES[@]}" -eq 0 ] || break
     done
 
     # who is signed in at this moment
@@ -28421,7 +28898,7 @@ cl_users_read() {
                     if [ "$group" = "$U_MAINGRP" ]; then admin=1; else other+="${other:+ and }$group"; fi
                 fi
             done
-            U_ADMIN+=("$admin"); U_OTHER+=("$other"); U_FILE+=(''); U_NOPASS+=(0)
+            U_ADMIN+=("$admin"); U_OTHER+=("$other"); U_FILE+=(''); U_NOPASS+=(0); U_FREE+=(0); U_LATER+=(''); U_ALL+=(0)
             if cl_users_sane "$name"; then
                 cl_users_state "$name"
                 U_PW+=("$U_ST_PW"); U_KIND+=("$U_ST_KIND"); U_EXPIRED+=("$U_ST_EXPIRED"); U_LOCKED+=("$U_ST_LOCKED")
@@ -28452,7 +28929,7 @@ cl_users_pw_word() {
 
 cl_users_page() {
     # Builds the page from what cl_users_read found.
-    local i n=0 admins=0 row mark name full adm pw last now text empties='' root_empty='' words=' '
+    local i n=0 admins=0 row mark name full adm pw last now text empties='' root_empty='' rest='' words=' '
     cl_page_begin 'Users and passwords'
     for i in "${!U_NAME[@]}"; do
         if [ "${U_UID[i]}" -eq 0 ]; then
@@ -28460,7 +28937,8 @@ cl_users_page() {
             continue
         fi
         n=$((n + 1))
-        if [ "${U_ADMIN[i]}" = 1 ] || [ -n "${U_OTHER[i]}" ]; then admins=$((admins + 1)); fi
+        if [ "${U_ADMIN[i]}" = 1 ] || [ -n "${U_OTHER[i]}" ]; then admins=$((admins + 1))
+        elif [ "${U_FREE[i]}" = 1 ]; then rest+="${rest:+ and }${U_NAME[i]}"; fi
         if [ "${U_PW[i]}" = 'none' ] && [ "${U_LOCKED[i]}" != 1 ]; then empties+="${empties:+, }${U_NAME[i]}"; fi
     done
 
@@ -28495,7 +28973,8 @@ cl_users_page() {
                 *) text+="$admins of them are administrators." ;;
             esac
         fi
-        cl_line OK "$text Nothing here needs attention."
+        if [ -n "$rest" ]; then cl_line WARN "$text But $rest may use sudo, too: see the * below the table."
+        else cl_line OK "$text Nothing here needs attention."; fi
     fi
 
     # the table (73 characters wide)
@@ -28515,7 +28994,7 @@ cl_users_page() {
         elif [ -z "$U_MAINGRP" ]; then adm='?'
         elif [ "${U_ADMIN[i]}" = 1 ] || [ -n "${U_OTHER[i]}" ]; then adm='yes'
         else adm='no'; fi
-        if [ "${U_UID[i]}" -ne 0 ] && { [ -n "${U_OTHER[i]}" ] || [ -n "${U_FILE[i]}" ]; }; then adm+='*'; fi
+        if [ "${U_UID[i]}" -ne 0 ] && { [ -n "${U_OTHER[i]}" ] || [ -n "${U_FILE[i]}" ] || [ "${U_FREE[i]}" = 1 ]; }; then adm+='*'; fi
         cl_users_cell 5 "$adm"
         adm=$CL_OUT
         cl_users_pw_word "$i"
@@ -28533,8 +29012,8 @@ cl_users_page() {
     cl_blank
 
     # what the columns mean
-    cl_users_own
-    text="Admin = administrator: may run commands as root with sudo, after typing $CL_OUT."
+    cl_users_how
+    text="Admin = administrator: may run commands as root with sudo, $CL_OUT."
     case $U_MAINGRP in
         '') if [ "$U_NORULE" = 1 ]; then text+=' Here the settings of sudo name no group for that, so the table cannot say who is one.'
             else text+=" This computer has no group for administrators ($U_GROUP), so the table cannot say who is one."; fi ;;
@@ -28567,7 +29046,14 @@ cl_users_page() {
         cl_clean "${U_NAME[i]}"
         name=$CL_OUT
         if [ -n "${U_OTHER[i]}" ]; then
-            cl_line INFO "* $name is in the group ${U_OTHER[i]}, which usually gives administrator rights too. The toolbox only switches the group $U_GROUP."
+            if [ "$U_NORULE" = 1 ]; then cl_line INFO "* $name is in the group ${U_OTHER[i]}, which usually gives administrator rights. Here the settings of sudo give that group none."
+            else cl_line INFO "* $name is in the group ${U_OTHER[i]}, which usually gives administrator rights too. The toolbox only switches the group $U_GROUP."; fi
+        fi
+        if [ "${U_FREE[i]}" = 1 ]; then
+            if [ -n "${U_LATER[i]}" ]; then cl_line INFO "* The toolbox has a rule that sudo asks $name for no password. But a rule that counts after it asks for one (in ${U_LATER[i]})."
+            elif [ "${U_ADMIN[i]}" = 1 ]; then cl_line INFO "* sudo asks $name for no password, as chosen in the toolbox. An identity or security tool may report that. S changes it."
+            elif [ "$U_MAINGRP" = "$U_GROUP" ]; then cl_line WARN "* $name is not in the group $U_GROUP any more, but may still use sudo, without a password: that was chosen in the toolbox. S takes it away."
+            else cl_line WARN "* $name may still use sudo, without a password: that was chosen in the toolbox, and it counts although the group $U_GROUP gives no administrator rights here. S takes it away."; fi
         fi
         if [ -n "${U_FILE[i]}" ]; then
             if [ "${U_NOPASS[i]}" = 1 ]; then
@@ -28617,15 +29103,18 @@ cl_users_pick() {
 cl_users_other_admins() {
     # cl_users_other_admins INDEX -> CL_OUT: how many OTHER people are administrators who can still use that.
     # Counted with care: in the administrators' group, not locked, with a program to sign in with - and with a password (sudo
-    # asks for it), or sudo without a password by a settings file, or the person who runs the toolbox right now.
-    local i n=0
+    # asks for it), or sudo without a password (a settings file, or the whole group), or the person who runs the toolbox right now.
+    # A rule that names somebody counts for itself, also without the group: the one of the toolbox, and one of somebody else that gives every command.
+    local i n=0 free
     for i in "${!U_NAME[@]}"; do
         [ "$i" -ne "$1" ] || continue
         [ "${U_UID[i]}" -ne 0 ] || continue
-        [ "${U_ADMIN[i]}" = 1 ] || continue
+        free=0
+        if [ "${U_FREE[i]}" = 1 ] && [ -z "${U_LATER[i]}" ]; then free=1; fi
+        [ "${U_ADMIN[i]}$free${U_ALL[i]}" != 000 ] || continue
         [ "${U_LOCKED[i]}" != 1 ] || continue
         case ${U_SHELL[i]} in */nologin | */false) continue ;; esac
-        if [ "${U_PW[i]}" != 'has' ] && [ "${U_NOPASS[i]}" != 1 ] && [ "${U_NAME[i]}" != "$CL_PERSON" ]; then continue; fi
+        if [ "${U_PW[i]}" != 'has' ] && [ "${U_NOPASS[i]}$free$U_GROUP_FREE" = '000' ] && [ "${U_NAME[i]}" != "$CL_PERSON" ]; then continue; fi
         n=$((n + 1))
     done
     CL_OUT=$n
@@ -28663,9 +29152,14 @@ cl_users_allowed() {
                 esac
                 return 1
             fi
-            if [ "${U_ADMIN[i]}" = 1 ] || [ -n "${U_OTHER[i]}" ] || [ -n "${U_FILE[i]}" ]; then
+            # (where no group has the rights, being in one is no reason)
+            if [ "${U_ADMIN[i]}" = 1 ] || [ -n "${U_FILE[i]}" ] || [ "${U_FREE[i]}" = 1 ] || { [ -n "${U_OTHER[i]}" ] && [ "$U_MAINGRP" = "$U_GROUP" ]; }; then
                 cl_users_other_admins "$i"
-                if [ "$CL_OUT" -eq 0 ]; then
+                if [ "$CL_OUT" -eq 0 ] && [ "$U_MAINGRP" != "$U_GROUP" ]; then
+                    cl_users_no_group
+                    cl_note INFO 'Not changed: the last administrator' "$name is the last one here who can use sudo: $CL_OUT. Without an administrator, nobody can change settings on this computer any more - not with this toolbox either." "$U_HAND" 'Nothing was changed.'
+                    return 1
+                elif [ "$CL_OUT" -eq 0 ]; then
                     cl_note INFO 'Not changed: the last administrator' "$name is the last administrator who can still sign in: no other person in the group $U_GROUP has a usable account with a password. Without an administrator, nobody can change settings on this computer any more - not with this toolbox either." 'Give another person administrator rights first (S), then do this again. Nothing was changed.'
                     return 1
                 fi
@@ -28732,6 +29226,11 @@ cl_users_name_free() {
         fi
         return 1
     fi
+    for skip in ${U_NAME[@]+"${U_NAME[@]}"}; do
+        [ "${skip,,}" = "$name" ] || continue
+        cl_note INFO 'That name is taken' "There is an account called $skip already, and some programs, sudo among them, take both names for the same. Choose another name. Nothing was added."
+        return 1
+    done
     if cl_read getent group "$name" && [ -n "$CL_OUT" ]; then
         cl_note INFO 'That name is taken' "The system already uses the name $name for a group (a set of accounts), and every new person gets a group of their own name. Choose another name. Nothing was added."
         return 1
@@ -28755,7 +29254,7 @@ cl_users_is_new_name() {
 
 cl_users_add() {
     # A: a new person - name, full name, summary, the account, a password, administrator yes or no.
-    local name full home text why='' pw_set=0 admin='no' confirm='cl_confirm'
+    local name full home text why='' pw_set=0 admin='no' confirm='cl_confirm' free=0 named old=0
     local -a args=()
     cl_have useradd || { cl_users_no_tool useradd; return 0; }
     # (no suggestions in plain mode: Enter alone would take them, and it has to mean "nothing" at both questions)
@@ -28785,14 +29284,25 @@ cl_users_add() {
     else
         text+="Home folder: $home (new)"
     fi
-    "$confirm" "Add the account $name?" "$text" \
-        'Next you type a password for the new account, then you are asked whether it gets administrator rights.' \
+    # rights that wait for an account of this name: a line of the toolbox for one that was removed without the toolbox goes now, a file of somebody else is only named
+    cl_users_named "$name"; named=$CL_OUT
+    if grep -qsixF -- "$name $U_FREE_RULE" "$U_SUDOERS_DIR/$U_FREE_NAME"; then
+        old=1
+        text+=$'\n'"sudo still has a rule for this name, from an account that was removed: administrator rights without a password. That rule is taken away first."
+    fi
+    [ -z "$named" ] || confirm='cl_confirm_no'
+    "$confirm" "Add the account $name?" "$text" ${named:+"$named"} \
+        "Next you type a password for the new account, then you are asked whether it gets administrator rights. An administrator can change everything on this computer, other people's accounts included." \
         'This is not listed under "Put it back". To undo: D removes the account again.' || return 0
 
     args=(-m -s /bin/bash)
     [ -n "$U_TAKE" ] && args+=(-u "$U_TAKE")
     [ -n "$full" ] && args+=(-c "$full")
     cl_busy "Adding $name..."
+    if [ "$old" = 1 ] && ! cl_users_free "$name" 0; then
+        cl_note FAIL 'Not added' "The old rule of sudo for the name $name could not be taken away ($CL_OUT), and the new account would get its rights. Nothing was added." 'The step is in the log (Toolbox > What the toolbox did).'
+        return 0
+    fi
     cl_run useradd "${args[@]}" "$name"
     cl_users_said
     if ! cl_users_trial; then
@@ -28818,14 +29328,16 @@ cl_users_add() {
     fi
 
     cl_users_own; local own=$CL_OUT
-    if [ "$U_MAINGRP" = "$U_GROUP" ] && cl_have gpasswd; then
-        if cl_confirm_no "Give $name administrator rights?" \
-            "Yes: this person may run commands as root with sudo, after typing $own - and so can change everything on this computer, other people's accounts included." \
-            'No: this person can sign in and work, but cannot change the system. That is right for most people.' \
-            'Either answer can be changed later with S.'; then
+    if [ "$U_GROUP_FREE" = 1 ] || [[ $named == *'without a password'* ]]; then own='-'; fi
+    if ! cl_have visudo && ! cl_have sudo; then admin='no sudo'
+    elif [ "$U_MAINGRP" = "$U_GROUP" ] && cl_have gpasswd; then
+        # (most people need none: that line is highlighted)
+        if cl_sudo_ask "$name" 2 "$own" && [ "$CL_OUT" != 'none' ]; then
+            [ "$CL_OUT" != 'free' ] || free=1
             cl_run gpasswd -a "$name" "$U_GROUP"
             cl_users_said
             if [ "$U_RC" -eq 0 ] && { cl_users_trial || cl_users_in_sudo "$name"; }; then admin='yes'; else admin='failed'; fi
+            if [ "$admin$free" = 'yes1' ] && ! cl_users_free "$name" 1; then free="$CL_OUT"; fi
         fi
     else
         admin='none'
@@ -28836,20 +29348,23 @@ cl_users_add() {
     else text="$name has no password yet: P sets one."; fi
     case $admin in
         yes)
-            if [ "$pw_set" = 1 ]; then text+=' Administrator: yes.'
+            if [ "$free" = 1 ]; then text+=' Administrator: yes, and sudo asks for no password.'
+            elif [ "$free" != 0 ]; then text+=" Administrator: yes, but sudo asks for the password: $free. S tries it again."
+            elif [ "$pw_set" = 1 ] || [ "$U_GROUP_FREE" = 1 ]; then text+=' Administrator: yes.'
             else text+=' Administrator: yes - but sudo asks for the password, so that only works once one is set.'; fi
             ;;
         failed)
             cl_note WARN 'Added, but not an administrator' "The account $name was added. Home folder: $home." "$text" \
-                "The administrator rights could not be given. S tries it again. $U_SAID"
+                "The administrator rights could not be given. S tries it again. $U_SAID" ${named:+"$named"}
             return 0
             ;;
+        'no sudo') text+=' Administrator: no. The program sudo is not installed here, and administrator rights come from it.' ;;
         none)
             if [ "$U_MAINGRP" = "$U_GROUP" ]; then CL_OUT='the command gpasswd is missing'; else cl_users_no_group; fi
             text+=" Administrator: no. The toolbox cannot change that on this computer: $CL_OUT." ;;
-        *) text+=' Administrator: no (S changes that).' ;;
+        *) if [ -n "$named" ]; then text+=' The toolbox gave no administrator rights.'; else text+=' Administrator: no (S changes that).'; fi ;;
     esac
-    cl_note OK 'Added' "The account $name was added. Home folder: $home." "$text"
+    cl_note OK 'Added' "The account $name was added. Home folder: $home." "$text" ${named:+"$named"}
     return 0
 }
 
@@ -28908,44 +29423,84 @@ cl_users_password() {
     return 0
 }
 
+cl_users_not_here() {
+    # the group of the administrators gives no rights on this computer, so S cannot give any
+    if [ "$U_NORULE" = 1 ]; then
+        cl_users_no_group
+        cl_note INFO 'Not possible on this computer' "${CL_OUT^}, and a group is how the toolbox gives them. Nothing was changed." "$U_HAND"
+    else cl_note INFO 'Not possible on this computer' "This computer has no group called $U_GROUP, and that group is how the toolbox gives administrator rights. Nothing was changed."; fi
+}
+
 cl_users_admin() {
-    # S: administrator rights on or off = member of the administrators' group or not.
-    local i name extra='' file='' other='' own
+    # S: administrator rights on or off = member of the administrators' group or not. And whether sudo asks an administrator for the password.
+    local i name extra='' file='' other='' own free=0 text when='It takes effect at the next sign-in.' off=0 undo='To undo: S again.'
     cl_have gpasswd || { cl_users_no_tool gpasswd; return 0; }
     if [ "$U_MAINGRP" != "$U_GROUP" ]; then
-        if [ "$U_NORULE" = 1 ]; then
-            cl_users_no_group
-            cl_note INFO 'Not possible on this computer' "${CL_OUT^}, and a group is how the toolbox gives them. Nothing was changed." "$U_HAND"
-        else cl_note INFO 'Not possible on this computer' "This computer has no group called $U_GROUP, and that group is how the toolbox gives administrator rights. Nothing was changed."; fi
-        return 0
+        # (a rule of the toolbox for somebody counts without the group, too, and can be taken away all the same)
+        [[ " ${U_FREE[*]-} " == *' 1 '* ]] || { cl_users_not_here; return 0; }
+        off=1
+        undo="S cannot give it back as long as the group $U_GROUP gives no administrator rights here."
     fi
-    cl_users_pick 'Administrator rights on or off - for whom?' || return 0
+    cl_users_pick 'Administrator rights (sudo) - for whom?' || return 0
     i=$U_PICKED
     name=${U_NAME[i]}
-    [ -n "${U_OTHER[i]}" ] && other="This account is also in the group ${U_OTHER[i]}, which usually gives administrator rights too; the toolbox leaves that group alone."
+    [ "$off${U_FREE[i]}" != 10 ] || { cl_users_not_here; return 0; }
+    [ -n "${U_OTHER[i]}" ] && [ "$U_NORULE" = 0 ] && other="This account is also in the group ${U_OTHER[i]}, which usually gives administrator rights too; the toolbox leaves that group alone."
 
-    if [ "${U_ADMIN[i]}" = 1 ]; then
+    if [ "${U_ADMIN[i]}" = 1 ] || [ "${U_FREE[i]}" = 1 ]; then
+        # (where the file of somebody else says "no password", that is not for the toolbox to change)
+        if [ "${U_ADMIN[i]}" = 1 ] && [ "$U_GROUP_FREE${U_NOPASS[i]}" = '00' ] && cl_have visudo; then
+            text='sudo asks for no password any more'
+            [ "${U_FREE[i]}" = 0 ] || text='sudo asks for the password again'
+            cl_choose "$name is an administrator. What shall change?" "$text" 'Take the administrator rights away' || return 0
+            if [ "$CL_PICK" = 0 ]; then cl_users_switch "$i"; return 0; fi
+        fi
         cl_users_allowed demote "$i" || return 0
         [ -n "${U_FILE[i]}" ] && file="Careful: a settings file of sudo (${U_FILE[i]}) names this account directly. What it gives stays: the toolbox never changes such files."
         cl_users_join "$file" "$other"
         extra=$CL_OUT
-        cl_confirm_no "$name is an administrator now. Take the administrator rights away?" \
-            'Then this person can no longer run commands as root with sudo. The account, its password and its files stay. It takes effect at the next sign-in: a session that is open now keeps the rights until it is closed.' \
-            "$extra" \
-            'This is not listed under "Put it back". To undo: S again.' || return 0
-        cl_run gpasswd -d "$name" "$U_GROUP"
-        cl_users_said
-        if [ "$U_RC" -ne 0 ] || { ! cl_users_trial && cl_users_in_sudo "$name"; }; then
-            cl_note FAIL 'Not changed' "$name could not be taken out of the group $U_GROUP and is still an administrator." "$U_SAID" 'The step is in the log (Toolbox > What the toolbox did).'
+        # (not when a file of somebody else gives every command)
+        text='Then this person can no longer run commands as root with sudo.'
+        if [ "${U_ADMIN[i]}" = 1 ]; then
+            [ "${U_ALL[i]}" = 0 ] || text="Then the group $U_GROUP gives this person no rights any more."
+            cl_confirm_no "$name is an administrator now. Take the administrator rights away?" \
+                "$text The account, its password and its files stay. It takes effect at the next sign-in: a session that is open now keeps the rights until it is closed." \
+                "$extra" \
+                'This is not listed under "Put it back". To undo: S again.' || return 0
+        else
+            [ "${U_ALL[i]}" = 0 ] || text=''
+            cl_confirm_no "$name may still use sudo without a password. Take that away?" \
+                "The rule of the toolbox for that is still there, and Yes takes it away. ${text:+$text }It takes effect at once." \
+                "$extra" \
+                "This is not listed under \"Put it back\". $undo" || return 0
+        fi
+        # (first the group: when that fails, everything is as it was)
+        if [ "${U_ADMIN[i]}" = 1 ]; then
+            cl_run gpasswd -d "$name" "$U_GROUP"
+            cl_users_said
+            if [ "$U_RC" -ne 0 ] || { ! cl_users_trial && cl_users_in_sudo "$name"; }; then
+                cl_note FAIL 'Not changed' "$name could not be taken out of the group $U_GROUP and is still an administrator." "$U_SAID" 'The step is in the log (Toolbox > What the toolbox did).'
+                return 0
+            fi
+        fi
+        if [ "${U_FREE[i]}" = 1 ] && ! cl_users_free "$name" 0; then
+            if [ "${U_ADMIN[i]}" = 1 ]; then cl_note FAIL 'Only half done' "$name is no longer in the group $U_GROUP, but may still use sudo, without a password: $CL_OUT. S tries it again." 'The step is in the log (Toolbox > What the toolbox did).'
+            else cl_note FAIL 'Not changed' "$name may still use sudo, without a password: $CL_OUT." 'The step is in the log (Toolbox > What the toolbox did).'; fi
             return 0
         fi
         if cl_users_trial; then cl_users_trial_note; return 0; fi
+        if [ "${U_ADMIN[i]}" != 1 ] && [ "${U_ALL[i]}" = 1 ]; then cl_note OK 'Changed' "The rule of the toolbox for $name is gone. It takes effect at once." "$extra" "$undo"; return 0; fi
+        if [ "${U_ADMIN[i]}" != 1 ]; then cl_note OK 'Administrator rights taken away' "$name may not use sudo any more. It takes effect at once." "$extra" "$undo"; return 0; fi
         cl_note OK 'Administrator rights taken away' "$name is no longer in the group $U_GROUP. It takes effect at the next sign-in: a session that is open now keeps the rights until it is closed." "$extra" 'To undo: S again.'
         return 0
     fi
 
     if [ -n "$other" ]; then
         cl_note INFO 'Nothing to switch here' "$name is not in the group $U_GROUP, but in the group ${U_OTHER[i]}, which usually gives administrator rights too. The toolbox only switches the group $U_GROUP and leaves that one alone. Nothing was changed."
+        return 0
+    fi
+    if ! cl_have visudo && ! cl_have sudo; then
+        cl_note INFO 'Not possible on this computer' 'Administrator rights come from the program sudo, and it is not installed here. Nothing was changed.'
         return 0
     fi
     cl_users_allowed promote "$i" || return 0
@@ -28956,17 +29511,24 @@ cl_users_admin() {
         cl_note INFO 'Not changed: the password is empty' "$extra" 'Set a password first (P), then do this again. Nothing was changed.'
         return 0
     fi
+    cl_users_own; own=$CL_OUT
+    [ "$U_GROUP_FREE${U_NOPASS[i]}" = '00' ] || own='-'
+    cl_sudo_ask "$name" 0 "$own" || return 0
+    [ "$CL_OUT" != 'none' ] || return 0
+    # (the rule without a password names the account itself and counts at once. Membership of the group counts from the next sign-in on)
+    if [ "$CL_OUT" = 'free' ]; then free=1; text='without typing a password'; when='It takes effect at once.'
+    elif [ "${U_NOPASS[i]}" = 1 ]; then text='without typing a password (a settings file of sudo says so for this account)'
+    else cl_users_how; text=$CL_OUT; fi
     cl_users_pw_word "$i"
     case $CL_OUT in
-        'not set') extra='This account has no password yet, and sudo asks for it: set one with P as well, or the rights are of no use.' ;;
-        'locked') extra='This account is locked at the moment. The rights count once it is unlocked (L).' ;;
+        'not set') [ "$free$U_GROUP_FREE${U_NOPASS[i]}" != '000' ] || extra='This account has no password yet, and sudo asks for it: set one with P as well, or the rights are of no use.' ;;
+        'locked') extra='This account is locked at the moment. The rights count once it is unlocked (L).'; when='' ;;
     esac
     [ -n "${U_FILE[i]}" ] && file="A settings file of sudo (${U_FILE[i]}) names this account directly already. What it gives stays as it is: the toolbox never changes such files."
     cl_users_join "$extra" "$file"
     extra=$CL_OUT
-    cl_users_own; own=$CL_OUT
-    cl_confirm "$name is not an administrator now. Give this person administrator rights?" \
-        "Then $name may run commands as root with sudo, after typing $own - and so can change everything on this computer, other people's accounts included. It takes effect at the next sign-in." \
+    cl_confirm "Give $name administrator rights?" \
+        "Then $name may run commands as root with sudo, $text - and so can change everything on this computer, other people's accounts included.${when:+ $when}" \
         "$extra" \
         'This is not listed under "Put it back". To undo: S again.' || return 0
     cl_run gpasswd -a "$name" "$U_GROUP"
@@ -28975,8 +29537,48 @@ cl_users_admin() {
         cl_note FAIL 'Not changed' "$name could not be put into the group $U_GROUP and is still not an administrator." "$U_SAID" 'The step is in the log (Toolbox > What the toolbox did).'
         return 0
     fi
+    if [ "$free" = 1 ] && ! cl_users_free "$name" 1; then
+        cl_note WARN 'Administrator rights given, but with a password' "$name is in the group $U_GROUP now, but sudo asks for the password: $CL_OUT." 'To undo: S again.'
+        return 0
+    fi
     if cl_users_trial; then cl_users_trial_note; return 0; fi
-    cl_note OK 'Administrator rights given' "$name is in the group $U_GROUP now and may run commands as root with sudo. It takes effect at the next sign-in." "$extra" 'To undo: S again.'
+    cl_note OK 'Administrator rights given' "$name is in the group $U_GROUP now and may run commands as root with sudo, $text.${when:+ $when}" "$extra" 'To undo: S again.'
+    return 0
+}
+
+cl_users_switch() {
+    # cl_users_switch INDEX - an administrator: sudo asks for the password, or for none any more
+    local i=$1 k name=${U_NAME[$1]}
+    cl_users_allowed switch "$i" || return 0
+    if [ "${U_FREE[i]}" = 1 ]; then
+        # (the person who started the toolbox could not start it again. A password that only waits for L to unlock the account is one. For root there is no L)
+        for k in "${!U_NAME[@]}"; do
+            [ "$U_ROOTPW" != 0 ] && [ "${U_UID[k]}" -eq 0 ] || continue
+            case ${U_KIND[k]}:${U_PW[k]} in nohash:* | empty:* | lockedhash:* | :locked | :none)
+                cl_note INFO 'Not changed: no password to ask for' "sudo would ask $name for the password of root here, and root has none: the administrator rights would be of no use." 'Nothing was changed.'
+                return 0 ;;
+            esac
+        done
+        case $U_ROOTPW:${U_KIND[i]}:${U_PW[i]} in 0:nohash:* | 0:empty:* | 0::locked | 0::none)
+            cl_note INFO 'Not changed: no password to ask for' "$name has no password, and sudo would ask for it: the administrator rights would be of no use." 'Set a password first (P), then do this again. Nothing was changed.'
+            return 0 ;;
+        esac
+        cl_confirm "Let sudo ask $name for the password again?" "$name stays an administrator." 'This is not listed under "Put it back". To undo: S again.' || return 0
+        cl_users_free "$name" 0 || { cl_note FAIL 'Not changed' "${CL_OUT^}." 'The details are in the log (Toolbox > What the toolbox did).'; return 0; }
+        if cl_users_trial; then cl_users_trial_note; return 0; fi
+        cl_note OK 'Changed' "sudo asks $name for the password again, from now on." 'To undo: S again.'
+        return 0
+    fi
+    if [ "${U_PW[i]}" = 'none' ] || [ "${U_KIND[i]}" = 'empty' ]; then
+        cl_note INFO 'Not changed: the password is empty' "$name has an EMPTY password: whoever can sign in to this account without typing one could then do everything on this computer." 'Set a password first (P), then do this again. Nothing was changed.'
+        return 0
+    fi
+    cl_confirm "Let $name use sudo without typing a password?" \
+        "$name then runs any command as root without being asked for anything. So whoever sits at a session that $name has left open can do that, too. An identity or security tool may report this." \
+        'This is not listed under "Put it back". To undo: S again.' || return 0
+    cl_users_free "$name" 1 || { cl_note FAIL 'Not changed' "${CL_OUT^}." 'The details are in the log (Toolbox > What the toolbox did).'; return 0; }
+    if cl_users_trial; then cl_users_trial_note; return 0; fi
+    cl_note OK 'Changed' "sudo asks $name for no password any more, from now on." 'To undo: S again.'
     return 0
 }
 
@@ -29289,6 +29891,10 @@ cl_users_remove() {
         return 0
     fi
     [ -n "${U_FILE[i]}" ] && file="A settings file of sudo (${U_FILE[i]}) still names this account. The toolbox never changes such files: an account of the same name that is added later gets those rights again."
+    if [ "${U_FREE[i]}" = 1 ] && ! cl_users_free "$name" 0; then
+        cl_users_join "$file" "The rule that sudo asks $name for no password is still there ($U_SUDOERS_DIR/$U_FREE_NAME): an account of the same name that is added later gets those rights."
+        file=$CL_OUT
+    fi
     if [ -n "$mail" ]; then
         text="The mailbox $mail was deleted, too."
         if [ -e "$mail" ]; then
@@ -29329,7 +29935,7 @@ cl_job_users() {
         cl_busy 'Reading the accounts of this computer...'
         cl_users_read
         cl_users_page
-        cl_page_show 'A add   P password   S admin on/off   L lock/unlock   D remove   Esc back' 'APSLD'
+        cl_page_show 'A add a person   P set a password   S change admin rights (sudo)   L lock or unlock a person   D remove a person   Esc back' 'APSLD'
         case $CL_KEY in
             A) cl_users_add ;;
             P) cl_users_password ;;
@@ -30991,7 +31597,7 @@ cl_job_services() {
         fi
         cl_services_read_files
         cl_services_page
-        cl_page_show 'F make a service run   R restart one   U put back   A all services   Esc back' 'FRUA'
+        cl_page_show 'F make a service run   R restart a service   U put back the last change   A show all services   Esc back' 'FRUA'
         case $CL_KEY in
             F) cl_services_make ;;
             R) cl_services_restart ;;
@@ -32037,8 +32643,8 @@ cl_job_events() {
         printf -v lead '%(%Y-%m-%dT%H:%M:%S)T' $((EV_SINCE - 900))
         cl_events_read "$lead" "$start" "$EV_MAX" 20 "$cap"
         cl_events_page "$start"
-        if [ "$EV_STATE" = 'none' ]; then cl_page_show 'H where a SIEM finds it   Esc back' 'H'
-        else cl_page_show 'T time   N narrow   W watch live   H where a SIEM finds it   Esc back' 'TNWH'; fi
+        if [ "$EV_STATE" = 'none' ]; then cl_page_show 'H show where a SIEM finds it   Esc back' 'H'
+        else cl_page_show 'T choose the time   N narrow the list   W watch live   H show where a SIEM finds it   Esc back' 'TNWH'; fi
         # (the prepared answers of a test can name a key that the page does not offer)
         if [ "$EV_STATE" = 'none' ] && [ "$CL_KEY" != 'H' ]; then return 0; fi
         case $CL_KEY in
@@ -34044,8 +34650,8 @@ cl_job_lastcheck() {
         fi
         again=1
         cl_lastcheck_page
-        foot='N updates and software   Up/Down scroll   Esc back'; keys='N'
-        if [ "$LK_N" -gt 0 ]; then foot="O open a line   $foot"; keys='ON'; fi
+        foot='N open Updates and software   Esc back'; keys='N'
+        if [ "$LK_N" -gt 0 ]; then foot="O open the page for a line   $foot"; keys='ON'; fi
         cl_page_show "$foot" "$keys"
         case $CL_KEY in
             O) cl_lastcheck_open || again=0 ;;
@@ -35473,7 +36079,7 @@ cl_job_disk() {
         cl_busy 'Reading the disks and file systems...'
         cl_disk_read
         cl_disk_page
-        cl_page_show 'G grow a file system   R look for a new disk size   B big folders   Esc back' 'GRB'
+        cl_page_show 'G grow a file system   R look for a new disk size   B show the biggest folders   Esc back' 'GRB'
         case $CL_KEY in
             G) cl_disk_grow_key ;;
             R) cl_disk_rescan ;;
@@ -36630,8 +37236,8 @@ cl_job_time() {
         cl_busy 'Reading the clock and the time settings...'
         cl_time_read
         cl_time_page
-        if [ "$Z_CAN_ON" = 1 ]; then cl_page_show 'Z time zone   S switch synchronising on   N your own time server   Esc back' 'ZSN'
-        else cl_page_show 'Z time zone   N your own time server   Esc back' 'ZN'; fi
+        if [ "$Z_CAN_ON" = 1 ]; then cl_page_show 'Z set the time zone   S switch synchronising on   N set your own time server   Esc back' 'ZSN'
+        else cl_page_show 'Z set the time zone   N set your own time server   Esc back' 'ZN'; fi
         case $CL_KEY in
             Z) cl_time_zone ;;
             S) cl_time_sync_on ;;
@@ -38895,7 +39501,7 @@ cl_job_share() {
         cl_busy 'Looking at the shared folders...'
         cl_share_read
         cl_share_page
-        cl_page_show 'C connect a shared folder   D disconnect one   Esc back' 'CD'
+        cl_page_show 'C connect a shared folder   D disconnect a shared folder   Esc back' 'CD'
         case $CL_KEY in
             C) cl_share_connect ;;
             D) cl_share_disconnect ;;
@@ -41792,7 +42398,7 @@ cl_job_updates() {
         fi
         P_FRESH=0
         cl_updates_page
-        cl_page_show 'U install updates   C read again   T tools   R restart the computer   Esc back' 'UCTR'
+        cl_page_show 'U install updates   C read the list again   T install the usual tools   R restart the computer   Esc back' 'UCTR'
         P_JUST=''
         case $CL_KEY in
             U) cl_updates_install ;;
@@ -62413,7 +63019,7 @@ cl_job_bundle() {
         cl_busy 'Looking for bundles...'
         cl_bundle_read
         cl_bundle_page
-        cl_page_show 'M make a bundle   G a copy I can fetch   D delete all bundles   Esc back' 'MGD'
+        cl_page_show 'M make a bundle   G make a copy I can fetch   D delete all bundles   Esc back' 'MGD'
         case $CL_KEY in
             M) cl_bundle_make ;;
             G) cl_bundle_give ;;
@@ -63262,7 +63868,7 @@ cl_update_page() {
             cl_line WARN "There is a newer version. Yours is $CL_VERSION, on GitHub is $VN_PUBLIC."
             if [ -n "$VN_FAILED" ]; then cl_line FAIL "The update did not work, and nothing was changed. $VN_FAILED"; cl_line '' 'D shows the one line that downloads the new version by hand.'
             else cl_line WARN 'The toolbox cannot replace itself here (the reason is below). D shows the one line that downloads the new version by hand.'; fi
-            VN_FOOT='D download by hand   Esc back'
+            VN_FOOT='D show the download line   Esc back'
             VN_KEYS='D'
             if [ "${#VN_SKIP[@]}" -gt 0 ]; then
                 cl_head 'Left as it is'
@@ -63391,7 +63997,7 @@ cl_menu_setup() {
     cl_menu_add main time 7 'Time and time zone' 'The time, the time zone and whether a time server keeps the clock right. Sets the time zone, switches synchronising on, or makes this computer ask your own time server, for example the domain controller of a closed lab.' cl_job_time
     cl_menu_add main updates 8 'Updates and software' 'How many updates wait, how many of them are security updates, and whether the computer waits for a restart. Keys install the updates, read the list of updates again, install the usual tools (curl, git, unzip and more) or restart the computer.' cl_job_updates
     cl_menu_add main windows 9 'Windows domain, shared folder' 'Three things for a lab with Windows servers: make this computer a member of a Windows domain (Active Directory), connect a folder that a Windows server shares, and fill a folder with sample files for a demo.'
-    cl_menu_add windows domain 1 'Windows domain' 'Is this computer a member of a Windows domain (Active Directory), and what does a join need? Join or leave, choose who of the domain may sign in here, look up a domain account.' cl_job_domain
+    cl_menu_add windows domain 1 'Windows domain' 'Is this computer a member of a Windows domain (Active Directory), and what does a join need? Join or leave, choose who of the domain may sign in here and who may use sudo, look up a domain account.' cl_job_domain
     cl_menu_add windows share 2 'Windows shared folder' 'Connects a folder that a Windows server shares (\\server\share, like the S: drive of the lab) so that it shows up as a folder on this computer, and disconnects it again. If you want, it comes back after a restart. Only then the password is kept, in a file that only root can read.' cl_job_share
     cl_menu_add windows samples 3 'Sample files for demos' 'Fills a new folder, here or in a connected shared folder, with the files of a made-up company: documents, tables, scans, pictures, mails. A part holds personal data of made-up people from all over the world, so that a product for data protection finds something. D deletes them again.' cl_job_samples
     cl_menu_also serv samples 5

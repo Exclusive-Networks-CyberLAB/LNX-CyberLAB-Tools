@@ -65,19 +65,20 @@ The number in front of an item opens it straight away. This is the main menu:
 
 | Key | What it does |
 | --- | --- |
-| Up / Down | Move the highlight in a menu, or scroll a page (Page Up, Page Down, Home and End work too) |
-| Left / Right | On a page: choose an action in the bottom line. In a question: choose Yes or No. In a menu, Right opens the highlighted item |
+| Up / Down | Move the highlight: in a menu, in a list, in the box with the actions of a page. A page without actions scrolls |
+| Page Up / Page Down | Scroll a page. Home and End go to its top and its end |
+| Left / Right | In a question: choose Yes or No. In a menu, Right opens the highlighted item. On a page whose actions stand in columns: go to the next column |
 | Enter | Do what is highlighted: open the item, start the action, give the answer. Enter also closes a message |
 | Tab | Go to the next action of a page, or change between Yes and No |
 | 0 to 9 | Open the item with that number straight away |
 | A letter | On a page: start the action with that letter straight away |
 | Y / N | Answer a yes/no question straight away |
-| Esc or Left | Go back, or close a message. On a page, Left goes back when the first action is highlighted. Esc also gives up a question, a list or a value you are typing, and nothing is changed then |
+| Esc or Left | Go back, or close a message. On a page whose actions stand in columns, Left goes back from the first column. Esc also gives up a question, a list or a value you are typing, and nothing is changed then |
 | Backspace | Go back, in menus and on pages |
 | Q | In a small menu: one step back. In the main menu: leave the toolbox |
 | F1 or ? | Show the keys that work where you are. In a menu it also shows the whole text about the highlighted item |
 
-On a page, the bottom line lists what you can do there, for example "A set up an adapter". One of these actions is highlighted: **Left** and **Right** choose another one, **Enter** starts it. Or press its letter. In the main menu, Esc asks whether you want to leave the toolbox, and Q leaves at once. While you are typing, **?** is a character like any other: use **F1** there.
+On a page, the box **What do you want to do?** lists what you can do there, for example "A  Set up an adapter". **Up** and **Down** choose a line, **Enter** does it. Or press its letter. When the text is longer than the window, the box stays at the lower end, and **Page Down** and **Page Up** scroll the text above it. In the main menu, Esc asks whether you want to leave the toolbox, and Q leaves at once. While you are typing, **?** is a character like any other: use **F1** there.
 
 Pages use the same marks everywhere:
 
@@ -556,11 +557,16 @@ A table of the accounts for people: administrator or not, password set or not, l
 
 - **A** adds a person: sign-in name, full name, password, administrator or not.
 - **P** sets a new password for somebody. The old one stops working at once.
-- **S** switches administrator rights on or off. That is membership of the group `sudo`, on Red Hat of the group `wheel`: its members may run commands as administrator after typing their own password.
+- **S** changes administrator rights (`sudo`): gives them, takes them away, or changes whether `sudo` asks an administrator for the password. Administrators are the members of the group `sudo`, on Red Hat of the group `wheel`.
 - **L** locks or unlocks an account. A locked account cannot sign in. Its files stay.
 - **D** removes a person. A second question asks whether the home folder with all its files is deleted too. **N** keeps the folder, and the account is removed all the same. A mailbox that the account has on this computer goes or stays with the folder. Deleted files cannot be brought back.
 
 A sign-in name has small letters and digits, for example `anna`. A password needs at least 8 characters, and you type it twice.
+
+**`sudo` with or without a password.** Whenever you give administrator rights, here or to a group of a [Windows domain](#windows-domain), the toolbox asks how `sudo` should work:
+
+- **With their own password.** This is the usual way, and the line that is highlighted when you give the rights with **S**.
+- **Without a password.** That saves typing in a lab. But whoever sits at a session that was left open can then do everything on this computer, and an identity or security tool may report it. The page shows for whom it is set, and **S** changes it back. For a group of a domain it is the page [Windows domain](#windows-domain), and the key **A**.
 
 The toolbox never changes `root`, the built-in account that may do everything. It never lets you lock or remove your own account or the last administrator, or take their administrator rights away. And it never gives rights to an account with an empty password.
 
@@ -627,8 +633,12 @@ To join the lab's domain:
 2. Does this computer not find the domain? Then J asks for the address of the domain controller, like `10.0.0.10`, and sets it as the DNS server after your yes. On the domain controller, the command `ipconfig` shows the address.
 3. Say yes to what is missing: the programs for a join, the time from the domain controller when the clocks are more than five minutes apart, or a new name for this computer when it has more than 15 characters. J asks only for what this computer needs, and then goes on.
 4. Type a domain account that may add computers, like `Administrator`, and its password.
-5. Read the summary and press **Y**.
-6. People of the domain sign in over SSH with their password. Does SSH on this computer accept no passwords? Then J offers to switch that on. You can also do it later, or switch it off again: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh).
+5. Choose whether the Domain Admins may use `sudo` on this computer: yes, with their own password; yes, without a password; or no. [`sudo` with or without a password](#users-and-passwords) says what the difference is.
+
+   ![The question about sudo during a join](images/domain-sudo.png)
+
+6. Read the summary and press **Y**.
+7. People of the domain sign in over SSH with their password. Does SSH on this computer accept no passwords? Then J offers to switch that on. You can also do it later, or switch it off again: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh).
 
 Is this VM a copy of another one? Then give it a name of its own before the join: **H** on the page [Network](#network). The domain knows only one computer by each name, so the second one would take the place of the first. **J** tells you when that has happened.
 
@@ -646,9 +656,9 @@ One more key helps before or after a join:
 Once the computer is a member:
 
 - **P** sets who of the domain may sign in here: everybody, one group, or nobody.
-- **A** gives administrator rights (sudo) to one group of the domain, like Domain Admins. They type their own password for sudo. The same key takes it away again.
+- **A** changes the administrator rights (`sudo`) of the domain: whether `sudo` asks for the password, which group has them, or that nobody of the domain has them any more. Did you say no at the join, or did this computer join with an older version of the toolbox? Then **A** gives the rights to one group, like Domain Admins.
 - **T** looks up a domain account: does this computer know it, and which groups is it in.
-- **L** leaves the domain and tidies up after the join. You are asked whether the computer account in the domain is deleted too. If **J** has switched on sign-in with a password over SSH, that stays on: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh) switches it off.
+- **L** leaves the domain and tidies up after the join. The administrator rights of the domain go as well. You are asked whether the computer account in the domain is deleted too. If **J** has switched on sign-in with a password over SSH, that stays on: **P** on [Remote sign-in (SSH)](#remote-sign-in-ssh) switches it off.
 
 People of the domain sign in with their name and the domain, for example `anna@lab.local`. Over SSH the address of the VM comes after that: `ssh anna@lab.local@10.0.0.11`. Their home folder is made at the first sign-in. The accounts of this computer keep working as before. If RDP is on, they leave a field for the domain empty there.
 
